@@ -44,18 +44,26 @@ class TwApp : Application(), ImageLoaderFactory {
         val appContext = this
 
         val proxySelector = object : ProxySelector() {
+            private var cachedRaw: String? = null
+            private var cachedProxies: List<Proxy> = listOf(Proxy.NO_PROXY)
+
             override fun select(uri: URI?): List<Proxy> {
                 val prefs = appContext.getSharedPreferences("tw_downloader", MODE_PRIVATE)
-                val raw = prefs.getString("proxy_config", null) ?: return listOf(Proxy.NO_PROXY)
-                val config = try {
-                    json.decodeFromString<ProxyConfig>(raw)
-                } catch (_: Exception) {
-                    return listOf(Proxy.NO_PROXY)
-                }
-                if (!config.enabled || config.selectedId.isEmpty()) return listOf(Proxy.NO_PROXY)
-                val scheme = config.schemes.find { it.id == config.selectedId }
-                    ?: return listOf(Proxy.NO_PROXY)
-                return listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress(scheme.host, scheme.port)))
+                val raw = prefs.getString("proxy_config", null).orEmpty()
+                if (raw == cachedRaw) return cachedProxies
+                val result = runCatching {
+                    val config = json.decodeFromString<ProxyConfig>(raw.ifEmpty { "{}" })
+                    if (!config.enabled || config.selectedId.isEmpty()) {
+                        listOf(Proxy.NO_PROXY)
+                    } else {
+                        val scheme = config.schemes.find { it.id == config.selectedId }
+                        if (scheme == null) listOf(Proxy.NO_PROXY)
+                        else listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress(scheme.host, scheme.port)))
+                    }
+                }.getOrDefault(listOf(Proxy.NO_PROXY))
+                cachedRaw = raw
+                cachedProxies = result
+                return result
             }
 
             override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {}
@@ -63,8 +71,8 @@ class TwApp : Application(), ImageLoaderFactory {
 
         val okHttpClient = OkHttpClient.Builder()
             .proxySelector(proxySelector)
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .build()
 
         return ImageLoader.Builder(this)
@@ -74,10 +82,10 @@ class TwApp : Application(), ImageLoaderFactory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("image_cache"))
-                    .maxSizePercent(0.05)
+                    .maxSizePercent(0.06)
                     .build()
             }
-            .crossfade(true)
+            .crossfade(false)
             .build()
     }
 

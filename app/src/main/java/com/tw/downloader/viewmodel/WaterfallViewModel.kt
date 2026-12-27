@@ -18,15 +18,21 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.util.UnstableApi
 import com.tw.downloader.TwApp
+import com.tw.downloader.data.download.MultiThreadDownloader
 import com.tw.downloader.data.model.*
+import com.tw.downloader.data.player.VideoCacheManager
 import com.tw.downloader.data.repository.LocalMediaRepository
 import com.tw.downloader.data.repository.MediaRepository
 import com.tw.downloader.utils.FormatUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -37,6 +43,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 
+@androidx.annotation.OptIn(UnstableApi::class)
 class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     val repo = MediaRepository(app)
     private val historyDb = repo.historyDb
@@ -98,11 +105,9 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var downloadProgressMap by mutableStateOf(emptyMap<String, Int>())
         private set
-    var resolvingSourceIds by mutableStateOf(emptySet<String>())
+    var downloadSpeedMap by mutableStateOf(emptyMap<String, Long>())
         private set
-
-    // Preloaded thumbnail local file URI overrides (keeps remote URL intact on MediaItem)
-    var thumbnailOverrides by mutableStateOf(emptyMap<String, String>())
+    var resolvingSourceIds by mutableStateOf(emptySet<String>())
         private set
 
     // Local videos state
@@ -176,9 +181,8 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     private var fetchJob: Job? = null
     private var loadMoreJob: Job? = null
     private var downloadJob: Job? = null
-    private var preloadJob: Job? = null
-    private var fileSizeJob: Job? = null
-    private val fileSizeCache = mutableMapOf<String, Long>()
+    private var prefetchJob: Job? = null
+    private val singleDownloadJobs = mutableMapOf<String, Job>()
 
     init {
         refreshHistoryState()
@@ -382,8 +386,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         val seq = ++requestSeq
         fetchJob?.cancel()
         loadMoreJob?.cancel()
-        fileSizeJob?.cancel()
-        preloadJob?.cancel()
+        prefetchJob?.cancel()
 
         fetchJob = viewModelScope.launch {
             loading = true
@@ -404,8 +407,8 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 items = enriched
                 currentPage = pageResult.page
                 hasNext = pageResult.hasNext
-                preloadThumbnails(enriched)
-                fetchFileSizes(enriched.take(30))
+                // Warm the first videos' headers so opening the player is instant.
+                prefetchVideoHeads(enriched.take(2).map { it.url })
             } catch (e: Exception) {
                 if (seq != requestSeq) return@launch
                 items = emptyList()
@@ -440,7 +443,6 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 val enrichedNew = enrichItemsWithHistory(uniqueNew)
                 if (enrichedNew.isNotEmpty()) {
                     items = items + enrichedNew
-                    preloadThumbnails(enrichedNew)
                 }
                 currentPage = pageResult.page
                 hasNext = pageResult.items.isNotEmpty() && uniqueNew.isNotEmpty() && pageResult.hasNext
@@ -476,7 +478,6 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                     deletedBefore = hist == VideoStatus.DELETED && !isDl,
                     ignored = hist == VideoStatus.IGNORED,
                     authorRelation = rel,
-                    fileSize = fileSizeCache[item.id] ?: item.fileSize,
                 )
             }
         }
@@ -664,23 +665,24 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun performDownload(
         client: OkHttpClient,
         item: MediaItem,
-        onProgress: suspend (Int) -> Unit,
+        onProgress: suspend (percent: Int, bytesPerSec: Long) -> Unit,
     ) {
         val app = getApplication<Application>()
         val resolver = app.contentResolver
-        val request = Request.Builder().url(item.url).build()
 
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
-            val body = response.body ?: throw IllegalStateException("空响应")
-            val totalBytes = body.contentLength()
-            var downloadedBytes = 0L
+        val path = item.url.substringBefore('?').substringBefore('#')
+        val ext = path.substringAfterLast('.', "mp4").lowercase().take(4).ifEmpty { "mp4" }
+        val fileName = "${FormatUtils.sanitizeFileName(item.id)}.$ext"
+        val tmpDir = app.getExternalFilesDir(null) ?: app.cacheDir
+        val tmpFile = File(tmpDir, "$fileName.part")
 
-            val path = item.url.substringBefore('?').substringBefore('#')
-            val ext = path.substringAfterLast('.', "mp4").lowercase().take(4).ifEmpty { "mp4" }
-            val safeId = FormatUtils.sanitizeFileName(item.id)
-            val fileName = "$safeId.$ext"
+        try {
+            // 1. Multi-threaded download into app storage (fast, random-write friendly).
+            MultiThreadDownloader.downloadToFile(client, item.url, tmpFile) { prog ->
+                onProgress(prog.percent, prog.bytesPerSec)
+            }
 
+            // 2. Publish to MediaStore (simple sequential copy on flash takes <0.5s, zero partial orphans).
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Video.Media.MIME_TYPE, if (ext == "mov") "video/quicktime" else "video/mp4")
@@ -696,20 +698,11 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 val outputStream = resolver.openOutputStream(uri)
                     ?: throw IllegalStateException("无法打开输出流")
                 outputStream.use { output ->
-                    body.byteStream().use { input ->
-                        val buffer = ByteArray(16 * 1024)
+                    tmpFile.inputStream().use { input ->
+                        val buffer = ByteArray(256 * 1024)
                         var read: Int
-                        var lastPct = -1
                         while (input.read(buffer).also { read = it } != -1) {
                             output.write(buffer, 0, read)
-                            downloadedBytes += read
-                            if (totalBytes > 0L) {
-                                val pct = ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    onProgress(pct)
-                                }
-                            }
                         }
                     }
                 }
@@ -718,10 +711,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                     resolver.update(uri, ready, null, null)
                 }
             } catch (e: Exception) {
-                try {
-                    resolver.delete(uri, null, null)
-                } catch (_: Exception) {
-                }
+                try { resolver.delete(uri, null, null) } catch (_: Exception) {}
                 throw e
             }
 
@@ -741,14 +731,37 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 favorite = item.favorite,
                 postedAt = item.postedAt,
             )
+        } finally {
+            if (tmpFile.exists()) tmpFile.delete()
+        }
+    }
+
+    private suspend fun markDownloaded(item: MediaItem) {
+        withContext(Dispatchers.Main) {
+            items = items.map {
+                if (it.id == item.id) it.copy(downloaded = true, deletedBefore = false) else it
+            }
+            downloadedIds = downloadedIds + item.id
+        }
+    }
+
+    private suspend fun clearDownloadUi(ids: Collection<String>) {
+        withContext(NonCancellable + Dispatchers.Main) {
+            downloadingIds = downloadingIds - ids
+            downloadProgressMap = downloadProgressMap - ids
+            downloadSpeedMap = downloadSpeedMap - ids
         }
     }
 
     fun downloadSelected() {
         if (downloading) {
             downloadJob?.cancel()
-            downloading = false
-            downloadingIds = emptySet()
+            viewModelScope.launch {
+                downloading = false
+                downloadingIds = emptySet()
+                downloadProgressMap = emptyMap()
+                downloadSpeedMap = emptyMap()
+            }
             cancelNotification(TwApp.NOTIFICATION_DOWNLOAD_BATCH)
             showToast("已停止批量下载")
             return
@@ -764,55 +777,81 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         downloadingIds = downloadingIds + selected.map { it.id }
 
         downloadJob = viewModelScope.launch(Dispatchers.IO) {
-            val client = repo.buildClient()
-            var completed = 0
-            var failed = 0
+            val client = repo.buildDownloadClient()
+            val completedCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val failedCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val videoSem = Semaphore(2) // 2 videos x 4-8 range threads
+            var lastNotifMs = 0L
 
-            for ((i, item) in selected.withIndex()) {
-                val fileIndex = i + 1
-                updateBatchNotification(fileIndex, total, 0)
-                try {
-                    performDownload(client, item) { percent ->
-                        updateBatchNotification(fileIndex, total, percent)
-                        withContext(Dispatchers.Main) {
-                            downloadProgressMap = downloadProgressMap + (item.id to percent)
+            try {
+                coroutineScope {
+                    selected.map { item ->
+                        async {
+                            videoSem.withPermit {
+                                try {
+                                    performDownload(client, item) { pct, speed ->
+                                        withContext(Dispatchers.Main) {
+                                            downloadProgressMap = downloadProgressMap + (item.id to pct)
+                                            downloadSpeedMap = downloadSpeedMap + (item.id to speed)
+                                        }
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastNotifMs > 1000L) {
+                                            lastNotifMs = now
+                                            val done = completedCount.get() + failedCount.get()
+                                            updateBatchNotification((done + 1).coerceAtMost(total), total, pct)
+                                        }
+                                    }
+                                    completedCount.incrementAndGet()
+                                    markDownloaded(item)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Exception) {
+                                    failedCount.incrementAndGet()
+                                } finally {
+                                    clearDownloadUi(listOf(item.id))
+                                }
+                            }
                         }
-                    }
-                    completed++
-                    withContext(Dispatchers.Main) {
-                        items = items.map {
-                            if (it.id == item.id) it.copy(downloaded = true, deletedBefore = false) else it
-                        }
-                        downloadedIds = downloadedIds + item.id
-                    }
-                } catch (_: Exception) {
-                    failed++
-                } finally {
-                    withContext(Dispatchers.Main) {
-                        downloadingIds = downloadingIds - item.id
-                        downloadProgressMap = downloadProgressMap - item.id
-                    }
+                    }.awaitAll()
+                }
+
+                val completed = completedCount.get()
+                val failed = failedCount.get()
+                withContext(NonCancellable + Dispatchers.Main) {
+                    downloading = false
+                    selectedIds = emptySet()
+                    selectMode = false
+                    val msg = if (failed == 0) "下载完成 ($completed 个)" else "下载完成 ($completed 成功, $failed 失败)"
+                    showToast(msg)
+                }
+                showCompletionNotification(
+                    TwApp.NOTIFICATION_DOWNLOAD_BATCH,
+                    if (failed == 0) "下载完成 ($completed 个文件)" else "下载完成 ($completed 成功, $failed 失败)",
+                )
+                refreshHistoryState()
+                loadLocalVideos()
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    downloading = false
+                    downloadingIds = emptySet()
+                    downloadProgressMap = emptyMap()
+                    downloadSpeedMap = emptyMap()
                 }
             }
-
-            withContext(Dispatchers.Main) {
-                downloading = false
-                selectedIds = emptySet()
-                selectMode = false
-                val msg = if (failed == 0) "下载完成 ($completed 个视频)" else "下载完成 (成功 $completed, 失败 $failed)"
-                showToast(msg)
-            }
-            showCompletionNotification(
-                TwApp.NOTIFICATION_DOWNLOAD_BATCH,
-                if (failed == 0) "下载完成 ($completed 个文件)" else "下载完成 ($completed 成功, $failed 失败)",
-            )
-            refreshHistoryState()
-            loadLocalVideos()
         }
     }
 
     fun downloadSingle(entry: VideoEntry) {
         if (entry.id.isEmpty() || entry.src.isEmpty() || entry.isLocal) return
+
+        // Tap while downloading cancels this item's download.
+        singleDownloadJobs[entry.id]?.let { job ->
+            job.cancel()
+            singleDownloadJobs.remove(entry.id)
+            showToast("已取消下载")
+            return
+        }
+
         val existingItem = items.find { it.id == entry.id }
         val isDeletedBefore = existingItem?.deletedBefore == true
         if (entry.id in downloadingIds) return
@@ -837,39 +876,46 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         downloadingIds = downloadingIds + targetItem.id
         downloadProgressMap = downloadProgressMap + (targetItem.id to 0)
 
-        viewModelScope.launch(Dispatchers.IO) {
-            val client = repo.buildClient()
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            val client = repo.buildDownloadClient()
             val notifId = TwApp.NOTIFICATION_DOWNLOAD_SINGLE + targetItem.id.hashCode()
+            var lastNotifMs = 0L
             try {
                 updateSingleNotification(notifId, targetItem.title, 0)
-                performDownload(client, targetItem) { percent ->
-                    updateSingleNotification(notifId, targetItem.title, percent)
+                performDownload(client, targetItem) { pct, speed ->
                     withContext(Dispatchers.Main) {
-                        downloadProgressMap = downloadProgressMap + (targetItem.id to percent)
+                        downloadProgressMap = downloadProgressMap + (targetItem.id to pct)
+                        downloadSpeedMap = downloadSpeedMap + (targetItem.id to speed)
+                    }
+                    val now = System.currentTimeMillis()
+                    if (now - lastNotifMs > 1000L) {
+                        lastNotifMs = now
+                        updateSingleNotification(notifId, targetItem.title, pct)
                     }
                 }
-                withContext(Dispatchers.Main) {
-                    items = items.map {
-                        if (it.id == targetItem.id) it.copy(downloaded = true, deletedBefore = false) else it
-                    }
-                    downloadedIds = downloadedIds + targetItem.id
+                markDownloaded(targetItem)
+                withContext(NonCancellable + Dispatchers.Main) {
                     showToast("下载完成：${targetItem.title.take(24)}")
                 }
                 showCompletionNotification(notifId, "下载完成: ${targetItem.title.take(30)}")
                 refreshHistoryState()
                 loadLocalVideos()
+            } catch (ce: CancellationException) {
+                cancelNotification(notifId)
+                throw ce
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
+                withContext(NonCancellable + Dispatchers.Main) {
                     showToast("下载失败：${e.message ?: "请检查网络或代理"}")
                 }
                 showCompletionNotification(notifId, "下载失败: ${targetItem.title.take(30)}")
             } finally {
-                withContext(Dispatchers.Main) {
-                    downloadingIds = downloadingIds - targetItem.id
-                    downloadProgressMap = downloadProgressMap - targetItem.id
+                clearDownloadUi(listOf(targetItem.id))
+                withContext(NonCancellable + Dispatchers.Main) {
+                    singleDownloadJobs.remove(targetItem.id)
                 }
             }
         }
+        singleDownloadJobs[targetItem.id] = job
     }
 
     // ── Local videos ──
@@ -1031,81 +1077,22 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         repo.savePlayerPrefs(next)
     }
 
-    // ── Background preload (thumbnails + file sizes) ──
-
-    private fun preloadThumbnails(newItems: List<MediaItem>) {
-        val prev = preloadJob
-        preloadJob = viewModelScope.launch(Dispatchers.IO) {
-            prev?.join()
-            val client = repo.buildClient()
-            val cacheDir = File(getApplication<Application>().cacheDir, "thumbnails").apply { mkdirs() }
-            val sem = Semaphore(4)
-
-            newItems.map { item ->
-                async {
-                    if (item.thumbnail.isEmpty() || !item.thumbnail.startsWith("http")) return@async
-                    val safeName = FormatUtils.sanitizeFileName(item.id)
-                    val cacheFile = File(cacheDir, "$safeName.jpg")
-                    if (cacheFile.exists() && cacheFile.length() > 0L) {
-                        val localUri = cacheFile.toURI().toString()
-                        withContext(Dispatchers.Main) {
-                            thumbnailOverrides = thumbnailOverrides + (item.id to localUri)
-                        }
-                        return@async
-                    }
-                    sem.withPermit {
-                        try {
-                            val req = Request.Builder().url(item.thumbnail).get().build()
-                            val ok = client.newCall(req).execute().use { resp ->
-                                if (!resp.isSuccessful) return@use false
-                                val body = resp.body ?: return@use false
-                                val tmp = File(cacheDir, "$safeName.jpg.tmp")
-                                body.byteStream().use { input ->
-                                    tmp.outputStream().use { output -> input.copyTo(output) }
-                                }
-                                tmp.renameTo(cacheFile)
-                            }
-                            if (ok) {
-                                val localUri = cacheFile.toURI().toString()
-                                withContext(Dispatchers.Main) {
-                                    thumbnailOverrides = thumbnailOverrides + (item.id to localUri)
-                                }
-                            }
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
-            }.awaitAll()
-        }
+    fun setPlayerRate(rate: Float) {
+        val safe = if (rate in listOf(1f, 1.25f, 1.5f, 2f)) rate else 1f
+        val next = playerPrefs.copy(playbackRate = safe)
+        playerPrefs = next
+        repo.savePlayerPrefs(next)
     }
 
-    private fun fetchFileSizes(targetItems: List<MediaItem>) {
-        fileSizeJob?.cancel()
-        fileSizeJob = viewModelScope.launch(Dispatchers.IO) {
-            val client = repo.buildClient()
-            val sem = Semaphore(3)
-            targetItems.map { item ->
-                async {
-                    if (fileSizeCache.containsKey(item.id) || item.fileSize > 0L) return@async
-                    sem.withPermit {
-                        try {
-                            val request = Request.Builder().url(item.url).head().build()
-                            client.newCall(request).execute().use { response ->
-                                val size = response.body?.contentLength() ?: -1L
-                                if (size > 0L) {
-                                    fileSizeCache[item.id] = size
-                                    withContext(Dispatchers.Main) {
-                                        items = items.map {
-                                            if (it.id == item.id) it.copy(fileSize = size) else it
-                                        }
-                                    }
-                                }
-                            }
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
-            }.awaitAll()
+    // ── Video prefetch & cache ──
+
+    fun prefetchVideoHeads(urls: List<String>) {
+        prefetchJob?.cancel()
+        if (urls.isEmpty()) return
+        val app = getApplication<Application>()
+        val client = repo.getPlaybackClient()
+        prefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            VideoCacheManager.prefetchHeads(app, client, urls)
         }
     }
 
@@ -1117,12 +1104,13 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearAppCache() {
         viewModelScope.launch(Dispatchers.IO) {
-            val cacheDir = getApplication<Application>().cacheDir
-            cacheDir.deleteRecursively()
-            cacheDir.mkdirs()
+            val app = getApplication<Application>()
+            VideoCacheManager.clearCache(app)
+            val cacheDir = app.cacheDir
+            cacheDir.listFiles()?.forEach { child ->
+                if (child.name != "video_cache") child.deleteRecursively()
+            }
             withContext(Dispatchers.Main) {
-                thumbnailOverrides = emptyMap()
-                localThumbOverrides = emptyMap()
                 showToast("缓存已清除")
             }
         }

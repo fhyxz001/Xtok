@@ -49,7 +49,7 @@ fun ManagerScreen(
     onNavigateToProxy: () -> Unit,
 ) {
     val context = LocalContext.current
-    var activeTab by remember { mutableStateOf(ManagerTab.FOLLOWS) }
+    var activeTab by remember { mutableStateOf(ManagerTab.HISTORY) }
     var newHandle by remember { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
     var cacheSize by remember { mutableStateOf(calcCacheSize(context.cacheDir)) }

@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -32,11 +34,19 @@ class MediaRepository(context: Context) {
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val historyDb = HistoryDbHelper(appContext).also { it.migrateLegacyRecordsIfNeeded() }
 
+    private val sharedConnectionPool = ConnectionPool(12, 5, TimeUnit.MINUTES)
+    private val sharedDispatcher = Dispatcher().apply {
+        maxRequests = 32
+        maxRequestsPerHost = 16 // Allows true parallel Range chunk downloads & prefetch
+    }
+
     @Volatile
     private var httpClient: OkHttpClient = buildClient(getProxyConfig())
 
     fun buildClient(proxyConfig: ProxyConfig = getProxyConfig(), timeoutSec: Long = 30L): OkHttpClient {
         val builder = OkHttpClient.Builder()
+            .connectionPool(sharedConnectionPool)
+            .dispatcher(sharedDispatcher)
             .connectTimeout(timeoutSec, TimeUnit.SECONDS)
             .readTimeout(timeoutSec, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -49,6 +59,68 @@ class MediaRepository(context: Context) {
             }
         }
         return builder.build()
+    }
+
+    fun getSharedClient(): OkHttpClient = httpClient
+
+    // Dedicated playback client: isolated connection pool + queue so batch downloads / prefetch
+    // never block or starve ExoPlayer streaming requests.
+    @Volatile
+    private var playbackClient: OkHttpClient? = null
+
+    @Volatile
+    private var playbackProxyKey: String = ""
+
+    fun getPlaybackClient(): OkHttpClient {
+        val cfg = getProxyConfig()
+        val proxyKey = "${cfg.enabled}:${cfg.selectedId}"
+        playbackClient?.let { if (playbackProxyKey == proxyKey) return it }
+        return buildClient(cfg, timeoutSec = 15L, isolateTransport = true).also {
+            playbackClient = it
+            playbackProxyKey = proxyKey
+        }
+    }
+
+    /** Download client with generous per-host concurrency for multi-threaded Range downloads. */
+    fun buildDownloadClient(): OkHttpClient {
+        val client = buildClient(getProxyConfig(), timeoutSec = 25L, isolateTransport = true)
+        return client.newBuilder()
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 40
+                maxRequestsPerHost = 32
+            })
+            .readTimeout(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    private fun buildClient(
+        proxyConfig: ProxyConfig,
+        timeoutSec: Long,
+        isolateTransport: Boolean,
+    ): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(timeoutSec, TimeUnit.SECONDS)
+            .readTimeout(timeoutSec, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+        if (isolateTransport) {
+            builder.connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        } else {
+            builder.connectionPool(sharedConnectionPool).dispatcher(sharedDispatcher)
+        }
+        applyProxy(builder, proxyConfig)
+        return builder.build()
+    }
+
+    private fun applyProxy(builder: OkHttpClient.Builder, proxyConfig: ProxyConfig) {
+        if (proxyConfig.enabled && proxyConfig.selectedId.isNotEmpty()) {
+            val scheme = proxyConfig.schemes.find { it.id == proxyConfig.selectedId }
+            if (scheme != null) {
+                builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(scheme.host, scheme.port)))
+            }
+        }
     }
 
     fun buildClientForScheme(scheme: ProxyScheme?, timeoutSec: Long = PROBE_TIMEOUT_SEC): OkHttpClient {
@@ -67,6 +139,7 @@ class MediaRepository(context: Context) {
 
     fun refreshApi() {
         httpClient = buildClient(getProxyConfig())
+        playbackClient = null
     }
 
     /**
@@ -630,7 +703,7 @@ class MediaRepository(context: Context) {
         private const val SITE_ORIGIN = "https://pektino.com"
         private const val MEDIA_API_URL = "$SITE_ORIGIN/api/media"
         private const val PROBE_TIMEOUT_SEC = 10L
-        private const val DESKTOP_UA =
+        const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 
         private val PAGE_PARAM_REGEX = Regex("(?:[?&]|&amp;)page=(\\d+)")

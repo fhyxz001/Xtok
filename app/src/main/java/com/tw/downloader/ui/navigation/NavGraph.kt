@@ -167,56 +167,13 @@ fun TwNavGraph(navController: NavHostController) {
                             orderedIds.mapNotNull { id -> remoteMap[id]?.toVideoEntry() }
                         }
                     }
-                    val deletedBeforeIds = remember(vm.items) {
-                        vm.items.filter { it.deletedBefore }.mapTo(mutableSetOf()) { it.id }
-                    }
-                    val playerOkHttp = remember(vm.proxyConfig) {
-                        vm.repo.buildClient(vm.proxyConfig)
-                    }
-
                     PlayerScreen(
                         videos = playerVideos,
                         initialIndex = playerInitialIndex,
-                        okHttpClient = playerOkHttp,
-                        playerPrefs = vm.playerPrefs,
-                        onToggleMute = { vm.togglePlayerMuted() },
-                        onToggleLoop = { vm.togglePlayerLoop() },
-                        onCycleRate = { vm.cyclePlayerRate() },
+                        vm = vm,
                         onBack = { navController.popBackStack() },
-                        onDownload = { entry -> vm.downloadSingle(entry) },
-                        downloadingIds = vm.downloadingIds,
-                        downloadProgressMap = vm.downloadProgressMap,
-                        downloadedIds = vm.downloadedIds,
-                        deletedBeforeIds = deletedBeforeIds,
-                        authorRelationProvider = { handle ->
-                            val norm = vm.repo.historyDb.normalizeHandle(handle)
-                            when {
-                                vm.follows.any { it.handle == norm } -> AuthorRelation.FOLLOW
-                                vm.blocks.any { it.handle == norm } -> AuthorRelation.BLOCK
-                                else -> AuthorRelation.NONE
-                            }
-                        },
-                        onSetAuthorRelation = { handle, rel -> vm.setAuthorRelation(handle, rel) },
-                        onIgnore = { entry ->
-                            vm.items.find { it.id == entry.id }?.let { vm.toggleIgnore(it) }
-                        },
-                        onResolveSource = { entry ->
-                            vm.items.find { it.id == entry.id }?.let { vm.resolveSource(it) }
-                        },
-                        resolvingSourceIds = vm.resolvingSourceIds,
-                        onCaptureCover = { entry, posMs ->
-                            vm.captureLocalCover(entry.id, entry.src, posMs)
-                        },
-                        onDeleteLocal = { entry ->
-                            vm.localItems.find { it.id == entry.id }?.let {
-                                vm.deleteLocalItems(listOf(it))
-                            }
-                        },
                         onNeedMore = {
                             if (!playerIsLocal) vm.loadMore(isManualRetry = false)
-                        },
-                        posterOverrideProvider = { id ->
-                            if (playerIsLocal) null else vm.thumbnailOverrides[id]
                         },
                     )
                 }

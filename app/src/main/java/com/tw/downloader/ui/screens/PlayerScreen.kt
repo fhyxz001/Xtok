@@ -5,10 +5,14 @@ import android.content.pm.ActivityInfo
 import android.view.LayoutInflater
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -191,7 +195,7 @@ fun PlayerScreen(
         exoPlayer.setPlaybackSpeed(vm.playerPrefs.playbackRate)
     }
 
-    val settledPage = pagerState.settledPage
+    val settledPage = pagerState.targetPage.takeIf { it in videos.indices } ?: pagerState.settledPage
     val settledEntry = videos.getOrNull(settledPage)
     val currentEntry = videos.getOrNull(pagerState.currentPage)
 
@@ -266,7 +270,7 @@ fun PlayerScreen(
     }
 
     fun settlePlayback() {
-        val entry = videos.getOrNull(pagerState.settledPage) ?: return
+        val entry = videos.getOrNull(pagerState.targetPage) ?: return
         renderedMediaId = null
         playerError = ""
         exoPlayer.setMediaItem(
@@ -322,8 +326,16 @@ fun PlayerScreen(
             update = { view -> if (view.player !== exoPlayer) view.player = exoPlayer },
         )
 
+        val pagerFlingBehavior = PagerDefaults.flingBehavior(
+            state = pagerState,
+            pagerSnapDistance = PagerSnapDistance.atMost(1),
+            snapAnimationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+            snapPositionalThreshold = 0.18f,
+        )
+
         VerticalPager(
             state = pagerState,
+            flingBehavior = pagerFlingBehavior,
             beyondViewportPageCount = 1,
             modifier = Modifier.fillMaxSize(),
         ) { page ->

@@ -19,9 +19,11 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -76,6 +78,7 @@ enum class MainTab(
 ) {
     DISCOVER("waterfall", "发现", Icons.Rounded.Explore, Icons.Outlined.Explore),
     LOCAL("local", "本地", Icons.Rounded.Movie, Icons.Outlined.Movie),
+    NAS("nas", "NAS", Icons.Rounded.Storage, Icons.Outlined.Storage),
     MANAGER("manager", "管理", Icons.Rounded.Tune, Icons.Outlined.Tune),
 }
 

@@ -220,6 +220,7 @@ data class VideoEntry(
     val authorUrl: String = "",
     val urlCd: String = "",
     val isLocal: Boolean = false,
+    val isNas: Boolean = false,
 )
 
 data class PlayerPrefs(

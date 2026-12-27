@@ -90,5 +90,9 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
 
+    // SMB (LAN NAS) client for SMB2/SMB3 shares
+    implementation("com.hierynomus:smbj:0.13.0")
+    implementation("org.slf4j:slf4j-nop:2.0.9")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

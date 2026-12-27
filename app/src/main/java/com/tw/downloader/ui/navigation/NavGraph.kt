@@ -24,15 +24,20 @@ import com.tw.downloader.data.model.AuthorRelation
 import com.tw.downloader.data.model.MediaItem
 import com.tw.downloader.data.model.ProxyScheme
 import com.tw.downloader.data.model.VideoEntry
+import com.tw.downloader.data.nas.NasConnection
+import com.tw.downloader.data.nas.NasPlayback
 import com.tw.downloader.ui.components.DouyinBottomBar
 import com.tw.downloader.ui.components.MainTab
 import com.tw.downloader.ui.screens.*
 import com.tw.downloader.ui.theme.Background
+import com.tw.downloader.viewmodel.NasViewModel
 import com.tw.downloader.viewmodel.WaterfallViewModel
 
 object Routes {
     const val WATERFALL = "waterfall"
     const val LOCAL = "local"
+    const val NAS = "nas"
+    const val NAS_EDIT = "nas_edit"
     const val MANAGER = "manager"
     const val PLAYER = "player"
     const val PROXY = "proxy"
@@ -42,13 +47,18 @@ object Routes {
 @Composable
 fun TwNavGraph(navController: NavHostController) {
     val vm: WaterfallViewModel = viewModel()
+    val nasVm: NasViewModel = viewModel()
     val context = LocalContext.current
 
     var playerIsLocal by remember { mutableStateOf(false) }
+    var playerIsNas by remember { mutableStateOf(false) }
     var playerInitialIndex by remember { mutableIntStateOf(0) }
     var playerLocalSnapshotIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var playerRemoteSnapshotIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var playerNasVideos by remember { mutableStateOf<List<VideoEntry>>(emptyList()) }
+    var playerNasConnId by remember { mutableStateOf("") }
     var editingScheme by remember { mutableStateOf<ProxyScheme?>(null) }
+    var editingConnection by remember { mutableStateOf<NasConnection?>(null) }
 
     // Android 10+ RecoverableSecurityException delete confirmation (works from both Local and Player)
     val deleteSenderLauncher = rememberLauncherForActivityResult(
@@ -74,7 +84,7 @@ fun TwNavGraph(navController: NavHostController) {
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: Routes.WATERFALL
-    val showBottomBar = currentRoute in setOf(Routes.WATERFALL, Routes.LOCAL, Routes.MANAGER) &&
+    val showBottomBar = currentRoute in setOf(Routes.WATERFALL, Routes.LOCAL, Routes.NAS, Routes.MANAGER) &&
         !(currentRoute == Routes.WATERFALL && (vm.selectMode || vm.selectedIds.isNotEmpty())) &&
         !(currentRoute == Routes.LOCAL && (vm.localSelectMode || vm.localSelectedIds.isNotEmpty()))
 
@@ -95,6 +105,7 @@ fun TwNavGraph(navController: NavHostController) {
                         vm = vm,
                         onNavigateToPlayer = { visibleList, index ->
                             playerIsLocal = false
+                            playerIsNas = false
                             playerRemoteSnapshotIds = visibleList.map { it.id }
                             playerInitialIndex = index
                             navController.navigate(Routes.PLAYER)
@@ -112,9 +123,56 @@ fun TwNavGraph(navController: NavHostController) {
                         vm = vm,
                         onNavigateToPlayer = { localList, index ->
                             playerIsLocal = true
+                            playerIsNas = false
                             playerLocalSnapshotIds = localList.map { it.id }
                             playerInitialIndex = index
                             navController.navigate(Routes.PLAYER)
+                        },
+                    )
+                }
+
+                composable(
+                    Routes.NAS,
+                    enterTransition = { fadeIn(tween(180)) },
+                    exitTransition = { fadeOut(tween(120)) },
+                    popEnterTransition = { fadeIn(tween(180)) },
+                ) {
+                    NasScreen(
+                        vm = nasVm,
+                        onAddConnection = {
+                            editingConnection = null
+                            navController.navigate(Routes.NAS_EDIT)
+                        },
+                        onEditConnection = { conn ->
+                            editingConnection = conn
+                            navController.navigate(Routes.NAS_EDIT)
+                        },
+                        onPlay = { videos, index, connId ->
+                            playerIsLocal = false
+                            playerIsNas = true
+                            playerNasConnId = connId
+                            playerNasVideos = videos
+                            playerInitialIndex = index
+                            navController.navigate(Routes.PLAYER)
+                        },
+                    )
+                }
+
+                composable(
+                    Routes.NAS_EDIT,
+                ) {
+                    NasEditScreen(
+                        existing = editingConnection,
+                        onBack = { navController.popBackStack() },
+                        onSave = { saved ->
+                            nasVm.saveConnection(saved)
+                            editingConnection = null
+                            navController.popBackStack()
+                        },
+                        onDelete = { id ->
+                            nasVm.deleteConnection(id)
+                            editingConnection = null
+                            navController.popBackStack()
                         },
                     )
                 }
@@ -141,39 +199,61 @@ fun TwNavGraph(navController: NavHostController) {
                     // Build live VideoEntry list so source resolution, download, follow/block update instantly
                     val remoteMap = vm.items.associateBy { it.id }
                     val localMap = vm.localItems.associateBy { it.id }
-                    val playerVideos = remember(playerIsLocal, vm.items, vm.localItems, playerRemoteSnapshotIds, playerLocalSnapshotIds) {
-                        if (playerIsLocal) {
-                            playerLocalSnapshotIds.mapNotNull { id ->
-                                localMap[id]?.let { local ->
-                                    VideoEntry(
-                                        id = local.id,
-                                        src = local.uri,
-                                        poster = local.coverPath ?: vm.localThumbOverrides[local.id].orEmpty(),
-                                        title = local.title,
-                                        durationSec = local.durationSec,
-                                        postedAt = local.postedAt,
-                                        tweetUrl = local.tweetUrl,
-                                        tweetAccount = local.tweetAccount,
-                                        authorUrl = local.authorUrl,
-                                        urlCd = local.urlCd,
-                                        isLocal = true,
-                                    )
+                    val playerVideos = remember(
+                        playerIsLocal,
+                        playerIsNas,
+                        playerNasVideos,
+                        vm.items,
+                        vm.localItems,
+                        playerRemoteSnapshotIds,
+                        playerLocalSnapshotIds,
+                    ) {
+                        when {
+                            playerIsNas -> playerNasVideos
+                            playerIsLocal -> {
+                                playerLocalSnapshotIds.mapNotNull { id ->
+                                    localMap[id]?.let { local ->
+                                        VideoEntry(
+                                            id = local.id,
+                                            src = local.uri,
+                                            poster = local.coverPath ?: vm.localThumbOverrides[local.id].orEmpty(),
+                                            title = local.title,
+                                            durationSec = local.durationSec,
+                                            postedAt = local.postedAt,
+                                            tweetUrl = local.tweetUrl,
+                                            tweetAccount = local.tweetAccount,
+                                            authorUrl = local.authorUrl,
+                                            urlCd = local.urlCd,
+                                            isLocal = true,
+                                        )
+                                    }
                                 }
                             }
+
+                            else -> {
+                                // Start from snapshot order and append newly loaded infinite-scroll items
+                                val orderedIds = playerRemoteSnapshotIds +
+                                    vm.visibleItems.map { it.id }.filter { it !in playerRemoteSnapshotIds }
+                                orderedIds.mapNotNull { id -> remoteMap[id]?.toVideoEntry() }
+                            }
+                        }
+                    }
+                    val playbackFactory = remember(playerIsNas, playerNasConnId, nasVm.connections) {
+                        if (playerIsNas) {
+                            nasVm.connections.firstOrNull { it.id == playerNasConnId }
+                                ?.let { conn -> NasPlayback.createDataSourceFactory(context, conn) }
                         } else {
-                            // Start from snapshot order and append newly loaded infinite-scroll items
-                            val orderedIds = playerRemoteSnapshotIds +
-                                vm.visibleItems.map { it.id }.filter { it !in playerRemoteSnapshotIds }
-                            orderedIds.mapNotNull { id -> remoteMap[id]?.toVideoEntry() }
+                            null
                         }
                     }
                     PlayerScreen(
                         videos = playerVideos,
                         initialIndex = playerInitialIndex,
                         vm = vm,
+                        playbackFactory = playbackFactory,
                         onBack = { navController.popBackStack() },
                         onNeedMore = {
-                            if (!playerIsLocal) vm.loadMore(isManualRetry = false)
+                            if (!playerIsLocal && !playerIsNas) vm.loadMore(isManualRetry = false)
                         },
                     )
                 }

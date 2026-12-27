@@ -1,142 +1,490 @@
 package com.tw.downloader.data.repository
 
 import android.content.Context
+import com.tw.downloader.data.local.HistoryDbHelper
 import com.tw.downloader.data.model.*
+import com.tw.downloader.utils.FormatUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
+import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import kotlin.math.roundToLong
 
 /**
- * Data model for pektino.com Next.js payload parsing.
+ * pektino.com API & SSR client mirroring reference project app/media_api.py.
  */
-@Serializable
-private data class RscItem(
-    val id: Long = 0,
-    val url_cd: String = "",
-    val url: String = "",
-    val time: Long = 0,
-    val thumbnail: String = "",
-    val pv: String = "0",
-    val favorite: String = "0",
-    val tweet_url: String? = null,
-    val tweet_account: String? = null,
-    val commentCount: Int = 0,
-)
+class MediaRepository(context: Context) {
 
-class MediaRepository(private val context: Context) {
-
+    private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true }
-    private val prefs = context.getSharedPreferences("tw_downloader", Context.MODE_PRIVATE)
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val historyDb = HistoryDbHelper(appContext).also { it.migrateLegacyRecordsIfNeeded() }
 
-    private var httpClient: OkHttpClient = buildClient()
+    @Volatile
+    private var httpClient: OkHttpClient = buildClient(getProxyConfig())
 
-    private fun buildClient(): OkHttpClient {
+    fun buildClient(proxyConfig: ProxyConfig = getProxyConfig(), timeoutSec: Long = 30L): OkHttpClient {
         val builder = OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(timeoutSec, TimeUnit.SECONDS)
+            .readTimeout(timeoutSec, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
 
-        val proxyConfig = getProxyConfig()
         if (proxyConfig.enabled && proxyConfig.selectedId.isNotEmpty()) {
             val scheme = proxyConfig.schemes.find { it.id == proxyConfig.selectedId }
             if (scheme != null) {
                 builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(scheme.host, scheme.port)))
             }
         }
-
         return builder.build()
     }
 
+    fun buildClientForScheme(scheme: ProxyScheme?, timeoutSec: Long = PROBE_TIMEOUT_SEC): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(timeoutSec, TimeUnit.SECONDS)
+            .readTimeout(timeoutSec, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+        if (scheme != null) {
+            builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(scheme.host, scheme.port)))
+        }
+        return builder.build()
+    }
+
+    fun getCurrentClient(): OkHttpClient = httpClient
+
     fun refreshApi() {
-        httpClient = buildClient()
+        httpClient = buildClient(getProxyConfig())
     }
 
     /**
-     * Fetch media list from pektino.com.
-     *
-     * The site is a Next.js App Router application. Its ranking data is embedded in
-     * the server-rendered HTML as `self.__next_f.push([1, "..."])` flight chunks
-     * instead of being returned by a JSON API / RSC request, so we fetch the page
-     * itself and extract the `initialItems` array from those chunks.
-     *
-     * @param range "" for 日榜, "weekly" for 周榜, "monthly" for 月榜, "all" for 总榜
+     * Fetch remote media list from pektino.com.
+     * - Ranking tabs (daily/weekly/monthly/all) or any category filter use `/api/media` JSON API
+     *   (with SSR HTML fallback on page 1 without category if the API fails).
+     * - Discovery tabs (treasure/trending/random) without category use Next.js SSR HTML parsing.
      */
-    suspend fun fetchMedia(range: String = ""): List<MediaItem> = withContext(Dispatchers.IO) {
-        val path = if (range.isEmpty()) BASE_URL else "$BASE_URL/$range"
+    suspend fun fetchMedia(
+        range: FeedRange = FeedRange.DAILY,
+        page: Int = 1,
+        perPage: Int = getPerPage(),
+        category: String = "",
+        sort: String = "",
+    ): WaterfallPage = withContext(Dispatchers.IO) {
+        val safePage = page.coerceAtLeast(1)
+        val safePerPage = if (perPage in ALLOWED_PER_PAGE) perPage else 30
+        val safeCat = if (WATERFALL_CATEGORIES.any { it.slug == category }) category else ""
+        val safeSort = if (sort == "pv" || sort == "favorite") sort else ""
+
+        if (range.isDiscover && safeCat.isEmpty()) {
+            fetchSsrMedia(range, safePage, safePerPage, safeSort)
+        } else {
+            try {
+                fetchApiMedia(range, safePage, safePerPage, safeCat, safeSort)
+            } catch (apiError: Exception) {
+                // Resilient fallback to SSR HTML for ranking tabs on page 1 with no category filter
+                if (!range.isDiscover && safePage == 1 && safeCat.isEmpty()) {
+                    try {
+                        fetchSsrMedia(range, 1, safePerPage, safeSort)
+                    } catch (_: Exception) {
+                        throw apiError
+                    }
+                } else {
+                    throw apiError
+                }
+            }
+        }
+    }
+
+    private fun fetchApiMedia(
+        range: FeedRange,
+        page: Int,
+        perPage: Int,
+        category: String,
+        sort: String,
+    ): WaterfallPage {
+        val rangeParam = if (range.isDiscover) "all" else range.apiParam
+        val url = MEDIA_API_URL.toHttpUrl().newBuilder()
+            .addQueryParameter("page", page.toString())
+            .addQueryParameter("per_page", perPage.toString())
+            .addQueryParameter("range", rangeParam)
+            .addQueryParameter("ids", "")
+            .addQueryParameter("category", category)
+            .addQueryParameter("isFilteredOnly", "0")
+            .addQueryParameter("sort", sort.ifEmpty { "pv" })
+            .build()
 
         val request = Request.Builder()
-            .url(path)
-            .header("User-Agent", DEFAULT_UA)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .url(url)
+            .header("User-Agent", DESKTOP_UA)
+            .header("Accept", "application/json")
             .get()
             .build()
 
-        val response = httpClient.newCall(request).execute()
-        if (!response.isSuccessful) {
-            throw IllegalStateException("HTTP ${response.code}")
+        val (statusCode, rawBody) = executeRequest(request)
+        if (statusCode !in 200..299) {
+            throw IllegalStateException("HTTP $statusCode")
         }
-        val body = response.body?.string()
-            ?: throw IllegalStateException("Empty response body")
+        val trimmed = rawBody.trim()
+        if (trimmed.isEmpty()) {
+            throw IllegalStateException("API 返回空响应（HTTP $statusCode），请检查接口或代理设置")
+        }
+        val payload = try {
+            json.parseToJsonElement(trimmed).jsonObject
+        } catch (e: Exception) {
+            val preview = trimmed.take(120)
+            throw IllegalStateException("API 返回非 JSON 内容：$preview")
+        }
+        val rawItems = payload["items"]?.let { it as? JsonArray }
+            ?: throw IllegalStateException("API 返回的 items 不是数组")
 
-        parseNextData(body)
+        val items = rawItems.mapNotNull { normalizeMediaItem(it) }.distinctBy { it.id }
+        val currentPage = payload["currentPage"]?.jsonPrimitive?.intOrNull
+        val lastPage = payload["lastPage"]?.jsonPrimitive?.intOrNull
+        val hasNext = if (currentPage != null && lastPage != null) {
+            currentPage < lastPage
+        } else {
+            items.size >= perPage
+        }
+        return WaterfallPage(items = items, page = page, perPage = perPage, hasNext = hasNext)
+    }
+
+    private fun fetchSsrMedia(
+        range: FeedRange,
+        page: Int,
+        perPage: Int,
+        sort: String,
+    ): WaterfallPage {
+        val path = when (range) {
+            FeedRange.DAILY -> "$SITE_ORIGIN/zh-CN"
+            FeedRange.WEEKLY -> "$SITE_ORIGIN/zh-CN/weekly"
+            FeedRange.MONTHLY -> "$SITE_ORIGIN/zh-CN/monthly"
+            FeedRange.ALL -> "$SITE_ORIGIN/zh-CN/all"
+            FeedRange.TREASURE -> "$SITE_ORIGIN/zh-CN/treasure"
+            FeedRange.TRENDING -> "$SITE_ORIGIN/zh-CN/trending"
+            FeedRange.RANDOM -> "$SITE_ORIGIN/zh-CN/random"
+        }
+
+        val urlBuilder = path.toHttpUrl().newBuilder()
+        if (range != FeedRange.RANDOM) {
+            val effectiveSort = when {
+                sort.isNotEmpty() -> sort
+                range == FeedRange.TREASURE -> "favorite"
+                else -> ""
+            }
+            if (page > 1 || (effectiveSort.isNotEmpty() && range == FeedRange.TREASURE)) {
+                if (effectiveSort.isNotEmpty()) urlBuilder.addQueryParameter("sort", effectiveSort)
+                if (page > 1) urlBuilder.addQueryParameter("page", page.toString())
+            }
+        }
+
+        val reqBuilder = Request.Builder()
+            .url(urlBuilder.build())
+            .header("User-Agent", DESKTOP_UA)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .get()
+        if (range == FeedRange.RANDOM) {
+            reqBuilder.header("Cache-Control", "no-cache")
+        }
+
+        val (statusCode, html) = executeRequest(reqBuilder.build())
+        if (statusCode !in 200..299) {
+            throw IllegalStateException("HTTP $statusCode")
+        }
+        if (html.isBlank()) {
+            throw IllegalStateException("页面返回空响应（HTTP $statusCode），请检查网络或代理设置")
+        }
+
+        val items = parseSsrMediaItems(html)
+        val hasNext = if (range == FeedRange.RANDOM) {
+            items.isNotEmpty()
+        } else {
+            val maxPage = PAGE_PARAM_REGEX.findAll(html)
+                .mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }
+                .maxOrNull()
+            if (maxPage != null) page < maxPage else items.size >= 20
+        }
+        return WaterfallPage(items = items, page = page, perPage = perPage, hasNext = hasNext)
     }
 
     /**
-     * Parse the Next.js page HTML to extract the initialItems JSON array.
-     *
-     * The page streams its RSC flight data through inline scripts:
-     *   self.__next_f.push([1,"1:\"$Sreact.fragment\"\n4:..."])
-     * Each push argument is a JSON array whose second element is a fragment of the
-     * flight payload. We decode every chunk, concatenate them in document order and
-     * then locate `"initialItems":[` inside the reconstructed payload.
+     * Fetch `/zh-CN/movie/{url_cd}` to enrich tweet_url, tweet_account and author_url.
      */
-    private fun parseNextData(body: String): List<MediaItem> {
-        val prefix = "\"initialItems\":"
-        val payload = extractFlightPayload(body)?.takeIf { it.contains(prefix) } ?: body
-
-        val startIdx = payload.indexOf(prefix)
-        if (startIdx == -1) throw IllegalStateException("initialItems not found in Next.js payload")
-
-        var idx = startIdx + prefix.length
-        while (idx < payload.length && payload[idx].isWhitespace()) idx++
-        if (idx >= payload.length || payload[idx] != '[') {
-            throw IllegalStateException("Expected '[' after initialItems:")
+    suspend fun fetchMovieSourceInfo(urlCd: String): SourceLinks = withContext(Dispatchers.IO) {
+        val slug = urlCd.trim()
+        if (!URL_CD_REGEX.matches(slug)) {
+            throw IllegalArgumentException("无效的视频标识 url_cd")
         }
+        val request = Request.Builder()
+            .url("$SITE_ORIGIN/zh-CN/movie/$slug")
+            .header("User-Agent", DESKTOP_UA)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .get()
+            .build()
 
-        val itemsJson = extractBalanced(payload, idx)
-            ?: throw IllegalStateException("Unclosed initialItems array")
-        val rscItems: List<RscItem> = json.decodeFromString(itemsJson)
+        val client = buildClient(getProxyConfig(), timeoutSec = PROBE_TIMEOUT_SEC)
+        val (statusCode, html) = executeRequest(request, client)
+        if (statusCode !in 200..299) {
+            throw IllegalStateException("HTTP $statusCode")
+        }
+        parseMovieSourceLinks(html)
+    }
 
-        return rscItems.map { item ->
-            MediaItem(
-                id = item.url_cd.ifEmpty { item.id.toString() },
-                url = item.url,
-                thumbnail = item.thumbnail,
-                title = item.tweet_account ?: "",
-                duration = item.time,
-                favorite = item.favorite.toLongOrNull() ?: 0L,
-                pv = item.pv.toLongOrNull() ?: 0L,
-                tweetUrl = item.tweet_url ?: "",
-                tweetAccount = item.tweet_account ?: "",
+    /**
+     * Lightweight connectivity probe against `/api/media`, matching reference project `probe_source`.
+     * If [scheme] is null, tests direct connection; otherwise tests through the given HTTP proxy scheme.
+     */
+    suspend fun probeSource(scheme: ProxyScheme?): ProbeResult = withContext(Dispatchers.IO) {
+        val url = MEDIA_API_URL.toHttpUrl().newBuilder()
+            .addQueryParameter("page", "1")
+            .addQueryParameter("per_page", "1")
+            .addQueryParameter("range", "all")
+            .addQueryParameter("ids", "")
+            .addQueryParameter("category", "")
+            .addQueryParameter("isFilteredOnly", "0")
+            .addQueryParameter("sort", "pv")
+            .build()
+
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", DESKTOP_UA)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+
+        val client = buildClientForScheme(scheme, timeoutSec = PROBE_TIMEOUT_SEC)
+        val started = System.nanoTime()
+        try {
+            client.newCall(request).execute().use { resp ->
+                val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+                val body = resp.body?.string().orEmpty()
+                if (resp.code != 200) {
+                    return@withContext ProbeResult(
+                        ok = false,
+                        statusCode = resp.code,
+                        elapsedMs = elapsedMs,
+                        error = "HTTP ${resp.code}",
+                    )
+                }
+                val count = try {
+                    val arr = json.parseToJsonElement(body).jsonObject["items"] as? JsonArray
+                    arr?.size
+                } catch (_: Exception) {
+                    return@withContext ProbeResult(
+                        ok = false,
+                        statusCode = resp.code,
+                        elapsedMs = elapsedMs,
+                        error = "响应不是合法 JSON",
+                    )
+                }
+                ProbeResult(ok = true, statusCode = resp.code, elapsedMs = elapsedMs, itemCount = count)
+            }
+        } catch (exc: Exception) {
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+            ProbeResult(
+                ok = false,
+                elapsedMs = elapsedMs,
+                error = friendlyError(exc, usingProxy = scheme != null),
             )
         }
     }
 
-    /**
-     * Rebuild the RSC flight payload from all `self.__next_f.push([...])` chunks.
-     * Returns null when the page contains no such chunk (caller falls back to raw HTML).
-     */
+    private fun executeRequest(
+        request: Request,
+        client: OkHttpClient = httpClient,
+    ): Pair<Int, String> {
+        val usingProxy = getProxyConfig().let { it.enabled && it.selectedId.isNotEmpty() }
+        return try {
+            client.newCall(request).execute().use { response ->
+                response.code to (response.body?.string().orEmpty())
+            }
+        } catch (exc: Exception) {
+            throw IllegalStateException(friendlyError(exc, usingProxy))
+        }
+    }
+
+    private fun friendlyError(exc: Exception, usingProxy: Boolean): String {
+        val msg = (exc.message ?: exc.javaClass.simpleName).take(220)
+        return when {
+            usingProxy && exc is ConnectException ->
+                "$msg（HTTP 代理连接失败：请确认代理地址与端口正确且代理服务已启动）"
+            exc is SSLException || exc is SocketTimeoutException || exc is IOException ->
+                "$msg（无法连通 pektino.com 或连接超时：若当前网络无法直连，请在代理设置中启用可用的 HTTP 代理）"
+            else -> msg
+        }
+    }
+
+    // ── Parsing helpers (exact parity with app/media_api.py) ──
+
+    private fun parseSsrMediaItems(html: String): List<MediaItem> {
+        val rscText = extractFlightPayload(html) ?: html
+        val candidates = mutableListOf<List<MediaItem>>()
+
+        for (match in INITIAL_ITEMS_KEY_REGEX.findAll(rscText)) {
+            val arrStart = rscText.indexOf('[', match.range.first)
+            if (arrStart < 0) continue
+            val rawArr = extractBalancedArray(rscText, arrStart) ?: continue
+            val jsonArr = try {
+                json.parseToJsonElement(rawArr) as? JsonArray
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            val firstObj = jsonArr.firstOrNull() as? JsonObject ?: continue
+            val looksLikeMedia = (firstObj.containsKey("url") || firstObj.containsKey("mp4")) &&
+                (firstObj.containsKey("id") || firstObj.containsKey("url_cd"))
+            if (!looksLikeMedia) continue
+
+            val parsed = jsonArr.mapNotNull { normalizeMediaItem(it) }
+            if (parsed.isNotEmpty()) {
+                candidates.add(parsed)
+            }
+        }
+
+        val best = candidates.maxByOrNull { it.size } ?: return emptyList()
+        return best.distinctBy { it.id }
+    }
+
+    private fun parseMovieSourceLinks(html: String): SourceLinks {
+        val rscText = extractFlightPayload(html).orEmpty()
+        val blob = "$rscText\n$html"
+
+        var tweetUrl = Regex("\"tweet_url\"\\s*:\\s*\"([^\"]+)\"")
+            .find(blob)?.groupValues?.getOrNull(1)
+            ?.let { unescapeBasicJson(it) }
+            ?.let { FormatUtils.safeHttpUrl(it) }
+            .orEmpty()
+        var tweetAccount = Regex("\"tweet_account\"\\s*:\\s*\"([^\"]+)\"")
+            .find(blob)?.groupValues?.getOrNull(1)
+            ?.let { cleanHandle(it) }
+            .orEmpty()
+
+        if (tweetUrl.isEmpty()) {
+            val postMatch = X_POST_URL_REGEX.find(blob)
+            if (postMatch != null) {
+                tweetUrl = postMatch.value
+                if (tweetAccount.isEmpty()) {
+                    tweetAccount = cleanHandle(postMatch.groupValues.getOrNull(1))
+                }
+            }
+        }
+        return extractSourceLinks(tweetUrl, tweetAccount)
+    }
+
+    private fun unescapeBasicJson(s: String): String =
+        s.replace("\\/", "/").replace("\\u0026", "&")
+
+    private fun normalizeMediaItem(element: JsonElement): MediaItem? {
+        val obj = element as? JsonObject ?: return null
+
+        val rawUrl = listOf("mp4", "url", "video_url", "src", "source")
+            .firstNotNullOfOrNull { key ->
+                obj.strOrNull(key)?.takeIf { FormatUtils.safeHttpUrl(it) != null }
+            } ?: return null
+
+        val urlCd = obj.strOrNull("url_cd").orEmpty()
+        val rawId = obj.strOrNull("id").orEmpty().takeIf { it != "0" }.orEmpty()
+        val id = rawId.ifEmpty { urlCd.ifEmpty { generateVideoId(rawUrl) } }
+        if (id.isEmpty()) return null
+
+        val thumb = obj.strOrNull("thumbnail")?.let { FormatUtils.safeHttpUrl(it) }.orEmpty()
+        val links = extractSourceLinks(
+            obj.strOrNull("tweet_url"),
+            obj.strOrNull("tweet_account") ?: obj.strOrNull("author"),
+        )
+
+        val title = obj.strOrNull("title")
+            ?: obj.strOrNull("anime_title")
+            ?: links.tweetAccount.takeIf { it.isNotEmpty() }?.let { "@$it" }
+            ?: urlCd.ifEmpty { id }
+
+        val duration = normalizeDuration(obj.longOrNull("time") ?: obj.longOrNull("duration"))
+        val pv = obj.longOrNull("pv")
+        val favorite = obj.longOrNull("favorite")
+        val commentCount = obj.longOrNull("commentCount")
+            ?: (obj["_count"] as? JsonObject)?.longOrNull("comments")
+        val postedAt = obj.strOrNull("posted_at").orEmpty()
+
+        return MediaItem(
+            id = id,
+            url = rawUrl,
+            thumbnail = thumb,
+            title = title,
+            duration = duration,
+            favorite = favorite,
+            pv = pv,
+            commentCount = commentCount,
+            postedAt = postedAt,
+            tweetUrl = links.tweetUrl,
+            tweetAccount = links.tweetAccount,
+            authorUrl = links.authorUrl,
+            urlCd = urlCd,
+        )
+    }
+
+    private fun extractSourceLinks(tweetUrlRaw: String?, tweetAccountRaw: String?): SourceLinks {
+        val tweetUrl = FormatUtils.safeHttpUrl(tweetUrlRaw).orEmpty()
+        var handle = cleanHandle(tweetAccountRaw)
+
+        if (handle.isEmpty() && tweetUrl.isNotEmpty()) {
+            try {
+                val uri = URI(tweetUrl)
+                val host = uri.host?.lowercase().orEmpty()
+                if (host in X_HOSTS) {
+                    val m = X_PROFILE_PATH_REGEX.find(uri.path.orEmpty())
+                    if (m != null) handle = cleanHandle(m.groupValues.getOrNull(1))
+                }
+            } catch (_: Exception) {
+            }
+        }
+        val authorUrl = if (handle.isNotEmpty()) "https://x.com/$handle" else ""
+        return SourceLinks(tweetUrl = tweetUrl, tweetAccount = handle, authorUrl = authorUrl)
+    }
+
+    private fun cleanHandle(raw: String?): String {
+        val text = raw?.trim()?.trimStart('@').orEmpty()
+        return if (text.isNotEmpty() &&
+            text.lowercase() !in RESERVED_X_PATHS &&
+            HANDLE_REGEX.matches(text)
+        ) {
+            text
+        } else {
+            ""
+        }
+    }
+
+    private fun normalizeDuration(raw: Long?): Long? {
+        if (raw == null || raw <= 0L) return null
+        return if (raw > 10_000L) maxOf(1L, (raw / 1000.0).roundToLong()) else raw
+    }
+
+    private fun generateVideoId(url: String): String {
+        try {
+            val path = URI(url).path.orEmpty().trim('/')
+            for (part in path.split('/')) {
+                if (part.length >= 15 && part.all { it.isDigit() }) return part
+            }
+            val file = path.substringAfterLast('/')
+            val stem = file.substringBeforeLast('.')
+            if (stem.isNotEmpty()) return stem
+        } catch (_: Exception) {
+        }
+        val digest = MessageDigest.getInstance("MD5").digest(url.toByteArray())
+        return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+
     private fun extractFlightPayload(html: String): String? {
         val marker = "self.__next_f.push("
         val chunks = StringBuilder()
@@ -146,47 +494,40 @@ class MediaRepository(private val context: Context) {
         while (true) {
             val markerIdx = html.indexOf(marker, searchFrom)
             if (markerIdx == -1) break
-
             var idx = markerIdx + marker.length
             while (idx < html.length && html[idx].isWhitespace()) idx++
             if (idx >= html.length || html[idx] != '[') {
                 searchFrom = markerIdx + marker.length
                 continue
             }
-
-            val arrayJson = extractBalanced(html, idx)
+            val arrayJson = extractBalancedArray(html, idx)
             if (arrayJson != null) {
                 try {
                     val chunk = json.parseToJsonElement(arrayJson).jsonArray
                     chunk.getOrNull(1)?.jsonPrimitive?.contentOrNull?.let {
                         chunks.append(it)
+                        chunks.append('\n')
                         found = true
                     }
                 } catch (_: Exception) {
-                    // Ignore malformed chunks and keep scanning
                 }
                 searchFrom = idx + arrayJson.length
             } else {
                 searchFrom = markerIdx + marker.length
             }
         }
-
         return if (found) chunks.toString() else null
     }
 
-    /**
-     * Extract a balanced JSON array starting at [start] (which must point at '[').
-     * String contents are skipped so brackets inside strings do not affect depth.
-     */
-    private fun extractBalanced(text: String, start: Int): String? {
+    private fun extractBalancedArray(text: String, start: Int, maxScan: Int = 400_000): String? {
         var depth = 0
         var idx = start
-        while (idx < text.length) {
-            val ch = text[idx]
-            when (ch) {
+        val limit = minOf(text.length, start + maxScan)
+        while (idx < limit) {
+            when (text[idx]) {
                 '"' -> {
                     idx++
-                    while (idx < text.length) {
+                    while (idx < limit) {
                         val c = text[idx]
                         if (c == '\\') {
                             idx += 2
@@ -207,40 +548,25 @@ class MediaRepository(private val context: Context) {
         return null
     }
 
-    // Download records
-    fun getDownloadRecords(): List<DownloadRecord> {
-        val raw = prefs.getString("download_records", null) ?: return emptyList()
-        return try {
-            json.decodeFromString<List<DownloadRecord>>(raw)
-        } catch (e: Exception) {
-            emptyList()
-        }
+    private fun JsonObject.strOrNull(key: String): String? {
+        val el = this[key] as? JsonPrimitive ?: return null
+        if (el is JsonNull) return null
+        return el.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
     }
 
-    fun saveDownloadRecord(record: DownloadRecord) {
-        val records = getDownloadRecords().toMutableList()
-        records.add(0, record)
-        prefs.edit().putString("download_records", json.encodeToString(records)).apply()
+    private fun JsonObject.longOrNull(key: String): Long? {
+        val el = this[key] as? JsonPrimitive ?: return null
+        if (el is JsonNull) return null
+        return el.longOrNull ?: el.contentOrNull?.trim()?.toLongOrNull()
     }
 
-    fun deleteDownloadRecords(indices: Set<Int>) {
-        val records = getDownloadRecords().toMutableList()
-        indices.sortedDescending().forEach { i ->
-            if (i in records.indices) records.removeAt(i)
-        }
-        prefs.edit().putString("download_records", json.encodeToString(records)).apply()
-    }
+    // ── Preferences (Proxy, Feed, Player) ──
 
-    fun getDownloadedIds(): Set<String> {
-        return getDownloadRecords().map { it.id }.toSet()
-    }
-
-    // Proxy config
     fun getProxyConfig(): ProxyConfig {
         val raw = prefs.getString("proxy_config", null) ?: return ProxyConfig()
         return try {
             json.decodeFromString<ProxyConfig>(raw)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             ProxyConfig()
         }
     }
@@ -249,9 +575,78 @@ class MediaRepository(private val context: Context) {
         prefs.edit().putString("proxy_config", json.encodeToString(config)).apply()
     }
 
+    fun getPerPage(): Int =
+        prefs.getInt("waterfall_per_page", 30).let { if (it in ALLOWED_PER_PAGE) it else 30 }
+
+    fun savePerPage(perPage: Int) {
+        val safe = if (perPage in ALLOWED_PER_PAGE) perPage else 30
+        prefs.edit().putInt("waterfall_per_page", safe).apply()
+    }
+
+    fun getSavedRange(): FeedRange =
+        FeedRange.fromCode(prefs.getString("wf_range", FeedRange.DAILY.code))
+
+    fun saveRange(range: FeedRange) {
+        prefs.edit().putString("wf_range", range.code).apply()
+    }
+
+    fun getSavedSort(): WaterfallSort =
+        WaterfallSort.fromCode(prefs.getString("wf_sort", WaterfallSort.DEFAULT.code))
+
+    fun saveSort(sort: WaterfallSort) {
+        prefs.edit().putString("wf_sort", sort.code).apply()
+    }
+
+    fun getSavedMinDuration(): Int = prefs.getInt("wf_min_dur", 0)
+
+    fun saveMinDuration(seconds: Int) {
+        prefs.edit().putInt("wf_min_dur", seconds.coerceAtLeast(0)).apply()
+    }
+
+    fun getSavedOnlyUndownloaded(): Boolean = prefs.getBoolean("wf_only_undownloaded", false)
+
+    fun saveOnlyUndownloaded(enabled: Boolean) {
+        prefs.edit().putBoolean("wf_only_undownloaded", enabled).apply()
+    }
+
+    fun getPlayerPrefs(): PlayerPrefs = PlayerPrefs(
+        muted = prefs.getBoolean("player_muted", false),
+        loop = prefs.getBoolean("player_loop", true),
+        playbackRate = prefs.getFloat("player_rate", 1f).let {
+            if (it in listOf(1f, 1.25f, 1.5f, 2f)) it else 1f
+        },
+    )
+
+    fun savePlayerPrefs(p: PlayerPrefs) {
+        prefs.edit()
+            .putBoolean("player_muted", p.muted)
+            .putBoolean("player_loop", p.loop)
+            .putFloat("player_rate", p.playbackRate)
+            .apply()
+    }
+
     companion object {
-        private const val BASE_URL = "https://pektino.com/zh-CN"
-        private const val DEFAULT_UA =
-            "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        private const val PREFS_NAME = "tw_downloader"
+        private const val SITE_ORIGIN = "https://pektino.com"
+        private const val MEDIA_API_URL = "$SITE_ORIGIN/api/media"
+        private const val PROBE_TIMEOUT_SEC = 10L
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+
+        private val PAGE_PARAM_REGEX = Regex("(?:[?&]|&amp;)page=(\\d+)")
+        private val INITIAL_ITEMS_KEY_REGEX = Regex("\"(?:initialItems|items|movies|videos)\"\\s*:\\s*\\[")
+        private val URL_CD_REGEX = Regex("^[A-Za-z0-9_-]{6,32}$")
+        private val HANDLE_REGEX = Regex("^[A-Za-z0-9_]{1,30}$")
+        private val X_POST_URL_REGEX =
+            Regex("https?://(?:x|twitter)\\.com/([A-Za-z0-9_]{1,30})/status/(\\d+)", RegexOption.IGNORE_CASE)
+        private val X_PROFILE_PATH_REGEX = Regex("^/([A-Za-z0-9_]{1,30})(?:/|$)")
+        private val X_HOSTS = setOf(
+            "x.com", "www.x.com", "mobile.x.com",
+            "twitter.com", "www.twitter.com", "mobile.twitter.com",
+        )
+        private val RESERVED_X_PATHS = setOf(
+            "i", "intent", "home", "share", "search", "hashtag", "explore",
+            "messages", "settings", "notifications", "compose", "login", "signup",
+        )
     }
 }

@@ -8,8 +8,8 @@ import androidx.compose.ui.unit.sp
 val TwTypography = Typography(
     headlineLarge = TextStyle(
         fontWeight = FontWeight.Bold,
-        fontSize = 34.sp,
-        color = Accent,
+        fontSize = 24.sp,
+        color = PureWhite,
     ),
     titleLarge = TextStyle(
         fontWeight = FontWeight.SemiBold,
@@ -23,7 +23,7 @@ val TwTypography = Typography(
     ),
     bodyLarge = TextStyle(
         fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
+        fontSize = 14.sp,
         color = TextPrimary,
     ),
     bodyMedium = TextStyle(
@@ -39,6 +39,6 @@ val TwTypography = Typography(
     labelLarge = TextStyle(
         fontWeight = FontWeight.Medium,
         fontSize = 13.sp,
-        color = TextSecondary,
+        color = TextPrimary,
     ),
 )

@@ -4,11 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,28 +20,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tw.downloader.data.model.ProxyConfig
 import com.tw.downloader.data.model.ProxyScheme
-import com.tw.downloader.data.repository.MediaRepository
 import com.tw.downloader.ui.theme.*
+import com.tw.downloader.viewmodel.WaterfallViewModel
 
 @Composable
 fun ProxyScreen(
-    repo: MediaRepository,
+    vm: WaterfallViewModel,
     onBack: () -> Unit,
     onEditScheme: (ProxyScheme?) -> Unit,
 ) {
-    var config by remember { mutableStateOf(repo.getProxyConfig()) }
+    val config = vm.proxyConfig
     var showDeleteDialog by remember { mutableStateOf<String?>(null) }
 
     fun save(newConfig: ProxyConfig) {
-        config = newConfig
-        repo.saveProxyConfig(newConfig)
-        repo.refreshApi()
+        vm.updateProxyConfig(newConfig)
     }
 
     if (showDeleteDialog != null) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = null },
-            title = { Text("确认删除", color = TextPrimary) },
+            title = { Text("确认删除", color = PureWhite) },
             text = { Text("确定要删除该代理方案吗？", color = TextSecondary) },
             confirmButton = {
                 TextButton(onClick = {
@@ -51,10 +50,10 @@ fun ProxyScreen(
                     } else config.selectedId
                     save(config.copy(schemes = newSchemes, selectedId = newSelected))
                     showDeleteDialog = null
-                }) { Text("删除", color = Error) }
+                }) { Text("删除", color = Accent) }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteDialog = null }) { Text("取消", color = Accent) }
+                TextButton(onClick = { showDeleteDialog = null }) { Text("取消", color = TextSecondary) }
             },
             containerColor = Surface,
         )
@@ -68,16 +67,28 @@ fun ProxyScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "‹ 返回", fontSize = 15.sp, color = Accent,
-                    modifier = Modifier.clickable(onClick = onBack),
-                )
-                Text("代理设置", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                Spacer(Modifier.width(48.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onBack)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "返回",
+                        tint = PureWhite,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("返回", fontSize = 14.sp, color = TextPrimary)
+                }
+                Text("代理设置", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
+                Spacer(Modifier.width(56.dp))
             }
         },
     ) { padding ->
@@ -86,9 +97,10 @@ fun ProxyScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Toggle
+            // Global Proxy Toggle Card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -96,27 +108,88 @@ fun ProxyScreen(
                     .background(Surface)
                     .border(0.5.dp, Border, RoundedCornerShape(12.dp))
                     .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("全局代理", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    Column(Modifier.weight(1f)) {
+                        Text("全局 HTTP 代理", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
+                        Spacer(Modifier.height(2.dp))
+                        Text("开启后接口请求、封面、视频播放与下载均走选中代理", fontSize = 11.5.sp, color = TextSecondary)
+                    }
+                    Spacer(Modifier.width(8.dp))
                     Switch(
                         checked = config.enabled,
                         onCheckedChange = { enabled ->
                             save(config.copy(enabled = enabled))
+                            vm.clearProbeResult()
                         },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Accent, checkedTrackColor = Accent.copy(alpha = 0.3f)),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = PureWhite,
+                            checkedTrackColor = Accent,
+                            uncheckedThumbColor = TextSecondary,
+                            uncheckedTrackColor = Fill,
+                        ),
                     )
                 }
-                Text("开启后将使用选中的代理方案", fontSize = 12.sp, color = TextSecondary)
+
+                HorizontalDivider(color = Border, thickness = 0.5.dp)
+
+                // Connectivity probe bar (matching reference /api/check-proxy)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        val res = vm.probeResult
+                        when {
+                            res == null -> Text("点击检测与 pektino.com 的连通性", fontSize = 12.sp, color = TextTertiary)
+                            res.ok -> Text(
+                                "连接正常 · HTTP ${res.statusCode ?: 200} · ${res.elapsedMs}ms",
+                                fontSize = 12.sp,
+                                color = Success,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            else -> Text(
+                                "连接失败 · ${res.error.orEmpty()}",
+                                fontSize = 12.sp,
+                                color = Accent,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Accent)
+                            .clickable(enabled = !vm.probingProxy) { vm.testProxyConnectivity() }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (vm.probingProxy && vm.probingSchemeId == null) {
+                            CircularProgressIndicator(
+                                color = PureWhite,
+                                strokeWidth = 1.8.dp,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        } else {
+                            Text(
+                                if (config.enabled && config.selectedId.isNotEmpty()) "检测连接" else "直连检测",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = PureWhite,
+                            )
+                        }
+                    }
+                }
             }
 
-            Spacer(Modifier.height(12.dp))
-
-            // Schemes
+            // Proxy Schemes List
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -131,15 +204,15 @@ fun ProxyScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("代理方案", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    Text("代理方案", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Accent.copy(alpha = 0.12f))
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Accent.copy(alpha = 0.16f))
                             .clickable { onEditScheme(null) }
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
                     ) {
-                        Text("+ 添加", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Accent)
+                        Text("+ 添加", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = Accent)
                     }
                 }
 
@@ -152,75 +225,95 @@ fun ProxyScreen(
                             .padding(32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text("暂无代理方案", fontSize = 15.sp, color = TextSecondary)
-                        Text("点击右上角「添加」创建代理方案", fontSize = 12.sp, color = TextTertiary)
+                        Text("暂无代理方案", fontSize = 14.sp, color = TextSecondary)
+                        Spacer(Modifier.height(4.dp))
+                        Text("点击右上角「添加」创建 HTTP 代理", fontSize = 12.sp, color = TextTertiary)
                     }
                 } else {
                     config.schemes.forEachIndexed { index, scheme ->
+                        val isSelected = config.selectedId == scheme.id
+                        val isTestingThis = vm.probingProxy && vm.probingSchemeId == scheme.id
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { save(config.copy(selectedId = scheme.id)) }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            // Radio
                             Box(
                                 modifier = Modifier
-                                    .size(22.dp)
+                                    .size(20.dp)
                                     .clip(CircleShape)
                                     .border(
                                         1.5.dp,
-                                        if (config.selectedId == scheme.id) Accent else TextTertiary,
+                                        if (isSelected) Accent else TextTertiary,
                                         CircleShape,
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (config.selectedId == scheme.id) {
-                                    Box(
-                                        Modifier
-                                            .size(12.dp)
-                                            .clip(CircleShape)
-                                            .background(Accent)
-                                    )
+                                if (isSelected) {
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(Accent))
                                 }
                             }
 
                             Spacer(Modifier.width(12.dp))
 
                             Column(Modifier.weight(1f)) {
-                                Text(scheme.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
+                                Text(scheme.name, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = PureWhite)
                                 Text("${scheme.host}:${scheme.port}", fontSize = 12.sp, color = TextSecondary)
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(Accent.copy(alpha = 0.1f))
-                                        .clickable { onEditScheme(scheme) }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        .background(Fill)
+                                        .clickable(enabled = !vm.probingProxy) {
+                                            vm.testProxyConnectivity(scheme, schemeTag = scheme.id)
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
                                 ) {
-                                    Text("编辑", fontSize = 12.sp, color = Accent)
+                                    if (isTestingThis) {
+                                        CircularProgressIndicator(
+                                            color = Success,
+                                            strokeWidth = 1.6.dp,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    } else {
+                                        Text("测试", fontSize = 11.5.sp, color = TextPrimary)
+                                    }
                                 }
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(Error.copy(alpha = 0.1f))
-                                        .clickable { showDeleteDialog = scheme.id }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        .background(Fill)
+                                        .clickable { onEditScheme(scheme) }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
                                 ) {
-                                    Text("删除", fontSize = 12.sp, color = Error)
+                                    Text("编辑", fontSize = 11.5.sp, color = TextPrimary)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Accent.copy(alpha = 0.14f))
+                                        .clickable { showDeleteDialog = scheme.id }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                ) {
+                                    Text("删除", fontSize = 11.5.sp, color = Accent)
                                 }
                             }
                         }
-
                         if (index < config.schemes.size - 1) {
-                            HorizontalDivider(color = Border, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                            HorizontalDivider(
+                                color = Border,
+                                thickness = 0.5.dp,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            )
                         }
                     }
                 }
             }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }

@@ -13,7 +13,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tw.downloader.ui.screens.UpdateDialog
 import com.tw.downloader.ui.theme.*
+import com.tw.downloader.utils.FormatUtils
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -21,6 +23,7 @@ import java.io.File
 fun SettingsSheet(
     onDismiss: () -> Unit,
     onCheckUpdate: () -> Unit = {},
+    onClearCache: () -> Unit = {},
     checkingUpdate: Boolean = false,
     updateError: String = "",
     updateDownloading: Boolean = false,
@@ -32,104 +35,38 @@ fun SettingsSheet(
     onDownloadUpdate: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    var cacheSize by remember { mutableStateOf(calcCacheSize(context.cacheDir)) }
+    var cacheSize by remember { mutableStateOf(calcSheetCacheSize(context.cacheDir)) }
     var showClearDialog by remember { mutableStateOf(false) }
 
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
-            title = { Text("清除缓存", color = TextPrimary) },
+            title = { Text("清除缓存", color = PureWhite) },
             text = { Text("确定清除所有缓存数据？", color = TextSecondary) },
             confirmButton = {
                 TextButton(onClick = {
-                    context.cacheDir.deleteRecursively()
-                    context.cacheDir.mkdirs()
+                    onClearCache()
                     cacheSize = "0 B"
                     showClearDialog = false
-                }) { Text("清除", color = Error) }
+                }) { Text("清除", color = Accent) }
             },
             dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) { Text("取消", color = Accent) }
+                TextButton(onClick = { showClearDialog = false }) { Text("取消", color = TextSecondary) }
             },
             containerColor = Surface,
         )
     }
 
-    // Update dialog
     if (showUpdateDialog) {
-        AlertDialog(
-            onDismissRequest = onDismissUpdateDialog,
-            title = {
-                Text(
-                    when {
-                        checkingUpdate -> "检查更新"
-                        latestApkUrl.isNotEmpty() -> "发现新版本"
-                        updateError.isNotEmpty() -> "检查更新"
-                        else -> "已是最新版本"
-                    },
-                    color = TextPrimary,
-                )
-            },
-            text = {
-                when {
-                    checkingUpdate -> {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = Accent,
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text("正在检查更新...", fontSize = 14.sp, color = TextSecondary)
-                        }
-                    }
-                    updateError.isNotEmpty() && latestApkUrl.isEmpty() -> {
-                        Text(updateError, fontSize = 14.sp, color = Error)
-                    }
-                    updateDownloading -> {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("正在下载 $latestVersion...", fontSize = 14.sp, color = TextSecondary)
-                            Spacer(Modifier.height(12.dp))
-                            LinearProgressIndicator(
-                                progress = { updateProgress / 100f },
-                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                                color = Accent,
-                                trackColor = Accent.copy(alpha = 0.15f),
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text("$updateProgress%", fontSize = 12.sp, color = TextTertiary)
-                        }
-                    }
-                    latestApkUrl.isEmpty() -> {
-                        Text("当前已是最新版本 ($latestVersion)", fontSize = 14.sp, color = TextSecondary)
-                    }
-                    else -> {
-                        Column {
-                            Text("新版本: $latestVersion", fontSize = 14.sp, color = TextPrimary)
-                            Spacer(Modifier.height(4.dp))
-                            Text("是否下载更新？", fontSize = 14.sp, color = TextSecondary)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                if (latestApkUrl.isNotEmpty() && !updateDownloading) {
-                    TextButton(onClick = onDownloadUpdate) {
-                        Text("下载", color = Accent)
-                    }
-                }
-            },
-            dismissButton = {
-                if (!updateDownloading) {
-                    TextButton(onClick = onDismissUpdateDialog) {
-                        Text(
-                            if (latestApkUrl.isNotEmpty() && updateError.isEmpty()) "取消" else "关闭",
-                            color = TextSecondary,
-                        )
-                    }
-                }
-            },
-            containerColor = Surface,
+        UpdateDialog(
+            checkingUpdate = checkingUpdate,
+            updateError = updateError,
+            updateDownloading = updateDownloading,
+            updateProgress = updateProgress,
+            latestVersion = latestVersion,
+            latestApkUrl = latestApkUrl,
+            onDismiss = onDismissUpdateDialog,
+            onDownload = onDownloadUpdate,
         )
     }
 
@@ -151,16 +88,15 @@ fun SettingsSheet(
         },
     ) {
         Column(Modifier.padding(horizontal = 16.dp)) {
-            Text("设置", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-            Spacer(Modifier.height(16.dp))
+            Text("设置", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = PureWhite)
+            Spacer(Modifier.height(14.dp))
 
             Column(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(SurfaceVariant)
+                    .background(BackgroundElevated)
             ) {
-                // Check update
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -169,7 +105,7 @@ fun SettingsSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("检查更新", fontSize = 15.sp, color = TextPrimary)
+                    Text("检查更新", fontSize = 14.5.sp, color = TextPrimary)
                     if (checkingUpdate) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
@@ -179,16 +115,14 @@ fun SettingsSheet(
                     } else {
                         Text(
                             if (updateError.isNotEmpty()) "检查失败" else "",
-                            fontSize = 13.sp,
-                            color = TextTertiary,
+                            fontSize = 12.5.sp,
+                            color = Accent,
                         )
                     }
                 }
 
-                // Divider
                 Box(Modifier.fillMaxWidth().height(0.5.dp).background(Border))
 
-                // Clear cache
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -197,8 +131,8 @@ fun SettingsSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("清除缓存", fontSize = 15.sp, color = TextPrimary)
-                    Text(cacheSize, fontSize = 15.sp, color = TextSecondary)
+                    Text("清除缓存", fontSize = 14.5.sp, color = TextPrimary)
+                    Text(cacheSize, fontSize = 13.5.sp, color = TextSecondary)
                 }
             }
 
@@ -207,13 +141,7 @@ fun SettingsSheet(
     }
 }
 
-private fun calcCacheSize(dir: File): String {
+private fun calcSheetCacheSize(dir: File): String {
     val bytes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-    val kb = bytes / 1024.0
-    val mb = kb / 1024.0
-    return when {
-        mb >= 1 -> "%.1f MB".format(mb)
-        kb >= 1 -> "%.0f KB".format(kb)
-        else -> "$bytes B"
-    }
+    return FormatUtils.fmtFileSize(bytes).ifEmpty { "0 B" }
 }

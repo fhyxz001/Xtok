@@ -4,14 +4,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -29,6 +31,7 @@ fun ProxyEditScreen(
     var name by remember { mutableStateOf(scheme?.name ?: "") }
     var host by remember { mutableStateOf(scheme?.host ?: "") }
     var port by remember { mutableStateOf(scheme?.port?.toString() ?: "") }
+    var errorMsg by remember { mutableStateOf("") }
 
     Scaffold(
         containerColor = Background,
@@ -38,19 +41,31 @@ fun ProxyEditScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "‹ 返回", fontSize = 15.sp, color = Accent,
-                    modifier = Modifier.clickable(onClick = onBack),
-                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onBack)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "返回",
+                        tint = PureWhite,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("返回", fontSize = 14.sp, color = TextPrimary)
+                }
                 Text(
                     if (scheme != null) "编辑方案" else "添加方案",
-                    fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary,
+                    fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = PureWhite,
                 )
-                Spacer(Modifier.width(48.dp))
+                Spacer(Modifier.width(56.dp))
             }
         },
     ) { padding ->
@@ -58,7 +73,7 @@ fun ProxyEditScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 14.dp),
         ) {
             Column(
                 modifier = Modifier
@@ -67,48 +82,54 @@ fun ProxyEditScreen(
                     .background(Surface)
                     .border(0.5.dp, Border, RoundedCornerShape(12.dp)),
             ) {
-                FormRow(label = "方案名称", value = name, placeholder = "如：工作代理", onValueChange = { name = it })
+                FormRow(label = "方案名称", value = name, placeholder = "如：Clash 代理", onValueChange = { name = it; errorMsg = "" })
                 HorizontalDivider(color = Border, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
-                FormRow(label = "服务器地址", value = host, placeholder = "如：127.0.0.1", onValueChange = { host = it })
+                FormRow(label = "服务器地址", value = host, placeholder = "如：127.0.0.1", onValueChange = { host = it; errorMsg = "" })
                 HorizontalDivider(color = Border, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
                 FormRow(
                     label = "端口",
                     value = port,
                     placeholder = "如：7890",
-                    onValueChange = { port = it },
+                    onValueChange = { port = it; errorMsg = "" },
                     keyboardType = KeyboardType.Number,
                 )
             }
 
-            Spacer(Modifier.height(24.dp))
+            if (errorMsg.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text(errorMsg, fontSize = 12.5.sp, color = Accent, modifier = Modifier.padding(horizontal = 4.dp))
+            }
+
+            Spacer(Modifier.height(22.dp))
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(Accent)
                     .clickable {
                         val trimName = name.trim()
                         val trimHost = host.trim()
                         val trimPort = port.trim().toIntOrNull()
 
-                        if (trimName.isEmpty() || trimHost.isEmpty() || trimPort == null || trimPort !in 1..65535) {
-                            return@clickable
-                        }
-
-                        onSave(
-                            ProxyScheme(
-                                id = scheme?.id ?: "proxy_${System.currentTimeMillis()}",
-                                name = trimName,
-                                host = trimHost,
-                                port = trimPort,
+                        when {
+                            trimName.isEmpty() -> errorMsg = "请输入方案名称"
+                            trimHost.isEmpty() -> errorMsg = "请输入服务器地址"
+                            trimPort == null || trimPort !in 1..65535 -> errorMsg = "端口必须为 1–65535 的整数"
+                            else -> onSave(
+                                ProxyScheme(
+                                    id = scheme?.id ?: "proxy_${System.currentTimeMillis()}",
+                                    name = trimName,
+                                    host = trimHost,
+                                    port = trimPort,
+                                )
                             )
-                        )
+                        }
                     }
-                    .padding(vertical = 14.dp),
+                    .padding(vertical = 13.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("保存", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Background)
+                Text("保存", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
             }
         }
     }
@@ -130,24 +151,32 @@ private fun FormRow(
     ) {
         Text(
             label,
-            fontSize = 15.sp,
+            fontSize = 14.5.sp,
             color = TextPrimary,
             modifier = Modifier.width(90.dp),
         )
         TextField(
             value = value,
             onValueChange = onValueChange,
-            placeholder = { Text(placeholder, fontSize = 14.sp, color = TextTertiary) },
+            placeholder = {
+                Text(
+                    placeholder,
+                    fontSize = 13.5.sp,
+                    color = TextTertiary,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
             colors = TextFieldDefaults.colors(
-                focusedContainerColor = Surface,
-                unfocusedContainerColor = Surface,
-                focusedTextColor = TextPrimary,
-                unfocusedTextColor = TextPrimary,
-                focusedIndicatorColor = Background,
-                unfocusedIndicatorColor = Background,
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+                focusedTextColor = PureWhite,
+                unfocusedTextColor = PureWhite,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
                 cursorColor = Accent,
             ),
-            textStyle = LocalTextStyle.current.copy(fontSize = 15.sp, textAlign = TextAlign.End),
+            textStyle = LocalTextStyle.current.copy(fontSize = 14.5.sp, textAlign = TextAlign.End),
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
             singleLine = true,
             modifier = Modifier.weight(1f),

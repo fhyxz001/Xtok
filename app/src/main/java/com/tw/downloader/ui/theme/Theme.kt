@@ -6,16 +6,20 @@ import androidx.compose.runtime.Composable
 
 private val DarkColorScheme = darkColorScheme(
     primary = Accent,
-    onPrimary = Background,
+    onPrimary = PureWhite,
+    secondary = AccentCyan,
+    onSecondary = Background,
+    tertiary = Success,
     background = Background,
     onBackground = TextPrimary,
     surface = Surface,
     onSurface = TextPrimary,
     surfaceVariant = SurfaceVariant,
     onSurfaceVariant = TextSecondary,
-    outline = Border,
+    outline = BorderStrong,
+    outlineVariant = Border,
     error = Error,
-    onError = TextPrimary,
+    onError = PureWhite,
 )
 
 @Composable

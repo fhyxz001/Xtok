@@ -2,17 +2,230 @@ package com.tw.downloader.data.model
 
 import kotlinx.serialization.Serializable
 
+/**
+ * Author follow/block relation matching reference project history.py.
+ */
+enum class AuthorRelation(val key: String) {
+    NONE("none"),
+    FOLLOW("follow"),
+    BLOCK("block"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): AuthorRelation =
+            entries.firstOrNull { it.key == key } ?: NONE
+    }
+}
+
+/**
+ * Video history status matching reference project history.py.
+ */
+object VideoStatus {
+    const val DOWNLOADED = "downloaded"
+    const val DELETED = "deleted"
+    const val IGNORED = "ignored"
+}
+
+/**
+ * Channel tab definitions matching reference project app/config.py.
+ * Ranking tabs use /api/media; Discover tabs use Next.js SSR HTML pages.
+ */
+enum class FeedRange(val code: String, val label: String, val isDiscover: Boolean) {
+    DAILY("daily", "日榜", false),
+    WEEKLY("weekly", "周榜", false),
+    MONTHLY("monthly", "月榜", false),
+    ALL("all", "总榜", false),
+    TREASURE("treasure", "宝藏发掘", true),
+    TRENDING("trending", "飙升", true),
+    RANDOM("random", "随机", true),
+    ;
+
+    val apiParam: String
+        get() = when (this) {
+            DAILY -> "timely"
+            WEEKLY -> "weekly"
+            MONTHLY -> "monthly"
+            ALL -> "all"
+            else -> code
+        }
+
+    companion object {
+        val rankingTabs = listOf(DAILY, WEEKLY, MONTHLY, ALL)
+        val discoverTabs = listOf(TREASURE, TRENDING, RANDOM)
+
+        fun fromCode(code: String?): FeedRange =
+            entries.firstOrNull { it.code == code } ?: DAILY
+    }
+}
+
+/**
+ * Categories from reference project WATERFALL_CATEGORIES.
+ */
+data class CategoryItem(val slug: String, val label: String)
+
+val WATERFALL_CATEGORIES = listOf(
+    CategoryItem("", "全部分类"),
+    CategoryItem("beautiful-girl", "美少女"),
+    CategoryItem("kyonyu", "巨乳"),
+    CategoryItem("shaved", "白虎"),
+    CategoryItem("anime", "动漫"),
+    CategoryItem("lolita", "萝莉"),
+    CategoryItem("gay", "Gay"),
+)
+
+val ALLOWED_PER_PAGE = listOf(10, 20, 30, 50, 100)
+
+enum class WaterfallSort(val code: String, val label: String) {
+    DEFAULT("default", "默认排序"),
+    PV("pv", "播放最多"),
+    FAVORITE("favorite", "收藏最多"),
+    NEWEST("newest", "最新发布"),
+    DURATION_DESC("duration_desc", "时长最长"),
+    DURATION_ASC("duration_asc", "时长最短"),
+    ;
+
+    val serverSort: String
+        get() = when (this) {
+            PV -> "pv"
+            FAVORITE -> "favorite"
+            else -> ""
+        }
+
+    companion object {
+        fun fromCode(code: String?): WaterfallSort =
+            entries.firstOrNull { it.code == code } ?: DEFAULT
+    }
+}
+
+enum class LocalSort(val code: String, val label: String) {
+    TIME_DESC("time_desc", "最新下载"),
+    TIME_ASC("time_asc", "最早下载"),
+    NAME_ASC("name_asc", "名称 A-Z"),
+    NAME_DESC("name_desc", "名称 Z-A"),
+    SIZE_DESC("size_desc", "文件最大"),
+    SIZE_ASC("size_asc", "文件最小"),
+}
+
 data class MediaItem(
     val id: String,
     val url: String,
-    val thumbnail: String,
+    val thumbnail: String = "",
     val title: String = "",
-    val duration: Long = 0,
-    val favorite: Long = 0,
-    val pv: Long = 0,
-    val fileSize: Long = -1L, // -1 means unknown
+    val duration: Long? = null, // seconds
+    val favorite: Long? = null,
+    val pv: Long? = null,
+    val commentCount: Long? = null,
+    val postedAt: String = "",
+    val fileSize: Long = -1L,
     val tweetUrl: String = "",
     val tweetAccount: String = "",
+    val authorUrl: String = "",
+    val urlCd: String = "",
+    val downloaded: Boolean = false,
+    val deletedBefore: Boolean = false,
+    val ignored: Boolean = false,
+    val authorRelation: AuthorRelation = AuthorRelation.NONE,
+)
+
+data class WaterfallPage(
+    val items: List<MediaItem>,
+    val page: Int,
+    val perPage: Int,
+    val hasNext: Boolean,
+)
+
+data class SourceLinks(
+    val tweetUrl: String = "",
+    val tweetAccount: String = "",
+    val authorUrl: String = "",
+)
+
+data class LocalMediaItem(
+    val id: String,
+    val uri: String,
+    val displayName: String,
+    val title: String,
+    val sizeBytes: Long,
+    val dateModifiedSec: Long,
+    val durationSec: Long? = null,
+    val coverPath: String? = null,
+    val coverVersion: Long = 0L,
+    val remoteThumbnail: String = "",
+    val tweetUrl: String = "",
+    val tweetAccount: String = "",
+    val authorUrl: String = "",
+    val urlCd: String = "",
+    val postedAt: String = "",
+    val authorRelation: AuthorRelation = AuthorRelation.NONE,
+)
+
+data class HistoryRecord(
+    val id: String,
+    val status: String,
+    val title: String = "",
+    val thumbnail: String = "",
+    val url: String = "",
+    val tweetUrl: String = "",
+    val tweetAccount: String = "",
+    val authorUrl: String = "",
+    val urlCd: String = "",
+    val filePath: String = "",
+    val duration: Long? = null,
+    val pv: Long? = null,
+    val favorite: Long? = null,
+    val postedAt: String = "",
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+data class AuthorRecord(
+    val handle: String,
+    val displayHandle: String,
+    val relation: String, // follow | block
+    val note: String = "",
+    val createdAt: String = "",
+)
+
+data class HistoryStats(
+    val downloaded: Int = 0,
+    val deleted: Int = 0,
+    val ignored: Int = 0,
+    val followedAuthors: Int = 0,
+    val blockedAuthors: Int = 0,
+)
+
+data class ProbeResult(
+    val ok: Boolean,
+    val statusCode: Int? = null,
+    val elapsedMs: Long = 0L,
+    val itemCount: Int? = null,
+    val error: String? = null,
+)
+
+/**
+ * Unified slide model for immersive full-screen PlayerScreen.
+ */
+data class VideoEntry(
+    val id: String = "",
+    val src: String,
+    val poster: String = "",
+    val title: String = "",
+    val pv: Long? = null,
+    val favorite: Long? = null,
+    val commentCount: Long? = null,
+    val durationSec: Long? = null,
+    val postedAt: String = "",
+    val tweetUrl: String = "",
+    val tweetAccount: String = "",
+    val authorUrl: String = "",
+    val urlCd: String = "",
+    val isLocal: Boolean = false,
+)
+
+data class PlayerPrefs(
+    val muted: Boolean = false,
+    val loop: Boolean = true,
+    val playbackRate: Float = 1f,
 )
 
 @Serializable

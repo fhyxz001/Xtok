@@ -2,16 +2,31 @@ package com.tw.downloader.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -21,33 +36,19 @@ import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridS
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.CheckBox
-import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.LocalFireDepartment
-import androidx.compose.material.icons.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.PlayCircleOutline
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.compose.ui.res.painterResource
+import com.tw.downloader.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.tw.downloader.data.model.*
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
@@ -90,6 +92,18 @@ fun WaterfallScreen(
         derivedStateOf { gridState.firstVisibleItemIndex >= 4 }
     }
 
+    // Spin refresh icon while loading
+    val infiniteTransition = rememberInfiniteTransition(label = "refreshSpin")
+    val refreshAngle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "refreshAngle",
+    )
+
     // Infinite scroll trigger when approaching the end of the grid
     val shouldLoadMore by remember {
         derivedStateOf {
@@ -105,19 +119,31 @@ fun WaterfallScreen(
         }
     }
 
-    // Reset scroll on range switch
+    // Reset scroll on range/category switch
     LaunchedEffect(vm.currentRange, vm.selectedCategory) {
         if (vm.items.isNotEmpty()) gridState.scrollToItem(0)
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Background)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Background),
+    ) {
+        // Subtle neon ambient top glow
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(210.dp)
+                .background(DouyinGradients.subtleAmbient),
+        )
+
         Column(modifier = Modifier.fillMaxSize()) {
-            // ── Header Bar ──
+            // ── Ultra-clean Header Bar ──
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 DouyinLogoMark(size = 24.dp)
@@ -129,7 +155,7 @@ fun WaterfallScreen(
                     color = PureWhite,
                 )
                 Spacer(Modifier.weight(1f))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     IconCircleButton(
                         onClick = {
                             if (searchExpanded && vm.searchQuery.isNotEmpty()) {
@@ -137,39 +163,43 @@ fun WaterfallScreen(
                             }
                             searchExpanded = !searchExpanded
                         },
+                        size = 36.dp,
                         backgroundColor = if (searchExpanded || vm.searchQuery.isNotEmpty()) {
-                            Accent.copy(alpha = 0.18f)
-                        } else Fill,
+                            Accent.copy(alpha = 0.2f)
+                        } else Color.Transparent,
                     ) {
                         Icon(
-                            Icons.Outlined.Search,
+                            painter = painterResource(R.drawable.ic_dy_search),
                             contentDescription = "搜索",
-                            tint = if (searchExpanded || vm.searchQuery.isNotEmpty()) Accent else TextPrimary,
-                            modifier = Modifier.size(18.dp),
+                            tint = if (searchExpanded || vm.searchQuery.isNotEmpty()) Accent else PureWhite.copy(alpha = 0.88f),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     IconCircleButton(
                         onClick = {
                             if (visibleItems.isNotEmpty()) onNavigateToPlayer(visibleItems, 0)
                         },
+                        size = 36.dp,
+                        backgroundColor = Color.Transparent,
                         enabled = visibleItems.isNotEmpty(),
                     ) {
                         Icon(
-                            Icons.Outlined.PlayCircleOutline,
+                            painter = painterResource(R.drawable.ic_dy_play_circle),
                             contentDescription = "沉浸刷片",
-                            tint = if (visibleItems.isNotEmpty()) TextPrimary else TextTertiary,
-                            modifier = Modifier.size(18.dp),
+                            tint = if (visibleItems.isNotEmpty()) PureWhite.copy(alpha = 0.88f) else TextTertiary,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     IconCircleButton(
                         onClick = { vm.toggleSelectMode() },
-                        backgroundColor = if (vm.selectMode) Accent.copy(alpha = 0.18f) else Fill,
+                        size = 36.dp,
+                        backgroundColor = if (vm.selectMode) Accent.copy(alpha = 0.2f) else Color.Transparent,
                     ) {
                         Icon(
-                            if (vm.selectMode) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                            painter = painterResource(if (vm.selectMode) R.drawable.ic_dy_checkbox_on else R.drawable.ic_dy_checkbox_off),
                             contentDescription = "多选",
-                            tint = if (vm.selectMode) Accent else TextPrimary,
-                            modifier = Modifier.size(18.dp),
+                            tint = if (vm.selectMode) Accent else PureWhite.copy(alpha = 0.88f),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                     IconCircleButton(
@@ -177,29 +207,39 @@ fun WaterfallScreen(
                             scope.launch { gridState.animateScrollToItem(0) }
                             vm.loadData()
                         },
+                        size = 36.dp,
+                        backgroundColor = Color.Transparent,
                     ) {
                         Icon(
-                            Icons.Outlined.Refresh,
+                            painter = painterResource(R.drawable.ic_dy_refresh),
                             contentDescription = if (vm.currentRange == FeedRange.RANDOM) "换一批" else "刷新",
-                            tint = TextPrimary,
-                            modifier = Modifier.size(18.dp),
+                            tint = PureWhite.copy(alpha = 0.88f),
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer {
+                                    rotationZ = if (vm.loading) refreshAngle else 0f
+                                },
                         )
                     }
                 }
             }
 
             // ── Expandable Search Bar ──
-            AnimatedVisibility(visible = searchExpanded) {
+            AnimatedVisibility(
+                visible = searchExpanded,
+                enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+            ) {
                 DouyinSearchBar(
                     query = vm.searchQuery,
-                    placeholder = "搜索已加载视频标题、ID 或 @作者",
+                    placeholder = "搜索视频标题、ID 或 @作者",
                     onQueryChange = { vm.updateSearchQuery(it) },
                     onClear = { vm.updateSearchQuery("") },
-                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
                 )
             }
 
-            // ── Primary Channel Tabs (Rankings | Discover) ──
+            // ── Signature Douyin Bold Underline Channel Tabs ──
             ChannelTabsStrip(
                 currentRange = vm.currentRange,
                 onSelect = { vm.changeRange(it) },
@@ -225,11 +265,11 @@ fun WaterfallScreen(
                 onClearAuthor = { vm.filterByAuthor(vm.authorFilter) },
             )
 
-            // ── Expandable Filter Panel (Category / Sort / Min Duration) ──
+            // ── Expandable Filter Panel ──
             AnimatedVisibility(
                 visible = filtersExpanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
+                enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(200)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
             ) {
                 ExpandedFiltersPanel(
                     selectedCategory = vm.selectedCategory,
@@ -242,13 +282,6 @@ fun WaterfallScreen(
                 )
             }
 
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(0.5.dp)
-                    .background(Border)
-            )
-
             // ── Content Area with Pull-to-Refresh ──
             PullToRefreshBox(
                 isRefreshing = vm.loading && vm.items.isNotEmpty(),
@@ -260,87 +293,76 @@ fun WaterfallScreen(
                         state = pullState,
                         isRefreshing = vm.loading && vm.items.isNotEmpty(),
                         modifier = Modifier.align(Alignment.TopCenter),
-                        containerColor = Surface,
+                        containerColor = SurfaceVariant,
                         color = Accent,
                     )
                 },
             ) {
                 when {
                     vm.loading && vm.items.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(
-                                    color = Accent,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(26.dp),
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                Text("加载中...", fontSize = 13.sp, color = TextSecondary)
-                            }
-                        }
+                        DouyinSkeletonGrid()
                     }
 
                     vm.loadError.isNotEmpty() && vm.items.isEmpty() -> {
                         Box(
-                            Modifier.fillMaxSize().padding(28.dp),
+                            Modifier
+                                .fillMaxSize()
+                                .padding(28.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     vm.loadError,
-                                    color = Accent,
+                                    color = AccentSoft,
                                     fontSize = 13.sp,
                                     lineHeight = 19.sp,
                                 )
-                                Spacer(Modifier.height(14.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Fill)
-                                        .clickable { vm.loadData() }
-                                        .padding(horizontal = 18.dp, vertical = 8.dp),
-                                ) {
-                                    Text("重试", fontSize = 13.sp, color = PureWhite, fontWeight = FontWeight.Medium)
-                                }
+                                Spacer(Modifier.height(16.dp))
+                                DouyinGradientButton(
+                                    text = "重新加载",
+                                    onClick = { vm.loadData() },
+                                    height = 38.dp,
+                                )
                             }
                         }
                     }
 
                     visibleItems.isEmpty() -> {
-                        Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(
-                                    Icons.Outlined.LocalFireDepartment,
+                                    painter = painterResource(R.drawable.ic_dy_fire),
                                     contentDescription = null,
                                     tint = TextTertiary,
-                                    modifier = Modifier.size(40.dp),
+                                    modifier = Modifier.size(44.dp),
                                 )
                                 Spacer(Modifier.height(10.dp))
                                 Text(
                                     "暂无符合条件的视频",
                                     fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = TextPrimary,
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     if (vm.activeFilterCount > 0 || vm.searchQuery.isNotEmpty())
-                                        "可尝试放宽筛选条件，或下拉刷新"
+                                        "放宽筛选条件，或下拉换一批"
                                     else "下拉刷新重试",
                                     fontSize = 12.5.sp,
                                     color = TextTertiary,
                                 )
                                 if (vm.activeFilterCount > 0 || vm.searchQuery.isNotEmpty()) {
-                                    Spacer(Modifier.height(12.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(Fill)
-                                            .clickable { vm.clearFilters() }
-                                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                                    ) {
-                                        Text("清空筛选", fontSize = 12.5.sp, color = PureWhite)
-                                    }
+                                    Spacer(Modifier.height(14.dp))
+                                    DouyinGradientButton(
+                                        text = "清空筛选",
+                                        onClick = { vm.clearFilters() },
+                                        height = 36.dp,
+                                    )
                                 }
                             }
                         }
@@ -351,20 +373,19 @@ fun WaterfallScreen(
                             columns = StaggeredGridCells.Fixed(2),
                             state = gridState,
                             contentPadding = PaddingValues(
-                                start = 10.dp,
-                                end = 10.dp,
-                                top = 10.dp,
-                                bottom = if (vm.selectMode || vm.selectedIds.isNotEmpty()) 96.dp else 20.dp,
+                                start = 8.dp,
+                                end = 8.dp,
+                                top = 6.dp,
+                                bottom = if (vm.selectMode || vm.selectedIds.isNotEmpty()) 112.dp else 94.dp,
                             ),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalItemSpacing = 14.dp,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalItemSpacing = 12.dp,
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             itemsIndexed(visibleItems, key = { _, item -> item.id }) { index, item ->
-                                val thumbSrc = item.thumbnail
                                 MediaCard(
                                     item = item,
-                                    thumbSrc = thumbSrc,
+                                    thumbSrc = item.thumbnail,
                                     rank = rankMap[item.id] ?: (index + 1),
                                     selectMode = vm.selectMode,
                                     isSelected = item.id in vm.selectedIds,
@@ -401,32 +422,45 @@ fun WaterfallScreen(
             }
         }
 
-        // ── Back to Top button ──
-        if (showBackTop && !vm.selectMode && vm.selectedIds.isEmpty()) {
+        // ── Animated Back to Top floating button (above translucent bottom bar) ──
+        AnimatedVisibility(
+            visible = showBackTop && !vm.selectMode && vm.selectedIds.isEmpty(),
+            enter = fadeIn(tween(200)) + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) +
+                slideInVertically(initialOffsetY = { it / 2 }),
+            exit = fadeOut(tween(160)) + scaleOut(tween(160)) +
+                slideOutVertically(targetOffsetY = { it / 2 }),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 16.dp, bottom = 78.dp),
+        ) {
             IconCircleButton(
                 onClick = { scope.launch { gridState.animateScrollToItem(0) } },
-                size = 38.dp,
-                backgroundColor = Surface,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 16.dp)
-                    .border(0.75.dp, BorderStrong, CircleShape),
+                size = 40.dp,
+                backgroundColor = Color(0xE01A1A26),
+                modifier = Modifier.border(0.9.dp, DouyinGradients.neon, CircleShape),
             ) {
                 Icon(
-                    Icons.Rounded.KeyboardArrowUp,
+                    painter = painterResource(R.drawable.ic_dy_up),
                     contentDescription = "回到顶部",
-                    tint = TextPrimary,
-                    modifier = Modifier.size(20.dp),
+                    tint = PureWhite,
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
 
-        // ── Floating Selection Action Dock ──
+        // ── Animated Floating Selection Action Dock ──
         AnimatedVisibility(
             visible = vm.selectMode || vm.selectedIds.isNotEmpty(),
             modifier = Modifier.align(Alignment.BottomCenter),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+            ) + fadeIn(tween(200)),
+            exit = slideOutVertically(
+                targetOffsetY = { it },
+                animationSpec = tween(180, easing = DouyinEaseOut),
+            ) + fadeOut(tween(160)),
         ) {
             val canDownload = vm.downloading || vm.selectedIds.isNotEmpty()
             FloatingSelectionDock(
@@ -438,7 +472,7 @@ fun WaterfallScreen(
                 onToggleAll = { vm.toggleSelectAllVisible() },
                 onPrimary = { vm.downloadSelected() },
                 extraActionLabel = if (undownloadedVisibleCount in 1 until visibleItems.size) {
-                    "选未下($undownloadedVisibleCount)"
+                    "未下($undownloadedVisibleCount)"
                 } else null,
                 onExtraAction = { vm.selectUndownloadedVisible() },
             )
@@ -455,9 +489,9 @@ private fun ChannelTabsStrip(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = 14.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         FeedRange.rankingTabs.forEach { range ->
             ChannelTabItem(
@@ -468,10 +502,9 @@ private fun ChannelTabsStrip(
         }
         Box(
             Modifier
-                .padding(horizontal = 4.dp)
                 .width(1.dp)
-                .height(14.dp)
-                .background(BorderStrong)
+                .height(12.dp)
+                .background(BorderStrong),
         )
         FeedRange.discoverTabs.forEach { range ->
             ChannelTabItem(
@@ -489,21 +522,46 @@ private fun ChannelTabItem(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    Box(
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.08f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "channelScale",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) PureWhite else TextSecondary,
+        animationSpec = tween(200, easing = DouyinEaseOut),
+        label = "channelColor",
+    )
+    val indicatorWidth by animateDpAsState(
+        targetValue = if (selected) 20.dp else 0.dp,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium),
+        label = "channelBarW",
+    )
+
+    Column(
         modifier = Modifier
-            .height(32.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp),
-        contentAlignment = Alignment.Center,
+            .bounceClickable(pressedScale = 0.9f, onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             text = label,
-            fontSize = 13.5.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) PureWhite else TextSecondary,
+            fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = textColor,
             maxLines = 1,
+            modifier = Modifier.graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+        )
+        Spacer(Modifier.height(4.dp))
+        Box(
+            modifier = Modifier
+                .width(indicatorWidth)
+                .height(2.8.dp)
+                .clip(RoundedCornerShape(50))
+                .background(DouyinGradients.neonHorizontal),
         )
     }
 }
@@ -531,17 +589,17 @@ private fun FilterStripHeader(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         FilterChipPill(
-            label = if (activeFilterCount > 0) "筛选($activeFilterCount)" else "筛选",
+            label = if (activeFilterCount > 0) "筛选 $activeFilterCount" else "筛选",
             active = expanded || activeFilterCount > 0,
             onClick = onToggleExpanded,
             leadingContent = {
                 Icon(
-                    Icons.Outlined.Tune,
+                    painter = painterResource(R.drawable.ic_dy_tune),
                     contentDescription = null,
                     tint = if (expanded || activeFilterCount > 0) PureWhite else TextSecondary,
                     modifier = Modifier.size(13.dp),
@@ -572,10 +630,10 @@ private fun FilterStripHeader(
                 onClick = onClearAuthor,
             )
         }
-        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.width(2.dp))
         Text(
-            text = if (loading) "加载中…" else "$visibleCount/$totalCount · 入库 $downloadedCount",
-            fontSize = 11.5.sp,
+            text = if (loading) "同步中…" else "$visibleCount/$totalCount · 入库 $downloadedCount",
+            fontSize = 11.sp,
             color = TextTertiary,
             maxLines = 1,
         )
@@ -595,11 +653,13 @@ private fun ExpandedFiltersPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(BackgroundElevated)
+            .border(0.5.dp, Border, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Categories
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -616,7 +676,6 @@ private fun ExpandedFiltersPanel(
                 )
             }
         }
-        // Sort
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -633,7 +692,6 @@ private fun ExpandedFiltersPanel(
                 )
             }
         }
-        // Min duration + Clear
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -654,9 +712,9 @@ private fun ExpandedFiltersPanel(
                 "重置",
                 fontSize = 12.sp,
                 color = Accent,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
-                    .clickable(onClick = onClearAll)
+                    .bounceClickable(onClick = onClearAll)
                     .padding(horizontal = 6.dp, vertical = 4.dp),
             )
         }
@@ -681,89 +739,112 @@ private fun MediaCard(
     onOpenTweet: () -> Unit,
     onResolveSource: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
     val isDim = item.ignored || item.authorRelation == AuthorRelation.BLOCK
     val borderColor by animateColorAsState(
-        if (isSelected) Accent else Color.Transparent,
+        targetValue = if (isSelected) Accent else Color.Transparent,
+        animationSpec = tween(180),
         label = "cardBorder",
+    )
+    val dimAlpha by animateFloatAsState(
+        targetValue = if (isDim) 0.48f else 1f,
+        animationSpec = tween(220),
+        label = "cardDimAlpha",
     )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (isDim) 0.52f else 1f)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .pressScale(interactionSource, targetScale = 0.96f)
+            .alpha(dimAlpha)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
     ) {
         // Cover container
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 128.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .heightIn(min = 136.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .background(Surface)
                 .border(
-                    width = if (isSelected) 2.dp else 0.dp,
-                    color = borderColor,
-                    shape = RoundedCornerShape(10.dp),
+                    width = if (isSelected) 2.dp else 0.5.dp,
+                    color = if (isSelected) borderColor else Color.White.copy(alpha = 0.06f),
+                    shape = RoundedCornerShape(12.dp),
                 ),
         ) {
             if (thumbSrc.isNotEmpty()) {
+                val model = remember(thumbSrc) {
+                    ImageRequest.Builder(context)
+                        .data(thumbSrc)
+                        .crossfade(280)
+                        .build()
+                }
                 AsyncImage(
-                    model = thumbSrc,
+                    model = model,
                     contentDescription = item.title,
                     contentScale = ContentScale.FillWidth,
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else {
                 Box(
-                    Modifier.fillMaxWidth().height(160.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .height(172.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        Icons.Rounded.PlayArrow,
+                        painter = painterResource(R.drawable.ic_dy_play),
                         contentDescription = null,
-                        tint = PureWhite.copy(alpha = 0.2f),
-                        modifier = Modifier.size(36.dp),
+                        tint = PureWhite.copy(alpha = 0.22f),
+                        modifier = Modifier.size(34.dp),
                     )
                 }
             }
 
-            // Bottom gradient scrim
+            // Smooth multi-stop bottom gradient scrim
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(64.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
-                        )
-                    )
+                    .height(74.dp)
+                    .background(DouyinGradients.cardBottomScrim),
             )
 
-            // Top-left: selection circle + quick ignore button
+            // Top-left: minimal selection circle & quick ignore
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(7.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(21.dp)
                         .clip(CircleShape)
-                        .background(if (isSelected) Accent else Color.Black.copy(alpha = 0.45f))
+                        .background(
+                            if (isSelected) DouyinGradients.brand
+                            else androidx.compose.ui.graphics.Brush.linearGradient(
+                                listOf(Color.Black.copy(alpha = 0.36f), Color.Black.copy(alpha = 0.36f)),
+                            ),
+                        )
                         .border(
-                            1.5.dp,
-                            if (isSelected) Accent else PureWhite.copy(alpha = 0.85f),
+                            1.3.dp,
+                            if (isSelected) Accent else PureWhite.copy(alpha = 0.72f),
                             CircleShape,
                         )
-                        .clickable(onClick = onToggleSelect),
+                        .bounceClickable(pressedScale = 0.85f, onClick = onToggleSelect),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isSelected) {
                         Icon(
-                            Icons.Rounded.Check,
+                            painter = painterResource(R.drawable.ic_dy_check_bold),
                             contentDescription = "已选",
                             tint = PureWhite,
                             modifier = Modifier.size(13.dp),
@@ -773,23 +854,23 @@ private fun MediaCard(
                 if (!selectMode) {
                     Box(
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(21.dp)
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.45f))
-                            .clickable(onClick = onToggleIgnore),
+                            .background(Color.Black.copy(alpha = 0.34f))
+                            .bounceClickable(pressedScale = 0.85f, onClick = onToggleIgnore),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            if (item.ignored) Icons.Rounded.Refresh else Icons.Outlined.Close,
+                            painter = painterResource(if (item.ignored) R.drawable.ic_dy_refresh else R.drawable.ic_dy_close),
                             contentDescription = if (item.ignored) "恢复" else "忽略",
-                            tint = PureWhite.copy(alpha = 0.88f),
-                            modifier = Modifier.size(12.dp),
+                            tint = PureWhite.copy(alpha = 0.85f),
+                            modifier = Modifier.size(11.dp),
                         )
                     }
                 }
             }
 
-            // Top-right: follow / downloaded / deleted / rank badges
+            // Top-right: concise badges + gradient rank
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -798,11 +879,11 @@ private fun MediaCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (item.authorRelation == AuthorRelation.FOLLOW) {
-                    StatusPillBadge("关注", Accent.copy(alpha = 0.9f))
+                    StatusPillBadge("关注", Accent.copy(alpha = 0.92f))
                 }
                 when {
-                    item.downloaded -> StatusPillBadge("已下", Success.copy(alpha = 0.9f))
-                    item.deletedBefore -> StatusPillBadge("曾删", Amber.copy(alpha = 0.9f), Background)
+                    item.downloaded -> StatusPillBadge("已下", Success.copy(alpha = 0.9f), Background)
+                    item.deletedBefore -> StatusPillBadge("曾删", Amber.copy(alpha = 0.92f), Background)
                 }
                 RankBadge(rank)
             }
@@ -823,73 +904,59 @@ private fun MediaCard(
                     if (item.favorite != null) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
                         ) {
                             Icon(
-                                Icons.Outlined.FavoriteBorder,
+                                painter = painterResource(R.drawable.ic_dy_heart_outline),
                                 contentDescription = null,
-                                tint = PureWhite.copy(alpha = 0.92f),
-                                modifier = Modifier.size(12.dp),
+                                tint = PureWhite.copy(alpha = 0.95f),
+                                modifier = Modifier.size(12.5.dp),
                             )
                             Text(
                                 FormatUtils.fmtCount(item.favorite),
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = PureWhite.copy(alpha = 0.94f),
+                                fontWeight = FontWeight.SemiBold,
+                                color = PureWhite,
                             )
                         }
                     }
                     if (item.pv != null && item.pv > 0L) {
                         Text(
                             FormatUtils.fmtCount(item.pv),
-                            fontSize = 11.sp,
-                            color = PureWhite.copy(alpha = 0.8f),
+                            fontSize = 10.5.sp,
+                            color = PureWhite.copy(alpha = 0.78f),
                         )
                     }
                 }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val durText = FormatUtils.fmtDuration(item.duration)
-                    if (durText.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color.Black.copy(alpha = 0.56f))
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                        ) {
-                            Text(durText, fontSize = 10.sp, color = PureWhite.copy(alpha = 0.92f))
-                        }
-                    } else if (item.fileSize > 0L) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color.Black.copy(alpha = 0.56f))
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                        ) {
-                            Text(
-                                FormatUtils.fmtFileSize(item.fileSize),
-                                fontSize = 9.5.sp,
-                                color = PureWhite.copy(alpha = 0.9f),
-                            )
-                        }
+                val durText = FormatUtils.fmtDuration(item.duration)
+                val rightTag = durText.ifEmpty {
+                    if (item.fileSize > 0L) FormatUtils.fmtFileSize(item.fileSize) else ""
+                }
+                if (rightTag.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.52f))
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                    ) {
+                        Text(rightTag, fontSize = 9.5.sp, fontWeight = FontWeight.Medium, color = PureWhite.copy(alpha = 0.94f))
                     }
                 }
             }
         }
 
-        // Info below cover
+        // Clean Douyin-style minimal meta below cover
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 2.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(horizontal = 3.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Text(
                 text = item.title.ifEmpty { item.id },
-                fontSize = 12.5.sp,
-                lineHeight = 16.sp,
+                fontSize = 12.8.sp,
+                lineHeight = 16.5.sp,
+                fontWeight = FontWeight.Medium,
                 color = TextPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -903,11 +970,16 @@ private fun MediaCard(
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     val displayAuthor = item.tweetAccount.ifEmpty { item.id.take(10) }
+                    DouyinInitialAvatar(
+                        name = displayAuthor,
+                        size = 16.dp,
+                        showRing = item.authorRelation == AuthorRelation.FOLLOW,
+                    )
                     Text(
-                        text = "@$displayAuthor",
+                        text = displayAuthor,
                         fontSize = 11.sp,
                         color = TextSecondary,
                         maxLines = 1,
@@ -916,62 +988,32 @@ private fun MediaCard(
                             .weight(1f, fill = false)
                             .clickable(enabled = item.authorUrl.isNotEmpty()) { onOpenAuthor() },
                     )
-                    if (item.tweetAccount.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(Fill)
-                                .clickable(onClick = onFilterAuthor)
-                                .padding(horizontal = 3.5.dp, vertical = 0.5.dp),
-                        ) {
-                            Text("筛", fontSize = 9.5.sp, color = TextSecondary)
-                        }
-                    }
-                    val rel = FormatUtils.fmtRelativeTime(item.postedAt)
-                    if (rel.isNotEmpty()) {
-                        Text("· $rel", fontSize = 10.sp, color = TextTertiary, maxLines = 1)
-                    }
                 }
-
-                Spacer(Modifier.width(4.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (item.commentCount != null && item.commentCount > 0L) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Icon(
-                                Icons.Outlined.ChatBubbleOutline,
-                                contentDescription = null,
-                                tint = TextTertiary,
-                                modifier = Modifier.size(11.dp),
-                            )
-                            Text(
-                                FormatUtils.fmtCount(item.commentCount),
-                                fontSize = 10.sp,
-                                color = TextTertiary,
-                            )
-                        }
+                    if (item.tweetAccount.isNotEmpty()) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_dy_filter),
+                            contentDescription = "仅看作者",
+                            tint = TextTertiary,
+                            modifier = Modifier
+                                .size(13.dp)
+                                .bounceClickable(onClick = onFilterAuthor),
+                        )
                     }
                     when {
                         FormatUtils.safeHttpUrl(item.tweetUrl) != null -> {
-                            Row(
-                                modifier = Modifier.clickable(onClick = onOpenTweet),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Icon(
-                                    Icons.Outlined.OpenInNew,
-                                    contentDescription = "原帖",
-                                    tint = TextSecondary,
-                                    modifier = Modifier.size(11.dp),
-                                )
-                                Text("原帖", fontSize = 10.5.sp, color = TextSecondary)
-                            }
+                            Icon(
+                                painter = painterResource(R.drawable.ic_dy_share_out),
+                                contentDescription = "原帖",
+                                tint = TextSecondary.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .size(12.5.dp)
+                                    .bounceClickable(onClick = onOpenTweet),
+                            )
                         }
                         item.urlCd.isNotEmpty() -> {
                             if (isResolvingSource) {
@@ -982,10 +1024,29 @@ private fun MediaCard(
                                 )
                             } else {
                                 Text(
-                                    "来源",
+                                    "源",
                                     fontSize = 10.5.sp,
-                                    color = TextSecondary,
-                                    modifier = Modifier.clickable(onClick = onResolveSource),
+                                    color = AccentCyan,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.bounceClickable(onClick = onResolveSource),
+                                )
+                            }
+                        }
+                        item.commentCount != null && item.commentCount > 0L -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_dy_comment_outline),
+                                    contentDescription = null,
+                                    tint = TextTertiary,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                                Text(
+                                    FormatUtils.fmtCount(item.commentCount),
+                                    fontSize = 10.sp,
+                                    color = TextTertiary,
                                 )
                             }
                         }
@@ -1007,7 +1068,7 @@ private fun FeedFooter(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 14.dp),
+            .padding(vertical = 18.dp),
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -1016,38 +1077,40 @@ private fun FeedFooter(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CircularProgressIndicator(
-                        color = Accent,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text("正在加载更多…", fontSize = 12.sp, color = TextSecondary)
+                    DouyinLoadingDots(dotSize = 7.dp, spread = 8.dp)
+                    Text("加载更多精彩…", fontSize = 12.sp, color = TextSecondary)
                 }
             }
             loadMoreError.isNotEmpty() -> {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(loadMoreError, fontSize = 12.sp, color = Accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        loadMoreError,
+                        fontSize = 12.sp,
+                        color = AccentSoft,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(50))
                             .background(Fill)
-                            .clickable(onClick = onLoadMore)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                            .bounceClickable(onClick = onLoadMore)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
                     ) {
-                        Text("重试", fontSize = 12.sp, color = PureWhite)
+                        Text("重试", fontSize = 11.5.sp, color = PureWhite, fontWeight = FontWeight.Medium)
                     }
                 }
             }
             hasNext -> {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Fill)
-                        .clickable(onClick = onLoadMore)
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .bounceClickable(onClick = onLoadMore)
+                        .padding(horizontal = 18.dp, vertical = 7.dp),
                 ) {
                     Text(
                         if (isSearching) "继续加载更多视频" else "加载更多",
@@ -1057,7 +1120,7 @@ private fun FeedFooter(
                 }
             }
             else -> {
-                Text("已经到底了，没有更多视频了", fontSize = 12.sp, color = TextTertiary)
+                Text("— 已经刷到底了 —", fontSize = 11.5.sp, color = TextTertiary)
             }
         }
     }

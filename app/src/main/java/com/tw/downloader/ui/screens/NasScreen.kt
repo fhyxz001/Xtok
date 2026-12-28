@@ -10,18 +10,14 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.annotation.DrawableRes
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.compose.ui.res.painterResource
+import com.tw.downloader.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,8 +33,12 @@ import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.nas.NasConnection
 import com.tw.downloader.data.nas.NasEntry
 import com.tw.downloader.data.nas.isVideoFileName
+import com.tw.downloader.ui.components.DouyinGradientButton
+import com.tw.downloader.ui.components.DouyinGradients
+import com.tw.downloader.ui.components.DouyinLoadingDots
 import com.tw.downloader.ui.components.FilterChipPill
 import com.tw.downloader.ui.components.IconCircleButton
+import com.tw.downloader.ui.components.bounceClickable
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
 import com.tw.downloader.viewmodel.NasViewModel
@@ -60,6 +60,12 @@ fun NasScreen(
     LaunchedEffect(Unit) { vm.ensureLoaded() }
 
     Box(modifier = Modifier.fillMaxSize().background(Background)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(170.dp)
+                .background(DouyinGradients.subtleAmbient),
+        )
         Column(modifier = Modifier.fillMaxSize()) {
             // ── Header ──
             Row(
@@ -86,7 +92,7 @@ fun NasScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IconCircleButton(onClick = onAddConnection) {
                         Icon(
-                            Icons.Outlined.Storage,
+                            painter = painterResource(R.drawable.ic_dy_tab_nas_off),
                             contentDescription = "添加连接",
                             tint = TextPrimary,
                             modifier = Modifier.size(18.dp),
@@ -95,7 +101,7 @@ fun NasScreen(
                     if (conn != null) {
                         IconCircleButton(onClick = { onEditConnection(conn) }) {
                             Icon(
-                                Icons.Rounded.Edit,
+                                painter = painterResource(R.drawable.ic_dy_edit),
                                 contentDescription = "编辑连接",
                                 tint = TextPrimary,
                                 modifier = Modifier.size(17.dp),
@@ -103,7 +109,7 @@ fun NasScreen(
                         }
                         IconCircleButton(onClick = { vm.refresh() }, enabled = !vm.loading) {
                             Icon(
-                                Icons.Outlined.Refresh,
+                                painter = painterResource(R.drawable.ic_dy_refresh),
                                 contentDescription = "刷新",
                                 tint = TextPrimary,
                                 modifier = Modifier.size(18.dp),
@@ -177,7 +183,7 @@ fun NasScreen(
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     conn == null -> NasEmptyState(
-                        icon = Icons.Outlined.Storage,
+                        iconRes = R.drawable.ic_dy_tab_nas_off,
                         title = "连接局域网 NAS",
                         subtitle = "支持 WebDAV 与 SMB 共享目录，读入后可直接竖滑刷片",
                         actionLabel = "添加连接",
@@ -187,11 +193,7 @@ fun NasScreen(
                     vm.loading && entries.isEmpty() -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(
-                                    color = Accent,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(26.dp),
-                                )
+                                DouyinLoadingDots(dotSize = 9.dp, spread = 11.dp)
                                 Spacer(Modifier.height(10.dp))
                                 Text("正在读取目录…", fontSize = 13.sp, color = TextSecondary)
                             }
@@ -202,7 +204,7 @@ fun NasScreen(
                         Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(
-                                    Icons.Outlined.CloudOff,
+                                    painter = painterResource(R.drawable.ic_dy_cloud_off),
                                     contentDescription = null,
                                     tint = Accent,
                                     modifier = Modifier.size(34.dp),
@@ -231,7 +233,7 @@ fun NasScreen(
                     }
 
                     entries.isEmpty() -> NasEmptyState(
-                        icon = Icons.Rounded.Folder,
+                        iconRes = R.drawable.ic_dy_folder,
                         title = "这里还没有视频",
                         subtitle = if (vm.currentPath.isEmpty()) "在当前共享根目录中未找到视频文件"
                         else "返回上一级，或检查共享与根路径设置",
@@ -257,9 +259,9 @@ fun NasScreen(
                         ) {
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(2),
-                                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 24.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 94.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
                                 itemsIndexed(entries, key = { _, item -> item.path }) { _, entry ->
@@ -300,7 +302,7 @@ fun NasScreen(
 
 @Composable
 private fun NasEmptyState(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    @DrawableRes iconRes: Int,
     title: String,
     subtitle: String,
     actionLabel: String,
@@ -308,21 +310,17 @@ private fun NasEmptyState(
 ) {
     Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, contentDescription = null, tint = TextTertiary, modifier = Modifier.size(44.dp))
+            Icon(painter = painterResource(iconRes), contentDescription = null, tint = TextTertiary, modifier = Modifier.size(44.dp))
             Spacer(Modifier.height(12.dp))
             Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
             Spacer(Modifier.height(5.dp))
             Text(subtitle, fontSize = 12.5.sp, color = TextTertiary)
-            Spacer(Modifier.height(16.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Accent)
-                    .clickable(onClick = onAction)
-                    .padding(horizontal = 20.dp, vertical = 9.dp),
-            ) {
-                Text(actionLabel, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
-            }
+            Spacer(Modifier.height(18.dp))
+            DouyinGradientButton(
+                text = actionLabel,
+                onClick = onAction,
+                height = 40.dp,
+            )
         }
     }
 }
@@ -333,22 +331,24 @@ private fun NasFolderCard(
     onClick: () -> Unit,
 ) {
     Column(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().bounceClickable(pressedScale = 0.96f, onClick = onClick),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 10f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(SurfaceVariant)
-                .border(0.5.dp, Border, RoundedCornerShape(10.dp)),
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    Brush.linearGradient(listOf(SurfaceVariant, Surface)),
+                )
+                .border(0.5.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                Icons.Rounded.Folder,
+                painter = painterResource(R.drawable.ic_dy_folder),
                 contentDescription = null,
                 tint = Amber,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(42.dp),
             )
         }
         Text(
@@ -371,14 +371,15 @@ private fun NasVideoCard(
     onClick: () -> Unit,
 ) {
     Column(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().bounceClickable(pressedScale = 0.96f, onClick = onClick),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 10f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Surface),
+                .clip(RoundedCornerShape(12.dp))
+                .background(Surface)
+                .border(0.5.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp)),
         ) {
             if (!thumbPath.isNullOrEmpty()) {
                 AsyncImage(
@@ -391,10 +392,10 @@ private fun NasVideoCard(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            Icons.Rounded.PlayArrow,
+                            painter = painterResource(R.drawable.ic_dy_play),
                             contentDescription = null,
                             tint = PureWhite.copy(alpha = 0.25f),
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(32.dp),
                         )
                         if (entry.size > 0) {
                             Spacer(Modifier.height(2.dp))

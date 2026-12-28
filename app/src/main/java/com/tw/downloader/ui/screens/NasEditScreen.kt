@@ -7,12 +7,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.res.painterResource
+import com.tw.downloader.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,7 +94,7 @@ fun NasEditScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
+                        painter = painterResource(R.drawable.ic_dy_back),
                         contentDescription = "返回",
                         tint = PureWhite,
                         modifier = Modifier.size(20.dp),
@@ -219,7 +217,7 @@ fun NasEditScreen(
                 trailingIcon = {
                     IconButton(onClick = { showPassword = !showPassword }) {
                         Icon(
-                            if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            painter = painterResource(if (showPassword) R.drawable.ic_dy_eye_off else R.drawable.ic_dy_eye),
                             contentDescription = if (showPassword) "隐藏密码" else "显示密码",
                             tint = TextSecondary,
                             modifier = Modifier.size(18.dp),
@@ -238,8 +236,8 @@ fun NasEditScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Accent)
+                    .clip(RoundedCornerShape(50))
+                    .background(com.tw.downloader.ui.components.DouyinGradients.brand)
                     .clickable {
                         val trimmedName = name.trim()
                         val trimmedHost = host.trim()

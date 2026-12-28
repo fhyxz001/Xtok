@@ -2,29 +2,32 @@ package com.tw.downloader.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Strict Douyin Dark Mode palette (matching reference project index.css)
-val Background = Color(0xFF161823)
-val BackgroundElevated = Color(0xFF1E202C)
-val Surface = Color(0xFF252632)
-val SurfaceVariant = Color(0xFF2D2E3B)
-val TerminalBg = Color(0xFF12131C)
+// Ultra-clean Douyin OLED Dark palette with vibrant neon red/cyan accents
+val Background = Color(0xFF0A0A0F)
+val BackgroundElevated = Color(0xFF12121A)
+val Surface = Color(0xFF191924)
+val SurfaceVariant = Color(0xFF222230)
+val TerminalBg = Color(0xFF07070B)
 
-val Border = Color(0x0FFFFFFF)       // rgba(255, 255, 255, 0.06)
-val BorderStrong = Color(0x24FFFFFF) // rgba(255, 255, 255, 0.14)
-val Fill = Color(0x14FFFFFF)         // rgba(255, 255, 255, 0.08)
-val FillHover = Color(0x24FFFFFF)    // rgba(255, 255, 255, 0.14)
-val FillSubtle = Color(0x0AFFFFFF)   // rgba(255, 255, 255, 0.04)
+val Border = Color(0x12FFFFFF)       // rgba(255, 255, 255, 0.07)
+val BorderStrong = Color(0x26FFFFFF) // rgba(255, 255, 255, 0.15)
+val Fill = Color(0x16FFFFFF)         // rgba(255, 255, 255, 0.086)
+val FillHover = Color(0x26FFFFFF)    // rgba(255, 255, 255, 0.15)
+val FillSubtle = Color(0x0BFFFFFF)   // rgba(255, 255, 255, 0.043)
 
 val Accent = Color(0xFFFE2C55)       // Douyin Brand Red
+val AccentSoft = Color(0xFFFF5C7C)   // Warm Coral-Pink highlight
 val AccentHover = Color(0xFFF2264E)
-val AccentCyan = Color(0xFF25F4EE)
-val Success = Color(0xFF00C48C)
-val Orange = Color(0xFFFF6E00)
-val Amber = Color(0xFFFFAB00)
+val AccentCyan = Color(0xFF25F4EE)   // Douyin Electric Cyan
+val AccentCyanSoft = Color(0xFF74FAF6)
+val Success = Color(0xFF00D68F)
+val Orange = Color(0xFFFF7A18)
+val Amber = Color(0xFFFFBA26)
 val Error = Color(0xFFFE2C55)
 
-val TextPrimary = Color(0xE6FFFFFF)   // rgba(255, 255, 255, 0.90)
-val TextSecondary = Color(0x99FFFFFF) // rgba(255, 255, 255, 0.60)
-val TextTertiary = Color(0x57FFFFFF)  // rgba(255, 255, 255, 0.34)
+val TextPrimary = Color(0xF0FFFFFF)   // rgba(255, 255, 255, 0.94)
+val TextSecondary = Color(0xA6FFFFFF) // rgba(255, 255, 255, 0.65)
+val TextTertiary = Color(0x61FFFFFF)  // rgba(255, 255, 255, 0.38)
 val PureWhite = Color(0xFFFFFFFF)
-val PlayerBg = Color(0xFF0D0E14)
+val PlayerBg = Color(0xFF000000)
+val BottomBarBg = Color(0xEC0A0A0F)

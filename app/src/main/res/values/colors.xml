@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="background">#FF161823</color>
-    <color name="surface">#FF252632</color>
-    <color name="surface_variant">#FF2D2E3B</color>
-    <color name="border">#24FFFFFF</color>
+    <color name="background">#FF0A0A0F</color>
+    <color name="surface">#FF191924</color>
+    <color name="surface_variant">#FF222230</color>
+    <color name="border">#26FFFFFF</color>
     <color name="accent">#FFFE2C55</color>
     <color name="text_primary">#E6FFFFFF</color>
     <color name="text_secondary">#99FFFFFF</color>

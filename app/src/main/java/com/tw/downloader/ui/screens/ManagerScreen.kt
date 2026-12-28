@@ -1,5 +1,10 @@
 package com.tw.downloader.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,15 +15,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.res.painterResource
+import com.tw.downloader.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -28,8 +32,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tw.downloader.data.model.*
+import com.tw.downloader.ui.components.DouyinEaseOut
+import com.tw.downloader.ui.components.DouyinGradientButton
+import com.tw.downloader.ui.components.DouyinGradients
 import com.tw.downloader.ui.components.FilterChipPill
 import com.tw.downloader.ui.components.IconCircleButton
+import com.tw.downloader.ui.components.bounceClickable
 import com.tw.downloader.ui.components.openExternalUrl
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
@@ -91,11 +99,18 @@ fun ManagerScreen(
         )
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Background),
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(170.dp)
+                .background(DouyinGradients.subtleAmbient),
+        )
+        Column(modifier = Modifier.fillMaxSize()) {
         // Header
         Row(
             modifier = Modifier
@@ -112,7 +127,7 @@ fun ManagerScreen(
                     cacheSize = calcCacheSize(context.cacheDir)
                 },
             ) {
-                Icon(Icons.Outlined.Refresh, "刷新", tint = TextPrimary, modifier = Modifier.size(18.dp))
+                Icon(painter = painterResource(R.drawable.ic_dy_refresh), contentDescription = "刷新", tint = TextPrimary, modifier = Modifier.size(18.dp))
             }
         }
 
@@ -132,7 +147,7 @@ fun ManagerScreen(
 
         Spacer(Modifier.height(8.dp))
 
-        // Segmented Underline Tabs
+        // Segmented Underline Tabs with animated neon gradient bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -147,23 +162,33 @@ fun ManagerScreen(
                     ManagerTab.HISTORY -> "历史 ${vm.historyRecords.size}"
                     ManagerTab.SETTINGS -> "设置"
                 }
+                val textColor by animateColorAsState(
+                    targetValue = if (selected) PureWhite else TextSecondary,
+                    animationSpec = tween(200, easing = DouyinEaseOut),
+                    label = "mgrTabColor",
+                )
+                val barWidth by animateDpAsState(
+                    targetValue = if (selected) 24.dp else 0.dp,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium),
+                    label = "mgrTabBar",
+                )
                 Column(
-                    modifier = Modifier.clickable { activeTab = tab },
+                    modifier = Modifier.bounceClickable(pressedScale = 0.92f) { activeTab = tab },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
                         label,
                         fontSize = 14.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) PureWhite else TextSecondary,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = textColor,
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
                     Box(
                         Modifier
-                            .width(24.dp)
-                            .height(2.5.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(if (selected) Accent else Color.Transparent)
+                            .width(barWidth)
+                            .height(2.8.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(DouyinGradients.neonHorizontal)
                     )
                 }
             }
@@ -244,7 +269,7 @@ fun ManagerScreen(
                     } else {
                         LazyColumn(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 20.dp),
+                            contentPadding = PaddingValues(bottom = 94.dp),
                         ) {
                             items(list, key = { it.handle }) { author ->
                                 Row(
@@ -318,7 +343,7 @@ fun ManagerScreen(
                     } else {
                         LazyColumn(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 20.dp),
+                            contentPadding = PaddingValues(bottom = 94.dp),
                         ) {
                             items(vm.historyRecords, key = { it.id }) { rec ->
                                 HistoryItemRow(
@@ -335,7 +360,7 @@ fun ManagerScreen(
             ManagerTab.SETTINGS -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                    contentPadding = PaddingValues(vertical = 12.dp),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = 94.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     // Proxy Card
@@ -370,7 +395,7 @@ fun ManagerScreen(
                                         color = if (activeScheme != null) Success else TextSecondary,
                                     )
                                 }
-                                Icon(Icons.Outlined.ChevronRight, null, tint = TextSecondary)
+                                Icon(painter = painterResource(R.drawable.ic_dy_chevron_right), contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
                             }
                             HorizontalDivider(color = Border, thickness = 0.5.dp)
                             Row(
@@ -504,6 +529,7 @@ fun ManagerScreen(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -515,9 +541,14 @@ private fun StatTile(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Surface)
-            .padding(vertical = 8.dp, horizontal = 4.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(accentColor.copy(alpha = 0.14f), Surface),
+                ),
+            )
+            .border(0.5.dp, accentColor.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+            .padding(vertical = 9.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -580,7 +611,7 @@ private fun HistoryItemRow(
 
         if (FormatUtils.safeHttpUrl(rec.tweetUrl) != null) {
             Icon(
-                Icons.Outlined.OpenInNew,
+                painter = painterResource(R.drawable.ic_dy_share_out),
                 contentDescription = "原帖",
                 tint = TextSecondary,
                 modifier = Modifier

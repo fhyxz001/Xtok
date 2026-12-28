@@ -8,8 +8,16 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,21 +31,13 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckBox
-import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
-import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.PlayCircleOutline
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.compose.ui.res.painterResource
+import com.tw.downloader.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -138,6 +138,12 @@ fun LocalVideosScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Background)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(170.dp)
+                .background(DouyinGradients.subtleAmbient),
+        )
         Column(modifier = Modifier.fillMaxSize()) {
             // Header
             Row(
@@ -173,7 +179,7 @@ fun LocalVideosScreen(
                         } else Fill,
                     ) {
                         Icon(
-                            Icons.Outlined.Search,
+                            painter = painterResource(R.drawable.ic_dy_search),
                             contentDescription = "搜索",
                             tint = if (searchExpanded || vm.localSearchQuery.isNotEmpty()) Accent else TextPrimary,
                             modifier = Modifier.size(18.dp),
@@ -184,7 +190,7 @@ fun LocalVideosScreen(
                         enabled = items.isNotEmpty(),
                     ) {
                         Icon(
-                            Icons.Outlined.PlayCircleOutline,
+                            painter = painterResource(R.drawable.ic_dy_play_circle),
                             contentDescription = "沉浸播放",
                             tint = if (items.isNotEmpty()) TextPrimary else TextTertiary,
                             modifier = Modifier.size(18.dp),
@@ -195,7 +201,7 @@ fun LocalVideosScreen(
                         backgroundColor = if (vm.localSelectMode) Accent.copy(alpha = 0.18f) else Fill,
                     ) {
                         Icon(
-                            if (vm.localSelectMode) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                            painter = painterResource(if (vm.localSelectMode) R.drawable.ic_dy_checkbox_on else R.drawable.ic_dy_checkbox_off),
                             contentDescription = "多选",
                             tint = if (vm.localSelectMode) Accent else TextPrimary,
                             modifier = Modifier.size(18.dp),
@@ -203,7 +209,7 @@ fun LocalVideosScreen(
                     }
                     IconCircleButton(onClick = { vm.loadLocalVideos() }) {
                         Icon(
-                            Icons.Outlined.Refresh,
+                            painter = painterResource(R.drawable.ic_dy_refresh),
                             contentDescription = "刷新",
                             tint = TextPrimary,
                             modifier = Modifier.size(18.dp),
@@ -212,7 +218,11 @@ fun LocalVideosScreen(
                 }
             }
 
-            AnimatedVisibility(visible = searchExpanded) {
+            AnimatedVisibility(
+                visible = searchExpanded,
+                enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+            ) {
                 DouyinSearchBar(
                     query = vm.localSearchQuery,
                     placeholder = "搜索本地视频文件名、标题或 @作者",
@@ -290,18 +300,14 @@ fun LocalVideosScreen(
                 when {
                     vm.localLoading && items.isEmpty() -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(
-                                color = Accent,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(26.dp),
-                            )
+                            DouyinLoadingDots(dotSize = 9.dp, spread = 11.dp)
                         }
                     }
                     items.isEmpty() -> {
                         Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(
-                                    Icons.Outlined.Movie,
+                                    painter = painterResource(R.drawable.ic_dy_movie),
                                     contentDescription = null,
                                     tint = TextTertiary,
                                     modifier = Modifier.size(42.dp),
@@ -327,13 +333,13 @@ fun LocalVideosScreen(
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(2),
                             contentPadding = PaddingValues(
-                                start = 12.dp,
-                                end = 12.dp,
-                                top = 12.dp,
-                                bottom = if (vm.localSelectMode || vm.localSelectedIds.isNotEmpty()) 96.dp else 20.dp,
+                                start = 10.dp,
+                                end = 10.dp,
+                                top = 10.dp,
+                                bottom = if (vm.localSelectMode || vm.localSelectedIds.isNotEmpty()) 112.dp else 94.dp,
                             ),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             itemsIndexed(items, key = { _, it -> it.uri }) { index, item ->
@@ -372,8 +378,11 @@ fun LocalVideosScreen(
         AnimatedVisibility(
             visible = vm.localSelectMode || vm.localSelectedIds.isNotEmpty(),
             modifier = Modifier.align(Alignment.BottomCenter),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+            ) + fadeIn(tween(200)),
+            exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(180)) + fadeOut(tween(150)),
         ) {
             FloatingSelectionDock(
                 selectedCount = vm.localSelectedIds.size,
@@ -405,26 +414,34 @@ private fun LocalVideoCard(
     onOpenTweet: () -> Unit,
 ) {
     val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
     val borderColor by animateColorAsState(
         if (isSelected) Accent else Color.Transparent,
+        animationSpec = tween(180),
         label = "localCardBorder",
     )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .pressScale(interactionSource, targetScale = 0.96f)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 10f)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(Surface)
                 .border(
-                    width = if (isSelected) 2.dp else 0.dp,
-                    color = borderColor,
-                    shape = RoundedCornerShape(10.dp),
+                    width = if (isSelected) 2.dp else 0.5.dp,
+                    color = if (isSelected) borderColor else Color.White.copy(alpha = 0.06f),
+                    shape = RoundedCornerShape(12.dp),
                 ),
         ) {
             if (!thumbPath.isNullOrEmpty()) {
@@ -445,10 +462,10 @@ private fun LocalVideoCard(
             } else {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Icon(
-                        Icons.Rounded.PlayArrow,
+                        painter = painterResource(R.drawable.ic_dy_play),
                         contentDescription = null,
-                        tint = PureWhite.copy(alpha = 0.22f),
-                        modifier = Modifier.size(32.dp),
+                        tint = PureWhite.copy(alpha = 0.24f),
+                        modifier = Modifier.size(30.dp),
                     )
                 }
             }
@@ -482,7 +499,7 @@ private fun LocalVideoCard(
                 contentAlignment = Alignment.Center,
             ) {
                 if (isSelected) {
-                    Icon(Icons.Rounded.Check, null, tint = PureWhite, modifier = Modifier.size(13.dp))
+                    Icon(painter = painterResource(R.drawable.ic_dy_check_bold), contentDescription = null, tint = PureWhite, modifier = Modifier.size(13.dp))
                 }
             }
 
@@ -561,7 +578,7 @@ private fun LocalVideoCard(
                     }
                     if (FormatUtils.safeHttpUrl(item.tweetUrl) != null) {
                         Icon(
-                            Icons.Outlined.OpenInNew,
+                            painter = painterResource(R.drawable.ic_dy_share_out),
                             contentDescription = "原帖",
                             tint = TextSecondary,
                             modifier = Modifier

@@ -4,82 +4,80 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tw.downloader.R
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
 
 /**
- * Chromatic dual-offset play glyph matching reference project AppLayout.vue.
+ * Authentic chromatic Douyin / TikTok music-note logo vector (cyan + red + white).
  */
 @Composable
 fun DouyinLogoMark(
     modifier: Modifier = Modifier,
     size: Dp = 24.dp,
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val sx = this.size.width / 28f
-        val sy = this.size.height / 28f
-
-        fun playPath(dx: Float, dy: Float): Path = Path().apply {
-            moveTo((8.5f + dx) * sx, (5.2f + dy) * sy)
-            lineTo((22f + dx) * sx, (14f + dy) * sy)
-            lineTo((8.5f + dx) * sx, (22.8f + dy) * sy)
-            close()
-        }
-
-        drawPath(playPath(-1.3f, -1f), color = AccentCyan)
-        drawPath(playPath(1.3f, 1f), color = Accent)
-        drawPath(playPath(0f, 0f), color = PureWhite)
-    }
+    Image(
+        painter = painterResource(R.drawable.ic_dy_logo),
+        contentDescription = "抖音风格标志",
+        contentScale = ContentScale.Fit,
+        modifier = modifier.size(size),
+    )
 }
 
 enum class MainTab(
     val route: String,
     val label: String,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector,
+    @DrawableRes val selectedIconRes: Int,
+    @DrawableRes val unselectedIconRes: Int,
 ) {
-    DISCOVER("waterfall", "发现", Icons.Rounded.Explore, Icons.Outlined.Explore),
-    LOCAL("local", "本地", Icons.Rounded.Movie, Icons.Outlined.Movie),
-    NAS("nas", "NAS", Icons.Rounded.Storage, Icons.Outlined.Storage),
-    MANAGER("manager", "管理", Icons.Rounded.Tune, Icons.Outlined.Tune),
+    DISCOVER("waterfall", "发现", R.drawable.ic_dy_tab_discover_on, R.drawable.ic_dy_tab_discover_off),
+    LOCAL("local", "本地", R.drawable.ic_dy_tab_local_on, R.drawable.ic_dy_tab_local_off),
+    NAS("nas", "NAS", R.drawable.ic_dy_tab_nas_on, R.drawable.ic_dy_tab_nas_off),
+    MANAGER("manager", "管理", R.drawable.ic_dy_tab_manager_on, R.drawable.ic_dy_tab_manager_off),
 }
 
 @Composable
@@ -88,47 +86,99 @@ fun DouyinBottomBar(
     onSelect: (MainTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(Background)
+            .background(DouyinGradients.bottomBarFade),
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(0.5.dp)
-                .background(Border)
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .height(54.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MainTab.entries.forEach { tab ->
-                val selected = currentRoute == tab.route
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clickable { onSelect(tab) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = tab.label,
-                        tint = if (selected) PureWhite else TextSecondary,
-                        modifier = Modifier.size(21.dp),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Spacer(Modifier.height(10.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color.Transparent, BorderStrong.copy(alpha = 0.25f), Color.Transparent),
+                        ),
+                    ),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .height(56.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MainTab.entries.forEach { tab ->
+                    val selected = currentRoute == tab.route
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.1f else 0.96f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "tabIconScale",
                     )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = tab.label,
-                        fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) PureWhite else TextSecondary,
+                    val indicatorWidth by animateDpAsState(
+                        targetValue = if (selected) 16.dp else 0.dp,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioLowBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "tabIndicatorW",
                     )
+                    val labelColor by animateColorAsState(
+                        targetValue = if (selected) PureWhite else TextSecondary,
+                        animationSpec = tween(220, easing = DouyinEaseOut),
+                        label = "tabLabelColor",
+                    )
+                    val iconTint by animateColorAsState(
+                        targetValue = if (selected) PureWhite else TextSecondary.copy(alpha = 0.8f),
+                        animationSpec = tween(220, easing = DouyinEaseOut),
+                        label = "tabIconTint",
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .pressScale(interactionSource, targetScale = 0.88f)
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                            ) { onSelect(tab) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(if (selected) tab.selectedIconRes else tab.unselectedIconRes),
+                            contentDescription = tab.label,
+                            tint = iconTint,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                },
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = tab.label,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = labelColor,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Box(
+                            modifier = Modifier
+                                .height(2.5.dp)
+                                .width(indicatorWidth)
+                                .clip(RoundedCornerShape(50))
+                                .background(DouyinGradients.neon),
+                        )
+                    }
                 }
             }
         }
@@ -148,13 +198,14 @@ fun DouyinSearchBar(
         modifier = modifier
             .fillMaxWidth()
             .height(38.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Fill)
-            .padding(horizontal = 12.dp),
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.09f))
+            .border(0.5.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(50))
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            Icons.Outlined.Search,
+            painter = painterResource(R.drawable.ic_dy_search),
             contentDescription = "搜索",
             tint = TextSecondary,
             modifier = Modifier.size(16.dp),
@@ -175,16 +226,29 @@ fun DouyinSearchBar(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (query.isNotEmpty()) {
-            Spacer(Modifier.width(6.dp))
-            Icon(
-                Icons.Outlined.Close,
-                contentDescription = "清空",
-                tint = TextSecondary,
-                modifier = Modifier
-                    .size(18.dp)
-                    .clickable(onClick = onClear),
-            )
+        AnimatedVisibility(
+            visible = query.isNotEmpty(),
+            enter = fadeIn(tween(150)) + scaleIn(tween(150)),
+            exit = fadeOut(tween(120)) + scaleOut(tween(120)),
+        ) {
+            Row {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .bounceClickable(onClick = onClear),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_dy_close),
+                        contentDescription = "清空",
+                        tint = PureWhite,
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -194,16 +258,21 @@ fun IconCircleButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp = 36.dp,
-    backgroundColor: Color = Fill,
+    backgroundColor: Color = Color.White.copy(alpha = 0.08f),
     enabled: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val bg by animateColorAsState(
+        targetValue = if (enabled) backgroundColor else FillSubtle,
+        animationSpec = tween(200),
+        label = "iconBtnBg",
+    )
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(if (enabled) backgroundColor else FillSubtle)
-            .clickable(enabled = enabled, onClick = onClick),
+            .background(bg)
+            .bounceClickable(enabled = enabled, pressedScale = 0.88f, onClick = onClick),
         contentAlignment = Alignment.Center,
         content = content,
     )
@@ -217,18 +286,29 @@ fun FilterChipPill(
     modifier: Modifier = Modifier,
     leadingContent: (@Composable () -> Unit)? = null,
 ) {
+    val bgColor by animateColorAsState(
+        targetValue = if (active) Accent.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.06f),
+        animationSpec = tween(200, easing = DouyinEaseOut),
+        label = "chipBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (active) Accent.copy(alpha = 0.72f) else Color.Transparent,
+        animationSpec = tween(200, easing = DouyinEaseOut),
+        label = "chipBorder",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (active) PureWhite else TextSecondary,
+        animationSpec = tween(200, easing = DouyinEaseOut),
+        label = "chipText",
+    )
     Row(
         modifier = modifier
             .height(28.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (active) Accent.copy(alpha = 0.16f) else Color.Transparent)
-            .border(
-                width = 0.75.dp,
-                color = if (active) Accent.copy(alpha = 0.6f) else BorderStrong,
-                shape = RoundedCornerShape(6.dp),
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .clip(RoundedCornerShape(50))
+            .background(bgColor)
+            .border(width = 0.8.dp, color = borderColor, shape = RoundedCornerShape(50))
+            .bounceClickable(pressedScale = 0.93f, onClick = onClick)
+            .padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -236,8 +316,8 @@ fun FilterChipPill(
         Text(
             text = label,
             fontSize = 12.sp,
-            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-            color = if (active) PureWhite else TextSecondary,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = textColor,
             maxLines = 1,
         )
     }
@@ -245,25 +325,27 @@ fun FilterChipPill(
 
 @Composable
 fun RankBadge(rank: Int, modifier: Modifier = Modifier) {
-    val bgColor = when (rank) {
-        1 -> Accent
-        2 -> Orange
-        3 -> Amber
-        else -> Color.Black.copy(alpha = 0.56f)
+    val bgBrush = when (rank) {
+        1 -> DouyinGradients.warmRank1
+        2 -> DouyinGradients.warmRank2
+        3 -> DouyinGradients.warmRank3
+        else -> Brush.linearGradient(
+            listOf(Color.Black.copy(alpha = 0.56f), Color.Black.copy(alpha = 0.56f)),
+        )
     }
     val textColor = if (rank == 3) Background else PureWhite
     Box(
         modifier = modifier
-            .height(20.dp)
-            .widthIn(min = 20.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(bgColor)
-            .padding(horizontal = 5.dp),
+            .height(19.dp)
+            .widthIn(min = 19.dp)
+            .clip(RoundedCornerShape(50))
+            .background(bgBrush)
+            .padding(horizontal = 5.5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = rank.toString(),
-            fontSize = 10.5.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
             color = textColor,
         )
@@ -279,15 +361,15 @@ fun StatusPillBadge(
 ) {
     Box(
         modifier = modifier
-            .height(20.dp)
-            .clip(RoundedCornerShape(4.dp))
+            .height(19.dp)
+            .clip(RoundedCornerShape(50))
             .background(backgroundColor)
-            .padding(horizontal = 5.dp),
+            .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
-            fontSize = 10.sp,
+            fontSize = 9.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = textColor,
             maxLines = 1,
@@ -313,51 +395,57 @@ fun FloatingSelectionDock(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = Surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, BorderStrong),
-        shadowElevation = 8.dp,
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        shape = RoundedCornerShape(50),
+        color = Color(0xEC181822),
+        border = androidx.compose.foundation.BorderStroke(
+            width = 0.8.dp,
+            brush = Brush.horizontalGradient(
+                listOf(AccentCyan.copy(alpha = 0.25f), BorderStrong, Accent.copy(alpha = 0.35f)),
+            ),
+        ),
+        shadowElevation = 14.dp,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .height(20.dp)
-                    .widthIn(min = 20.dp)
+                    .height(24.dp)
+                    .widthIn(min = 24.dp)
                     .clip(CircleShape)
-                    .background(Accent)
-                    .padding(horizontal = 6.dp),
+                    .background(DouyinGradients.brand)
+                    .padding(horizontal = 7.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     selectedCount.toString(),
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = PureWhite,
                 )
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(10.dp))
             Text(
                 "取消",
                 fontSize = 13.sp,
                 color = TextSecondary,
                 modifier = Modifier
-                    .clickable(onClick = onCancel)
+                    .bounceClickable(onClick = onCancel)
                     .padding(horizontal = 4.dp, vertical = 4.dp),
             )
             if (extraActionLabel != null && onExtraAction != null) {
                 Spacer(Modifier.width(8.dp))
                 Text(
                     extraActionLabel,
-                    fontSize = 12.5.sp,
-                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    color = AccentCyan,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier
-                        .clickable(onClick = onExtraAction)
+                        .bounceClickable(onClick = onExtraAction)
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                 )
             }
@@ -368,17 +456,24 @@ fun FloatingSelectionDock(
                 color = PureWhite,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
-                    .clickable(onClick = onToggleAll)
+                    .bounceClickable(onClick = onToggleAll)
                     .padding(horizontal = 4.dp, vertical = 4.dp),
             )
             Spacer(Modifier.weight(1f))
             Box(
                 modifier = Modifier
-                    .height(32.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (primaryEnabled) primaryColor else primaryColor.copy(alpha = 0.35f))
-                    .clickable(enabled = primaryEnabled, onClick = onPrimary)
-                    .padding(horizontal = 14.dp),
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (primaryEnabled) {
+                            if (primaryColor == Accent) DouyinGradients.brand
+                            else Brush.linearGradient(listOf(primaryColor, primaryColor.copy(alpha = 0.8f)))
+                        } else Brush.linearGradient(
+                            listOf(primaryColor.copy(alpha = 0.32f), primaryColor.copy(alpha = 0.32f)),
+                        ),
+                    )
+                    .bounceClickable(enabled = primaryEnabled, pressedScale = 0.94f, onClick = onPrimary)
+                    .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

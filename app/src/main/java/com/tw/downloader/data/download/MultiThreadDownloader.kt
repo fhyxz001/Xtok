@@ -1,9 +1,7 @@
 package com.tw.downloader.data.download
 
-import kotlinx.coroutines.CancellationException
+import com.tw.downloader.data.network.readResponse
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -11,7 +9,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.EOFException
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -19,15 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
-/**
- * Multi-threaded HTTP Range downloader.
- * - Probes once with `Range: bytes=0-0` (no extra HEAD round-trip).
- * - Uses a dynamic block queue so slow links never cause a long tail.
- * - Resumes within a block on transient errors (no wasted bytes) and reports real-time speed.
- * - Falls back to a single stream when Range is unsupported or file is small.
- */
 object MultiThreadDownloader {
-
     data class DownloadProgress(
         val percent: Int,
         val bytesPerSec: Long,
@@ -37,10 +30,12 @@ object MultiThreadDownloader {
 
     private const val MIN_PARALLEL_BYTES = 2L * 1024 * 1024
     private const val MAX_ATTEMPTS = 5
-    private val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+    private const val BUFFER_SIZE = 128 * 1024
+    private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
-
-    private class NonRangeResponseException : Exception("Server ignored Range")
+    private val contentRange = Regex("bytes (\\d+)-(\\d+)/(\\d+)", RegexOption.IGNORE_CASE)
+    private class RestartAsStream : Exception()
+    private data class Probe(val total: Long, val validator: String?)
 
     suspend fun downloadToFile(
         client: OkHttpClient,
@@ -48,190 +43,168 @@ object MultiThreadDownloader {
         target: File,
         onProgress: suspend (DownloadProgress) -> Unit = {},
     ): Long = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(url)
+            .header("User-Agent", USER_AGENT).header("Accept-Encoding", "identity").build()
         target.parentFile?.mkdirs()
-        RandomAccessFile(target, "rw").use { raf ->
-            downloadInternal(client, url, raf.channel, onProgress)
-        }
-    }
-
-    private suspend fun downloadInternal(
-        client: OkHttpClient,
-        url: String,
-        channel: FileChannel,
-        onProgress: suspend (DownloadProgress) -> Unit,
-    ): Long {
-        channel.truncate(0)
-        val probe = probe(client, url)
-
-        if (!probe.supportsRange || probe.totalBytes < MIN_PARALLEL_BYTES) {
-            val total = downloadSingleStream(client, url, channel, onProgress)
-            channel.truncate(total)
-            return total
-        }
-
-        val total = probe.totalBytes
-        val threads = when {
-            total < 8L * 1024 * 1024 -> 4
-            total < 64L * 1024 * 1024 -> 6
-            else -> 8
-        }
-        val blockCount = (total / (256L * 1024)).toInt()
-            .coerceIn(threads, threads * 8)
-        val blockSize = (total + blockCount - 1) / blockCount
-
-        val nextBlock = AtomicInteger(0)
-        val doneBytes = AtomicLong(0)
-        val lastDone = AtomicLong(0)
-        val lastTickMs = AtomicLong(System.currentTimeMillis())
-
-        try {
-            coroutineScope {
-                // Progress ticker on fixed cadence: smooth real-time speed without callback storms.
-                val ticker = launch {
-                    while (true) {
-                        delay(180)
-                        val now = System.currentTimeMillis()
-                        val done = doneBytes.get()
-                        val dt = (now - lastTickMs.get()).coerceAtLeast(1L)
-                        val speed = ((done - lastDone.get()) * 1000L / dt).coerceAtLeast(0L)
-                        lastDone.set(done)
-                        lastTickMs.set(now)
-                        val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
-                        onProgress(DownloadProgress(pct, speed, done, total))
-                    }
-                }
-
+        RandomAccessFile(target, "rw").use { file ->
+            file.setLength(0)
+            val transfer = Transfer(client, request, file.channel)
+            val size = coroutineScope {
+                val ticker = launch { transfer.reportProgress(onProgress) }
                 try {
-                    (0 until threads).map {
-                        async(Dispatchers.IO) {
-                            val buf = ByteArray(128 * 1024)
-                            while (true) {
-                                coroutineContext.ensureActive()
-                                val idx = nextBlock.getAndIncrement()
-                                if (idx >= blockCount) break
-                                var pos = idx.toLong() * blockSize
-                                val endInclusive = minOf(total, (idx + 1L) * blockSize) - 1
-                                var attempt = 0
-
-                                while (pos <= endInclusive) {
-                                    coroutineContext.ensureActive()
-                                    try {
-                                        val req = Request.Builder()
-                                            .url(url)
-                                            .header("User-Agent", userAgent)
-                                            .header("Range", "bytes=$pos-$endInclusive")
-                                            .build()
-                                        client.newCall(req).execute().use { resp ->
-                                            if (resp.code == 200) throw NonRangeResponseException()
-                                            if (resp.code != 206) {
-                                                throw IllegalStateException("HTTP ${resp.code}")
-                                            }
-                                            val body = resp.body ?: throw IllegalStateException("空响应")
-                                            val input = body.byteStream()
-                                            while (pos <= endInclusive) {
-                                                coroutineContext.ensureActive()
-                                                val want = minOf(buf.size.toLong(), endInclusive - pos + 1).toInt()
-                                                val read = input.read(buf, 0, want)
-                                                if (read < 0) break
-                                                if (read == 0) continue
-                                                val bb = ByteBuffer.wrap(buf, 0, read)
-                                                while (bb.hasRemaining()) channel.write(bb, pos)
-                                                pos += read
-                                                doneBytes.addAndGet(read.toLong())
-                                            }
-                                        }
-                                    } catch (ce: CancellationException) {
-                                        throw ce
-                                    } catch (nre: NonRangeResponseException) {
-                                        throw nre
-                                    } catch (e: Exception) {
-                                        attempt++
-                                        if (attempt >= MAX_ATTEMPTS) throw e
-                                        delay(minOf(250L * attempt, 1500L))
-                                    }
-                                }
-                            }
-                        }
-                    }.awaitAll()
+                    transfer.run()
                 } finally {
                     ticker.cancel()
                 }
             }
-        } catch (nre: NonRangeResponseException) {
-            val total = downloadSingleStream(client, url, channel, onProgress)
-            channel.truncate(total)
-            return total
+            check(size > 0 && file.length() == size) { "下载文件长度异常" }
+            onProgress(DownloadProgress(100, 0, size, size))
+            size
         }
-
-        channel.truncate(total)
-        onProgress(DownloadProgress(100, 0L, total, total))
-        return total
     }
 
-    private suspend fun downloadSingleStream(
-        client: OkHttpClient,
-        url: String,
-        channel: FileChannel,
-        onProgress: suspend (DownloadProgress) -> Unit,
-    ): Long {
-        channel.truncate(0)
-        var pos = 0L
-        var lastEmitMs = 0L
-        var lastDone = 0L
-        var lastTime = System.currentTimeMillis()
+    private class Transfer(
+        private val client: OkHttpClient,
+        private val request: Request,
+        private val channel: FileChannel,
+    ) {
+        private val done = AtomicLong()
+        @Volatile private var total = -1L
 
-        val req = Request.Builder().url(url).header("User-Agent", userAgent).build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-            val body = resp.body ?: throw IllegalStateException("空响应")
-            val total = body.contentLength().takeIf { it > 0 } ?: -1L
-            val input = body.byteStream()
-            val buf = ByteArray(128 * 1024)
+        suspend fun reportProgress(emit: suspend (DownloadProgress) -> Unit) {
+            var lastBytes = 0L
+            var lastTick = System.nanoTime()
             while (true) {
-                coroutineContext.ensureActive()
-                val read = input.read(buf)
-                if (read < 0) break
-                if (read == 0) continue
-                val bb = ByteBuffer.wrap(buf, 0, read)
-                while (bb.hasRemaining()) channel.write(bb, pos)
-                pos += read
+                delay(200)
+                val now = System.nanoTime()
+                val bytes = done.get()
+                val expected = total
+                val elapsedMs = ((now - lastTick) / 1_000_000).coerceAtLeast(1)
+                val speed = (bytes - lastBytes).coerceAtLeast(0) * 1000 / elapsedMs
+                val percent = if (expected > 0) (bytes * 100.0 / expected).toInt().coerceIn(0, 99) else 0
+                emit(DownloadProgress(percent, speed, bytes, expected))
+                lastBytes = bytes
+                lastTick = now
+            }
+        }
 
-                val now = System.currentTimeMillis()
-                if (now - lastEmitMs >= 200L) {
-                    val dt = (now - lastTime).coerceAtLeast(1L)
-                    val speed = ((pos - lastDone) * 1000L / dt).coerceAtLeast(0L)
-                    lastEmitMs = now
-                    lastDone = pos
-                    lastTime = now
-                    val pct = if (total > 0) ((pos * 100L) / total).toInt().coerceIn(0, 100) else 0
-                    onProgress(DownloadProgress(pct, speed, pos, total))
+        suspend fun run(): Long {
+            val first = request.newBuilder().header("Range", "bytes=0-0").build()
+            val probe = client.newCall(first).readResponse { response ->
+                when (response.code) {
+                    200 -> {
+                        // The server ignored Range: consume this response, don't download it twice.
+                        copyStream(response)
+                        null
+                    }
+                    206 -> Probe(response.rangeTotal(0, 0) ?: -1, response.validator())
+                    416 -> Probe(-1, null)
+                    else -> error("HTTP ${response.code}")
+                }
+            } ?: return done.get()
+
+            if (probe.total >= MIN_PARALLEL_BYTES) {
+                total = probe.total
+                try {
+                    downloadBlocks(probe)
+                    check(done.get() == total) { "分片下载不完整" }
+                    return total
+                } catch (_: RestartAsStream) {
+                    // coroutineScope has joined every writer. Never mix a new response with old blocks.
+                    channel.truncate(0)
+                    done.set(0)
                 }
             }
-            channel.truncate(pos)
-            onProgress(DownloadProgress(100, 0L, pos, total.coerceAtLeast(pos)))
-            return pos
+            client.newCall(request).readResponse { copyStream(it) }
+            return done.get()
+        }
+
+        private fun copyStream(response: Response) {
+            check(response.code == 200 && response.header("Content-Range") == null) {
+                "未收到完整文件（HTTP ${response.code}）"
+            }
+            val body = checkNotNull(response.body) { "空响应" }
+            total = body.contentLength()
+            val input = body.byteStream()
+            val buffer = ByteArray(BUFFER_SIZE)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                write(buffer, read, done.get())
+            }
+            if (total >= 0 && done.get() != total) throw EOFException("文件长度与响应不符")
+        }
+
+        private suspend fun downloadBlocks(probe: Probe) = coroutineScope {
+            val threads = when {
+                total < 8L * 1024 * 1024 -> 4
+                total < 64L * 1024 * 1024 -> 6
+                else -> 8
+            }
+            val count = (total / (256 * 1024)).coerceIn(threads.toLong(), threads * 8L).toInt()
+            val blockSize = (total - 1) / count + 1
+            val next = AtomicInteger()
+            repeat(threads) {
+                launch {
+                    val buffer = ByteArray(BUFFER_SIZE)
+                    while (true) {
+                        val index = next.getAndIncrement()
+                        if (index >= count) break
+                        val start = index * blockSize
+                        val end = if (index == count - 1) total - 1 else start + blockSize - 1
+                        downloadBlock(start, end, probe, buffer)
+                    }
+                }
+            }
+        }
+
+        private suspend fun downloadBlock(start: Long, end: Long, probe: Probe, buffer: ByteArray) {
+            var pos = start
+            var failures = 0
+            while (pos <= end) {
+                coroutineContext.ensureActive()
+                val part = request.newBuilder().header("Range", "bytes=$pos-$end").apply {
+                    probe.validator?.let { header("If-Range", it) }
+                }.build()
+                try {
+                    client.newCall(part).readResponse { response ->
+                        if (response.code >= 500) throw IOException("HTTP ${response.code}")
+                        if (response.code != 206 || response.rangeTotal(pos, end) != probe.total ||
+                            (probe.validator != null && response.validator() != probe.validator)
+                        ) throw RestartAsStream()
+                        val input = checkNotNull(response.body) { "空响应" }.byteStream()
+                        while (pos <= end) {
+                            val read = input.read(buffer, 0, minOf(buffer.size.toLong(), end - pos + 1).toInt())
+                            if (read <= 0) throw EOFException("分片提前结束")
+                            write(buffer, read, pos)
+                            pos += read
+                        }
+                    }
+                } catch (error: IOException) {
+                    coroutineContext.ensureActive()
+                    if (++failures >= MAX_ATTEMPTS) throw error
+                    delay(250L * failures)
+                }
+            }
+        }
+
+        private fun write(buffer: ByteArray, length: Int, offset: Long) {
+            val data = ByteBuffer.wrap(buffer, 0, length)
+            while (data.hasRemaining()) {
+                check(channel.write(data, offset + data.position()) > 0) { "无法写入下载文件" }
+            }
+            done.addAndGet(length.toLong())
         }
     }
 
-    private data class Probe(val supportsRange: Boolean, val totalBytes: Long)
-
-    private fun probe(client: OkHttpClient, url: String): Probe {
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", userAgent)
-            .header("Range", "bytes=0-0")
-            .build()
-        client.newCall(req).execute().use { resp ->
-            if (resp.code == 206) {
-                val range = resp.header("Content-Range").orEmpty()
-                val total = range.substringAfterLast('/', "").trim().toLongOrNull()
-                if (total != null && total > 0L) return Probe(true, total)
-            }
-            if (resp.code in 200..299) {
-                val len = resp.body?.contentLength() ?: -1L
-                return Probe(false, len)
-            }
-            throw IllegalStateException("HTTP ${resp.code}")
-        }
+    private fun Response.rangeTotal(start: Long, end: Long): Long? {
+        val parts = contentRange.matchEntire(header("Content-Range").orEmpty().trim())?.groupValues ?: return null
+        if (parts[1].toLongOrNull() != start || parts[2].toLongOrNull() != end) return null
+        val length = body?.contentLength() ?: -1L
+        if (length >= 0 && length != end - start + 1) return null
+        return parts[3].toLongOrNull()?.takeIf { it > end }
     }
+
+    private fun Response.validator(): String? =
+        header("ETag")?.takeUnless { it.startsWith("W/") } ?: header("Last-Modified")
 }

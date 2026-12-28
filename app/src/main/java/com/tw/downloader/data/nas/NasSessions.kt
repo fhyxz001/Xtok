@@ -10,7 +10,9 @@ import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.connection.Connection
 import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
+import com.tw.downloader.data.network.readResponse
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -66,7 +68,7 @@ class WebDavSession(private val conn: NasConnection) : NasSession {
             .header("User-Agent", "twAndroid/1.0")
             .apply { authHeader()?.let { header("Authorization", it) } }
             .build()
-        client.newCall(request).execute().use { resp ->
+        client.newCall(request).readResponse { resp ->
             if (resp.code == 401 || resp.code == 403) throw IOException("认证失败（${resp.code}）")
             if (resp.code !in 200..299) throw IOException("WebDAV 请求失败（${resp.code}）")
             val text = resp.body?.string().orEmpty()
@@ -215,6 +217,7 @@ class SmbNasSession(private val conn: NasConnection) : NasSession {
         try {
             NasSmbPool.get(conn).list(path)
         } catch (first: Exception) {
+            ensureActive()
             if (first is IllegalArgumentException) throw first
             // A stale TCP session: reconnect once and retry.
             NasSmbPool.close(conn.id)

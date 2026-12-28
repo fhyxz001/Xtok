@@ -1,6 +1,7 @@
 package com.tw.downloader.data.nas
 
 import kotlinx.serialization.Serializable
+import java.util.UUID
 
 @Serializable
 enum class NasProtocol(val label: String) {
@@ -32,6 +33,17 @@ data class NasEntry(
     val size: Long = -1L,
     val modifiedMs: Long = 0L,
 )
+
+private fun NasConnection.identity() = listOf(id, protocol, host, port, useTls, basePath, username)
+
+/** A saved video can only be replayed with the original server and account, not a reused connection ID. */
+internal fun NasConnection.sourceKey(): String =
+    UUID.nameUUIDFromBytes(identity().joinToString("\u0000").toByteArray()).toString()
+
+/** A server edit or a replacement at the same path must not reuse another video's cache. */
+internal fun NasEntry.cacheKey(conn: NasConnection): String = UUID.nameUUIDFromBytes(
+    (conn.identity() + listOf(path, size, modifiedMs)).joinToString("\u0000").toByteArray(),
+).toString()
 
 private val VIDEO_EXTENSIONS = setOf(
     "mp4", "mkv", "mov", "m4v", "webm", "avi", "ts", "flv", "wmv", "mpg", "mpeg", "3gp",

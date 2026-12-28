@@ -54,6 +54,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.tw.downloader.data.model.LocalMediaItem
 import com.tw.downloader.data.model.LocalSort
+import com.tw.downloader.data.model.toVideoEntry
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
@@ -73,18 +74,15 @@ fun LocalVideosScreen(
     var confirmDeleteTargets by remember { mutableStateOf<List<LocalMediaItem>>(emptyList()) }
 
     val items = vm.visibleLocalItems
-    val allSelected = items.isNotEmpty() && items.all { it.id in vm.localSelectedIds }
+    val allSelected = items.isNotEmpty() && items.all { it.uri in vm.localSelectedUris }
 
-    // Android 13+ READ_MEDIA_VIDEO permission check (optional refresh for externally added/reinstalled files)
+    val readPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_VIDEO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
     var hasVideoPerm by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
-                    PackageManager.PERMISSION_GRANTED
-            } else {
-                true
-            }
-        )
+        mutableStateOf(ContextCompat.checkSelfPermission(context, readPermission) == PackageManager.PERMISSION_GRANTED)
     }
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -232,8 +230,7 @@ fun LocalVideosScreen(
                 )
             }
 
-            // Optional permission hint banner on Android 13+
-            if (!hasVideoPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (!hasVideoPerm) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -257,7 +254,7 @@ fun LocalVideosScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = Accent,
                         modifier = Modifier
-                            .clickable { permLauncher.launch(Manifest.permission.READ_MEDIA_VIDEO) }
+                            .clickable { permLauncher.launch(readPermission) }
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
@@ -314,14 +311,15 @@ fun LocalVideosScreen(
                                 )
                                 Spacer(Modifier.height(10.dp))
                                 Text(
-                                    "暂无本地视频",
+                                    vm.localError.ifEmpty { "暂无本地视频" },
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = TextPrimary,
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    if (vm.localSearchQuery.isNotEmpty()) "未找到匹配的本地视频"
+                                    if (vm.localError.isNotEmpty()) "请检查授权后下拉重试"
+                                    else if (vm.localSearchQuery.isNotEmpty()) "未找到匹配的本地视频"
                                     else "在「发现」页下载的视频将保存在 Movies/TwDownloader",
                                     fontSize = 12.5.sp,
                                     color = TextTertiary,
@@ -336,27 +334,30 @@ fun LocalVideosScreen(
                                 start = 10.dp,
                                 end = 10.dp,
                                 top = 10.dp,
-                                bottom = if (vm.localSelectMode || vm.localSelectedIds.isNotEmpty()) 112.dp else 94.dp,
+                                bottom = if (vm.localSelectMode || vm.localSelectedUris.isNotEmpty()) 112.dp else 94.dp,
                             ),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             itemsIndexed(items, key = { _, it -> it.uri }) { index, item ->
-                                val thumbPath = item.coverPath ?: vm.localThumbOverrides[item.id]
+                                val thumbPath = item.coverPath ?: vm.localThumbOverrides[item.uri]
+                                val video = remember(item, thumbPath) { item.toVideoEntry(thumbPath.orEmpty()) }
                                 LocalVideoCard(
                                     item = item,
                                     thumbPath = thumbPath,
-                                    isSelected = item.id in vm.localSelectedIds,
+                                    isSelected = item.uri in vm.localSelectedUris,
+                                    isLiked = vm.likes.isLiked(video),
+                                    onToggleLike = if (vm.localSelectMode) null else ({ vm.likes.toggle(video) }),
                                     onClick = {
                                         if (vm.localSelectMode) {
-                                            vm.toggleLocalSelect(item.id)
+                                            vm.toggleLocalSelect(item.uri)
                                         } else {
                                             onNavigateToPlayer(items, index)
                                         }
                                     },
-                                    onLongClick = { vm.toggleLocalSelect(item.id) },
-                                    onToggleSelect = { vm.toggleLocalSelect(item.id) },
+                                    onLongClick = { vm.toggleLocalSelect(item.uri) },
+                                    onToggleSelect = { vm.toggleLocalSelect(item.uri) },
                                     onReplaceCover = {
                                         replaceTargetId = item.id
                                         coverPicker.launch(
@@ -376,7 +377,7 @@ fun LocalVideosScreen(
 
         // Bottom selection dock
         AnimatedVisibility(
-            visible = vm.localSelectMode || vm.localSelectedIds.isNotEmpty(),
+            visible = vm.localSelectMode || vm.localSelectedUris.isNotEmpty(),
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = slideInVertically(
                 initialOffsetY = { it },
@@ -385,14 +386,14 @@ fun LocalVideosScreen(
             exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(180)) + fadeOut(tween(150)),
         ) {
             FloatingSelectionDock(
-                selectedCount = vm.localSelectedIds.size,
+                selectedCount = vm.localSelectedUris.size,
                 allSelected = allSelected,
                 primaryLabel = "删除",
-                primaryEnabled = vm.localSelectedIds.isNotEmpty(),
+                primaryEnabled = !vm.deleting && vm.localSelectedUris.isNotEmpty(),
                 onCancel = { vm.clearLocalSelection() },
                 onToggleAll = { vm.toggleLocalSelectAll() },
                 onPrimary = {
-                    confirmDeleteTargets = items.filter { it.id in vm.localSelectedIds }
+                    confirmDeleteTargets = items.filter { it.uri in vm.localSelectedUris }
                 },
             )
         }
@@ -405,6 +406,8 @@ private fun LocalVideoCard(
     item: LocalMediaItem,
     thumbPath: String?,
     isSelected: Boolean,
+    isLiked: Boolean,
+    onToggleLike: (() -> Unit)?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onToggleSelect: () -> Unit,
@@ -501,6 +504,10 @@ private fun LocalVideoCard(
                 if (isSelected) {
                     Icon(painter = painterResource(R.drawable.ic_dy_check_bold), contentDescription = null, tint = PureWhite, modifier = Modifier.size(13.dp))
                 }
+            }
+
+            if (onToggleLike != null) {
+                LikeButton(isLiked, onToggleLike, Modifier.align(Alignment.TopEnd).padding(6.dp))
             }
 
             // Bottom info bar

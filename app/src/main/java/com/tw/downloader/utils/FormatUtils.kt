@@ -12,6 +12,9 @@ import java.util.TimeZone
  */
 object FormatUtils {
 
+    fun likeLabel(favorite: Long?, liked: Boolean): String =
+        favorite?.let { fmtCount(it + if (liked) 1L else 0L) } ?: if (liked) "已赞" else "点赞"
+
     fun fmtCount(n: Long?): String {
         if (n == null || n < 0L) return "0"
         return when {

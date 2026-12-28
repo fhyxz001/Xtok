@@ -55,6 +55,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.PlaybackException
@@ -140,6 +144,7 @@ fun PlayerScreen(
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
             .setLoadControl(loadControl)
+            .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
@@ -165,7 +170,6 @@ fun PlayerScreen(
     var playerWidthPx by remember { mutableFloatStateOf(1080f) }
     var playerHeightPx by remember { mutableFloatStateOf(2200f) }
     val heartBursts = remember { mutableStateListOf<HeartBurst>() }
-    val likedIds = remember { mutableStateListOf<String>() }
 
     val playerListener = remember(exoPlayer) {
         object : Player.Listener {
@@ -199,12 +203,38 @@ fun PlayerScreen(
         onDispose { exoPlayer.removeListener(playerListener) }
     }
 
-    DisposableEffect(exoPlayer) {
-        onDispose {
-            exoPlayer.release()
-            isLandscape = false
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var resumeOnStart by remember(exoPlayer) { mutableStateOf(false) }
+    DisposableEffect(lifecycle, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    resumeOnStart = exoPlayer.playWhenReady
+                    exoPlayer.pause()
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (resumeOnStart) exoPlayer.play()
+                    resumeOnStart = false
+                }
+                else -> Unit
+            }
         }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    DisposableEffect(exoPlayer) {
+        onDispose { exoPlayer.release() }
+    }
+    DisposableEffect(activity) {
+        val originalOrientation = activity?.requestedOrientation
+        onDispose {
+            if (originalOrientation != null) activity.requestedOrientation = originalOrientation
+        }
+    }
+
+    fun playWhenVisible() {
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) exoPlayer.play()
+        else resumeOnStart = true
     }
 
     LaunchedEffect(vm.playerPrefs, exoPlayer) {
@@ -217,10 +247,10 @@ fun PlayerScreen(
     val settledEntry = videos.getOrNull(settledPage)
     val currentEntry = videos.getOrNull(pagerState.currentPage)
 
-    LaunchedEffect(settledPage, settledEntry?.id, exoPlayer) {
+    LaunchedEffect(settledPage, settledEntry?.id, settledEntry?.src, exoPlayer) {
         val entry = settledEntry ?: return@LaunchedEffect
         val currentId = exoPlayer.currentMediaItem?.mediaId
-        if (currentId != entry.id) {
+        if (currentId != entry.id || exoPlayer.currentMediaItem?.localConfiguration?.uri.toString() != entry.src) {
             renderedMediaId = null
             playerError = ""
             isSeeking = false
@@ -228,13 +258,11 @@ fun PlayerScreen(
             positionMs = 0L
             durationMs = (entry.durationSec ?: 0L) * 1000L
             exoPlayer.setMediaItem(
-                ExoMediaItem.Builder().setUri(entry.src).setMediaId(entry.id).build(),
+                entry.toPlayerMediaItem(),
                 C.TIME_UNSET,
             )
             exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
-        } else {
-            exoPlayer.playWhenReady = true
+            playWhenVisible()
         }
         if (!entry.isLocal && !entry.isNas && settledPage >= videos.size - 4) onNeedMore()
     }
@@ -285,7 +313,10 @@ fun PlayerScreen(
     }
 
     fun togglePlay() {
-        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+        if (exoPlayer.playbackState == Player.STATE_ENDED) {
+            exoPlayer.seekTo(0)
+            playWhenVisible()
+        } else if (exoPlayer.playWhenReady) exoPlayer.pause() else playWhenVisible()
         isPlaying = exoPlayer.isPlaying
     }
 
@@ -294,11 +325,11 @@ fun PlayerScreen(
         renderedMediaId = null
         playerError = ""
         exoPlayer.setMediaItem(
-            ExoMediaItem.Builder().setUri(entry.src).setMediaId(entry.id).build(),
+            entry.toPlayerMediaItem(),
             C.TIME_UNSET,
         )
         exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+        playWhenVisible()
     }
 
     fun toggleLandscape() {
@@ -310,8 +341,7 @@ fun PlayerScreen(
         }
     }
 
-    fun spawnHeart(offset: Offset, videoId: String) {
-        if (videoId !in likedIds) likedIds.add(videoId)
+    fun spawnHeart(offset: Offset) {
         val colors = listOf(Accent, AccentSoft, Color(0xFFFF2E63), AccentCyan)
         heartBursts.add(
             HeartBurst(
@@ -338,8 +368,7 @@ fun PlayerScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteConfirm = null
-                    vm.localItems.find { it.id == target.id }?.let { vm.deleteLocalItems(listOf(it)) }
-                    if (videos.size <= 1) onBack()
+                    vm.localItems.find { it.uri == target.src }?.let { vm.deleteLocalItems(listOf(it)) }
                 }) { Text("删除", color = Accent, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
@@ -393,14 +422,15 @@ fun PlayerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(if (frameReady) Color.Transparent else PlayerBg)
-                    .pointerInput(entry.id, isPlayerPage, playerError) {
+                    .pointerInput(entry, isPlayerPage, playerError) {
                         if (!isPlayerPage) return@pointerInput
                         detectTapGestures(
                             onTap = {
                                 if (playerError.isNotEmpty()) settlePlayback() else togglePlay()
                             },
                             onDoubleTap = { offset ->
-                                spawnHeart(offset, entry.id)
+                                vm.likes.setLiked(entry, true)
+                                spawnHeart(offset)
                             },
                         )
                     },
@@ -528,23 +558,14 @@ fun PlayerScreen(
         if (currentEntry != null) {
             val entry = currentEntry
             val isRemote = !entry.isLocal && !entry.isNas
-            val isDownloading = entry.id in vm.downloadingIds
-            val progress = vm.downloadProgressMap[entry.id]
-            val speed = vm.downloadSpeedMap[entry.id] ?: 0L
-            val isDownloaded = entry.id in vm.downloadedIds ||
-                vm.items.find { it.id == entry.id }?.downloaded == true
+            val download = if (isRemote) vm.downloadProgress(entry.id) else null
+            val isDownloading = download != null
+            val progress = download?.percent
+            val speed = download?.bytesPerSec ?: 0L
+            val isDownloaded = vm.isDownloaded(entry.id, entry.urlCd)
             val isResolving = entry.id in vm.resolvingSourceIds
-            val isLiked = entry.id in likedIds
-            val rel = if (entry.tweetAccount.isNotEmpty()) {
-                val norm = vm.repo.historyDb.normalizeHandle(entry.tweetAccount)
-                when {
-                    vm.follows.any { it.handle == norm } -> AuthorRelation.FOLLOW
-                    vm.blocks.any { it.handle == norm } -> AuthorRelation.BLOCK
-                    else -> AuthorRelation.NONE
-                }
-            } else {
-                AuthorRelation.NONE
-            }
+            val isLiked = vm.likes.isLiked(entry)
+            val rel = vm.relation(entry.tweetAccount)
             val followed = rel == AuthorRelation.FOLLOW
             val blocked = rel == AuthorRelation.BLOCK
 
@@ -793,28 +814,15 @@ fun PlayerScreen(
                     label = "heartScale",
                 )
                 DouyinRailIcon(
-                    label = entry.favorite?.let { FormatUtils.fmtCount(it + if (isLiked) 1L else 0L) }
-                        ?: if (isLiked) "已赞" else "点赞",
+                    label = FormatUtils.likeLabel(entry.favorite, isLiked),
                     onClick = {
-                        if (isLiked) {
-                            likedIds.remove(entry.id)
-                        } else {
-                            likedIds.add(entry.id)
-                            heartBursts.add(
-                                HeartBurst(
-                                    id = System.nanoTime(),
-                                    x = playerWidthPx * 0.5f,
-                                    y = playerHeightPx * 0.44f,
-                                    rotation = Random.nextFloat() * 24f - 12f,
-                                    color = Accent,
-                                ),
-                            )
-                        }
+                        vm.likes.toggle(entry)
+                        if (!isLiked) spawnHeart(Offset(playerWidthPx * 0.5f, playerHeightPx * 0.44f))
                     },
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_dy_heart_filled),
-                        contentDescription = "点赞",
+                        contentDescription = if (isLiked) "取消点赞" else "点赞",
                         tint = if (isLiked) Accent else PureWhite.copy(alpha = 0.94f),
                         modifier = Modifier
                             .size(31.dp)
@@ -1087,6 +1095,8 @@ fun PlayerScreen(
                         }
 
                         if (isRemote) {
+                            // A saved like may no longer be in the current feed.
+                            val feedItem = vm.items.find { it.id == entry.id }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1101,31 +1111,31 @@ fun PlayerScreen(
                                         },
                                         modifier = Modifier.weight(1f),
                                     )
-                                } else if (entry.urlCd.isNotEmpty()) {
+                                } else if (feedItem != null && entry.urlCd.isNotEmpty()) {
                                     SheetActionTile(
                                         iconRes = R.drawable.ic_dy_share_out,
                                         label = if (isResolving) "获取中…" else "获取来源",
                                         onClick = {
-                                            if (!isResolving) {
-                                                vm.items.find { it.id == entry.id }?.let { vm.resolveSource(it) }
-                                            }
+                                            if (!isResolving) vm.resolveSource(feedItem)
                                             showMoreSheet = false
                                         },
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
-                                SheetActionTile(
-                                    iconRes = R.drawable.ic_dy_close,
-                                    label = "忽略视频",
-                                    onClick = {
-                                        showMoreSheet = false
-                                        vm.items.find { it.id == entry.id }?.let { vm.toggleIgnore(it) }
-                                        if (pagerState.currentPage < videos.size - 1) {
-                                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
+                                if (feedItem != null) {
+                                    SheetActionTile(
+                                        iconRes = R.drawable.ic_dy_close,
+                                        label = if (feedItem.ignored) "取消忽略" else "忽略视频",
+                                        onClick = {
+                                            showMoreSheet = false
+                                            vm.toggleIgnore(feedItem)
+                                            if (!feedItem.ignored && pagerState.currentPage < videos.size - 1) {
+                                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                                 if (entry.tweetAccount.isNotEmpty()) {
                                     SheetActionTile(
                                         iconRes = R.drawable.ic_dy_block,
@@ -1306,3 +1316,10 @@ private fun SheetActionTile(
         )
     }
 }
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun VideoEntry.toPlayerMediaItem(): ExoMediaItem = ExoMediaItem.Builder()
+    .setUri(src)
+    .setMediaId(id)
+    .apply { if (isNas) setCustomCacheKey(id) }
+    .build()

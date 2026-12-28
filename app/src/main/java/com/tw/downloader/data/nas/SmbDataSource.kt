@@ -3,6 +3,7 @@ package com.tw.downloader.data.nas
 import android.media.MediaDataSource
 import android.net.Uri
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -13,6 +14,7 @@ import java.io.IOException
  * Media3 DataSource backed by random-access SMB2/3 reads via smbj.
  * Supports arbitrary seek positions without reading from the start of the file.
  */
+@UnstableApi
 class SmbDataSource(private val conn: NasConnection) : BaseDataSource(false) {
 
     private var smbFile: com.hierynomus.smbj.share.File? = null
@@ -25,7 +27,8 @@ class SmbDataSource(private val conn: NasConnection) : BaseDataSource(false) {
     private var bufferLen = 0
 
     override fun open(dataSpec: DataSpec): Long {
-        closeQuietly()
+        close()
+        transferInitializing(dataSpec)
         val relPath = dataSpec.uri.path?.removePrefix("/")?.trimStart('/').orEmpty()
         if (relPath.isEmpty()) throw IOException("SMB 路径无效")
         uri = dataSpec.uri
@@ -56,7 +59,6 @@ class SmbDataSource(private val conn: NasConnection) : BaseDataSource(false) {
         }
 
         opened = true
-        transferInitializing(dataSpec)
         transferStarted(dataSpec)
         return remaining
     }
@@ -119,6 +121,7 @@ class SmbDataSource(private val conn: NasConnection) : BaseDataSource(false) {
     }
 }
 
+@UnstableApi
 class SmbDataSourceFactory(private val conn: NasConnection) : DataSource.Factory {
     override fun createDataSource(): DataSource = SmbDataSource(conn)
 }
@@ -135,7 +138,12 @@ class SmbMediaDataSource(conn: NasConnection, relPath: String) : MediaDataSource
     init {
         val holder = NasSmbPool.get(conn)
         file = holder.openFile(relPath)
-        fileSize = file.getFileInformation(FileStandardInformation::class.java).endOfFile
+        fileSize = try {
+            file.getFileInformation(FileStandardInformation::class.java).endOfFile
+        } catch (failure: Exception) {
+            runCatching { file.close() }
+            throw failure
+        }
     }
 
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, readSize: Int): Int {

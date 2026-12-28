@@ -3,15 +3,14 @@ package com.tw.downloader.viewmodel
 import android.Manifest
 import android.app.Application
 import android.app.NotificationManager
-import android.content.ContentValues
 import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
@@ -19,35 +18,34 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
+import coil.imageLoader
 import com.tw.downloader.TwApp
-import com.tw.downloader.data.download.MultiThreadDownloader
+import com.tw.downloader.data.download.DownloadStore
+import com.tw.downloader.data.network.readResponse
+import com.tw.downloader.data.local.HistorySnapshot
 import com.tw.downloader.data.model.*
 import com.tw.downloader.data.player.VideoCacheManager
 import com.tw.downloader.data.repository.LocalMediaRepository
 import com.tw.downloader.data.repository.MediaRepository
+import com.tw.downloader.data.repository.deleteVideos
 import com.tw.downloader.utils.FormatUtils
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.File
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     val repo = MediaRepository(app)
     private val historyDb = repo.historyDb
-    val localRepo = LocalMediaRepository(app, historyDb)
+    private val localRepo = LocalMediaRepository(app, historyDb)
 
     private val json = Json { ignoreUnknownKeys = true }
     private val notificationManager by lazy {
@@ -55,20 +53,21 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ── Remote feed state ──
-    var items by mutableStateOf<List<MediaItem>>(emptyList())
-        private set
-    var loading by mutableStateOf(false)
-        private set
-    var loadingMore by mutableStateOf(false)
-        private set
-    var loadError by mutableStateOf("")
-        private set
-    var loadMoreError by mutableStateOf("")
-        private set
-    var currentPage by mutableIntStateOf(0)
-        private set
-    var hasNext by mutableStateOf(true)
-        private set
+    private var history by mutableStateOf(HistorySnapshot())
+    private val feed: FeedPager = FeedPager(
+        scope = viewModelScope,
+        fetch = { query, page ->
+            repo.fetchMedia(query.range, page, query.perPage, query.category, query.sort)
+        },
+        onRefreshed = { prefetchVideoHeads(visibleItems.take(2).map { it.url }) },
+        onRefreshFailed = { showToast("刷新失败，保留原列表：$it") },
+    )
+    val items: List<MediaItem> by derivedStateOf { feed.items.map(history::enrich) }
+    val loading get() = feed.loading
+    val loadingMore get() = feed.loadingMore
+    val loadError get() = feed.loadError
+    val loadMoreError get() = feed.loadMoreError
+    val hasNext get() = feed.hasNext
     var perPage by mutableIntStateOf(repo.getPerPage())
         private set
 
@@ -97,16 +96,19 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var selectedIds by mutableStateOf(emptySet<String>())
         private set
-    var downloadedIds by mutableStateOf(emptySet<String>())
+    private val downloadStore = DownloadStore(app, repo)
+    private val downloads = DownloadQueue(viewModelScope, downloadStore::saveVideo) { item ->
+        val saved = listOf(item.id, item.urlCd).filter { it.isNotBlank() }.associateWith { VideoStatus.DOWNLOADED }
+        history = history.copy(statuses = history.statuses + saved)
+    }
+    val downloading get() = downloads.batchRunning
+    fun downloadProgress(id: String) = downloads[id]
+    fun isDownloaded(id: String, urlCd: String) =
+        history.statuses[id] == VideoStatus.DOWNLOADED || history.statuses[urlCd] == VideoStatus.DOWNLOADED
+
+    var requestWritePermission by mutableStateOf(false)
         private set
-    var downloading by mutableStateOf(false)
-        private set
-    var downloadingIds by mutableStateOf(emptySet<String>())
-        private set
-    var downloadProgressMap by mutableStateOf(emptyMap<String, Int>())
-        private set
-    var downloadSpeedMap by mutableStateOf(emptyMap<String, Long>())
-        private set
+    private var pendingWrite: (() -> Unit)? = null
     var resolvingSourceIds by mutableStateOf(emptySet<String>())
         private set
 
@@ -121,23 +123,26 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var localSelectMode by mutableStateOf(false)
         private set
-    var localSelectedIds by mutableStateOf(emptySet<String>())
+    var localSelectedUris by mutableStateOf(emptySet<String>())
         private set
-    var localThumbOverrides by mutableStateOf(emptyMap<String, String>())
-        private set
+    val localThumbOverrides = mutableStateMapOf<String, String>()
     var pendingDeleteSender by mutableStateOf<IntentSender?>(null)
         private set
-    private var pendingDeleteItem: LocalMediaItem? = null
+    private var permissionResult: CompletableDeferred<Boolean>? = null
+    var deleting by mutableStateOf(false)
+        private set
+    var localError by mutableStateOf("")
+        private set
 
     // History & authors state
-    var historyStats by mutableStateOf(HistoryStats())
-        private set
-    var follows by mutableStateOf<List<AuthorRecord>>(emptyList())
-        private set
-    var blocks by mutableStateOf<List<AuthorRecord>>(emptyList())
-        private set
-    var historyRecords by mutableStateOf<List<HistoryRecord>>(emptyList())
-        private set
+    internal val likes = (app as TwApp).likeStore.let { store ->
+        VideoLikes(viewModelScope, store::load, store::save, ::showToast)
+    }
+    val historyStats get() = history.stats
+    val follows get() = history.follows
+    val blocks get() = history.blocks
+    val historyRecords get() = history.records
+    fun relation(handle: String) = history.relation(handle)
     var historyStatusFilter by mutableStateOf<String?>(null)
         private set
 
@@ -156,8 +161,6 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     // Settings & update state
-    var showSettings by mutableStateOf(false)
-        private set
     var checkingUpdate by mutableStateOf(false)
         private set
     var updateError by mutableStateOf("")
@@ -177,18 +180,10 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     var toastMessage by mutableStateOf<String?>(null)
         private set
 
-    private var requestSeq = 0
-    private var fetchJob: Job? = null
-    private var loadMoreJob: Job? = null
-    private var downloadJob: Job? = null
+    private var historyJob: Job? = null
     private var prefetchJob: Job? = null
-    private val singleDownloadJobs = mutableMapOf<String, Job>()
-
-    init {
-        refreshHistoryState()
-        loadData()
-        loadLocalVideos()
-    }
+    private var localLoadJob: Job? = null
+    private var thumbJob: Job? = null
 
     fun showToast(message: String) {
         toastMessage = message
@@ -200,11 +195,9 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Computed filtered/sorted views ──
 
-    val hiddenCount: Int
-        get() = items.count { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
+    val hiddenCount by derivedStateOf { items.count { it.ignored || it.authorRelation == AuthorRelation.BLOCK } }
 
-    val downloadedTotalCount: Int
-        get() = items.count { it.downloaded }
+    val downloadedTotalCount by derivedStateOf { items.count { it.downloaded } }
 
     val activeFilterCount: Int
         get() {
@@ -219,67 +212,67 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
             return n
         }
 
-    val visibleItems: List<MediaItem>
-        get() {
-            val kw = searchQuery.trim().lowercase()
-            val af = authorFilter.trim().lowercase()
-            val filtered = items.filter { item ->
-                if (!showHidden && (item.ignored || item.authorRelation == AuthorRelation.BLOCK)) return@filter false
-                if (onlyUndownloaded && item.downloaded) return@filter false
-                if (onlyFollowed && item.authorRelation != AuthorRelation.FOLLOW) return@filter false
-                if (minDuration > 0 && item.duration != null && item.duration < minDuration) return@filter false
-                if (af.isNotEmpty() && item.tweetAccount.lowercase() != af) return@filter false
-                if (kw.isNotEmpty()) {
-                    val matchTitle = item.title.lowercase().contains(kw)
-                    val matchId = item.id.lowercase().contains(kw)
-                    val matchAuthor = item.tweetAccount.lowercase().contains(kw)
-                    if (!matchTitle && !matchId && !matchAuthor) return@filter false
-                }
-                true
+    val visibleItems by derivedStateOf {
+        val kw = searchQuery.trim().lowercase()
+        val af = authorFilter.trim().lowercase()
+        val filtered = items.filter { item ->
+            if (!showHidden && (item.ignored || item.authorRelation == AuthorRelation.BLOCK)) return@filter false
+            if (onlyUndownloaded && item.downloaded) return@filter false
+            if (onlyFollowed && item.authorRelation != AuthorRelation.FOLLOW) return@filter false
+            if (minDuration > 0 && item.duration != null && item.duration < minDuration) return@filter false
+            if (af.isNotEmpty() && item.tweetAccount.lowercase() != af) return@filter false
+            if (kw.isNotEmpty()) {
+                val matchTitle = item.title.lowercase().contains(kw)
+                val matchId = item.id.lowercase().contains(kw)
+                val matchAuthor = item.tweetAccount.lowercase().contains(kw)
+                if (!matchTitle && !matchId && !matchAuthor) return@filter false
             }
-
-            return when (sortMode) {
-                WaterfallSort.DEFAULT -> filtered
-                WaterfallSort.PV -> filtered.sortedByDescending { it.pv ?: 0L }
-                WaterfallSort.FAVORITE -> filtered.sortedByDescending { it.favorite ?: 0L }
-                WaterfallSort.NEWEST -> filtered.sortedByDescending {
-                    FormatUtils.parseTimestampMs(it.postedAt) ?: 0L
-                }
-                WaterfallSort.DURATION_DESC -> filtered.sortedByDescending { it.duration ?: 0L }
-                WaterfallSort.DURATION_ASC -> filtered.sortedBy { it.duration ?: Long.MAX_VALUE }
-            }
+            true
         }
 
-    val visibleLocalItems: List<LocalMediaItem>
-        get() {
-            val kw = localSearchQuery.trim().lowercase()
-            val filtered = if (kw.isEmpty()) localItems else localItems.filter {
-                it.title.lowercase().contains(kw) ||
-                    it.displayName.lowercase().contains(kw) ||
-                    it.tweetAccount.lowercase().contains(kw) ||
-                    it.id.lowercase().contains(kw)
+        when (sortMode) {
+            WaterfallSort.DEFAULT -> filtered
+            WaterfallSort.PV -> filtered.sortedByDescending { it.pv ?: 0L }
+            WaterfallSort.FAVORITE -> filtered.sortedByDescending { it.favorite ?: 0L }
+            WaterfallSort.NEWEST -> filtered.sortedByDescending {
+                FormatUtils.parseTimestampMs(it.postedAt) ?: 0L
             }
-            return when (localSort) {
-                LocalSort.TIME_DESC -> filtered.sortedByDescending { it.dateModifiedSec }
-                LocalSort.TIME_ASC -> filtered.sortedBy { it.dateModifiedSec }
-                LocalSort.NAME_ASC -> filtered.sortedBy { it.title.lowercase() }
-                LocalSort.NAME_DESC -> filtered.sortedByDescending { it.title.lowercase() }
-                LocalSort.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
-                LocalSort.SIZE_ASC -> filtered.sortedBy { it.sizeBytes }
-            }
+            WaterfallSort.DURATION_DESC -> filtered.sortedByDescending { it.duration ?: 0L }
+            WaterfallSort.DURATION_ASC -> filtered.sortedBy { it.duration ?: Long.MAX_VALUE }
         }
+    }
+
+    val visibleLocalItems by derivedStateOf {
+        val kw = localSearchQuery.trim().lowercase()
+        val filtered = if (kw.isEmpty()) localItems else localItems.filter {
+            it.title.lowercase().contains(kw) ||
+                it.displayName.lowercase().contains(kw) ||
+                it.tweetAccount.lowercase().contains(kw) ||
+                it.id.lowercase().contains(kw)
+        }
+        when (localSort) {
+            LocalSort.TIME_DESC -> filtered.sortedByDescending { it.dateModifiedSec }
+            LocalSort.TIME_ASC -> filtered.sortedBy { it.dateModifiedSec }
+            LocalSort.NAME_ASC -> filtered.sortedBy { it.title.lowercase() }
+            LocalSort.NAME_DESC -> filtered.sortedByDescending { it.title.lowercase() }
+            LocalSort.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
+            LocalSort.SIZE_ASC -> filtered.sortedBy { it.sizeBytes }
+        }
+    }
+
+    init {
+        refreshHistoryState()
+        loadData()
+    }
 
     // ── Proxy ──
 
-    fun refreshProxy() {
-        proxyConfig = repo.getProxyConfig()
-        repo.refreshApi()
-    }
-
     fun updateProxyConfig(newConfig: ProxyConfig) {
+        if (proxyConfig == newConfig) return
         proxyConfig = newConfig
         repo.saveProxyConfig(newConfig)
         repo.refreshApi()
+        if (loading || loadError.isNotEmpty()) loadData()
     }
 
     fun testProxyConnectivity(scheme: ProxyScheme? = null, schemeTag: String? = null) {
@@ -326,9 +319,10 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     fun changeSort(sort: WaterfallSort) {
         if (sort == sortMode) return
+        val serverChanged = sortMode.serverSort != sort.serverSort
         sortMode = sort
         repo.saveSort(sort)
-        if (sort == WaterfallSort.PV || sort == WaterfallSort.FAVORITE) {
+        if (serverChanged) {
             loadData()
         }
     }
@@ -376,119 +370,21 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updatePerPage(value: Int) {
-        if (value !in ALLOWED_PER_PAGE) return
+        if (value !in ALLOWED_PER_PAGE || value == perPage) return
         perPage = value
         repo.savePerPage(value)
         loadData()
     }
 
     fun loadData() {
-        val seq = ++requestSeq
-        fetchJob?.cancel()
-        loadMoreJob?.cancel()
         prefetchJob?.cancel()
-
-        fetchJob = viewModelScope.launch {
-            loading = true
-            loadingMore = false
-            loadError = ""
-            loadMoreError = ""
-            selectedIds = emptySet()
-            try {
-                val pageResult = repo.fetchMedia(
-                    range = currentRange,
-                    page = 1,
-                    perPage = perPage,
-                    category = selectedCategory,
-                    sort = sortMode.serverSort,
-                )
-                if (seq != requestSeq) return@launch
-                val enriched = enrichItemsWithHistory(pageResult.items)
-                items = enriched
-                currentPage = pageResult.page
-                hasNext = pageResult.hasNext
-                // Warm the first videos' headers so opening the player is instant.
-                prefetchVideoHeads(enriched.take(2).map { it.url })
-            } catch (e: Exception) {
-                if (seq != requestSeq) return@launch
-                items = emptyList()
-                hasNext = false
-                loadError = e.message ?: "加载失败"
-            } finally {
-                if (seq == requestSeq) loading = false
-            }
-        }
+        if (!downloading) clearSelection()
+        feed.refresh(FeedQuery(currentRange, selectedCategory, sortMode.serverSort, perPage))
     }
 
     fun loadMore(isManualRetry: Boolean = false) {
-        if (loading || loadingMore || !hasNext) return
-        if (!isManualRetry && (loadMoreError.isNotEmpty() || searchQuery.isNotBlank())) return
-
-        val seq = requestSeq
-        val nextPage = currentPage + 1
-        loadMoreJob = viewModelScope.launch {
-            loadingMore = true
-            loadMoreError = ""
-            try {
-                val pageResult = repo.fetchMedia(
-                    range = currentRange,
-                    page = nextPage,
-                    perPage = perPage,
-                    category = selectedCategory,
-                    sort = sortMode.serverSort,
-                )
-                if (seq != requestSeq) return@launch
-                val existingIds = items.mapTo(mutableSetOf()) { it.id }
-                val uniqueNew = pageResult.items.filter { it.id !in existingIds }
-                val enrichedNew = enrichItemsWithHistory(uniqueNew)
-                if (enrichedNew.isNotEmpty()) {
-                    items = items + enrichedNew
-                }
-                currentPage = pageResult.page
-                hasNext = pageResult.items.isNotEmpty() && uniqueNew.isNotEmpty() && pageResult.hasNext
-            } catch (e: Exception) {
-                if (seq != requestSeq) return@launch
-                loadMoreError = e.message ?: "加载更多失败"
-            } finally {
-                if (seq == requestSeq) loadingMore = false
-            }
-        }
-    }
-
-    private suspend fun enrichItemsWithHistory(raw: List<MediaItem>): List<MediaItem> =
-        withContext(Dispatchers.IO) {
-            val lookupIds = raw.flatMap { listOfNotNull(it.id, it.urlCd.takeIf { cd -> cd.isNotEmpty() }) }
-            val statusMap = historyDb.getStatusMap(lookupIds)
-            val (dlIds, dlUrlCds) = historyDb.getDownloadedIdAndUrlCdSets()
-            val (followsSet, blocksSet) = historyDb.getAuthorSets()
-
-            raw.map { item ->
-                val hist = statusMap[item.id] ?: item.urlCd.takeIf { it.isNotEmpty() }?.let { statusMap[it] }
-                val normHandle = historyDb.normalizeHandle(item.tweetAccount)
-                val rel = when {
-                    normHandle.isNotEmpty() && normHandle in followsSet -> AuthorRelation.FOLLOW
-                    normHandle.isNotEmpty() && normHandle in blocksSet -> AuthorRelation.BLOCK
-                    else -> AuthorRelation.NONE
-                }
-                val isDl = hist == VideoStatus.DOWNLOADED ||
-                    item.id in dlIds ||
-                    (item.urlCd.isNotEmpty() && item.urlCd in dlUrlCds)
-                item.copy(
-                    downloaded = isDl,
-                    deletedBefore = hist == VideoStatus.DELETED && !isDl,
-                    ignored = hist == VideoStatus.IGNORED,
-                    authorRelation = rel,
-                )
-            }
-        }
-
-    private fun refreshItemsMetadataFromDb() {
-        viewModelScope.launch {
-            val current = items
-            if (current.isNotEmpty()) {
-                items = enrichItemsWithHistory(current)
-            }
-        }
+        if (!isManualRetry && searchQuery.isNotBlank()) return
+        feed.more(isManualRetry)
     }
 
     fun resolveSource(item: MediaItem) {
@@ -498,27 +394,13 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val info = repo.fetchMovieSourceInfo(item.urlCd)
                 if (info.tweetUrl.isNotEmpty() || info.authorUrl.isNotEmpty()) {
-                    val (followsSet, blocksSet) = withContext(Dispatchers.IO) { historyDb.getAuthorSets() }
-                    val norm = historyDb.normalizeHandle(info.tweetAccount.ifEmpty { item.tweetAccount })
-                    val rel = when {
-                        norm in followsSet -> AuthorRelation.FOLLOW
-                        norm in blocksSet -> AuthorRelation.BLOCK
-                        else -> item.authorRelation
-                    }
-                    items = items.map {
-                        if (it.id == item.id) {
-                            it.copy(
-                                tweetUrl = info.tweetUrl.ifEmpty { it.tweetUrl },
-                                tweetAccount = info.tweetAccount.ifEmpty { it.tweetAccount },
-                                authorUrl = info.authorUrl.ifEmpty { it.authorUrl },
-                                authorRelation = rel,
-                            )
-                        } else it
-                    }
+                    feed.updateSource(item, info)
                     showToast("已补全原帖与作者链接")
                 } else {
                     showToast("未找到原帖或作者链接")
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 showToast("获取来源失败：${e.message ?: "网络错误"}")
             } finally {
@@ -562,397 +444,212 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     // ── History & Authors ──
 
     fun refreshHistoryState() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val stats = historyDb.getStats()
-            val (f, b) = historyDb.listAuthors()
-            val hist = historyDb.listHistory(historyStatusFilter)
-            val (dlIds, dlCds) = historyDb.getDownloadedIdAndUrlCdSets()
-            withContext(Dispatchers.Main) {
-                historyStats = stats
-                follows = f
-                blocks = b
-                historyRecords = hist
-                downloadedIds = dlIds + dlCds
+        historyJob?.cancel()
+        val filter = historyStatusFilter
+        historyJob = viewModelScope.launch {
+            try {
+                history = withContext(Dispatchers.IO) { historyDb.snapshot(filter) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showToast("读取历史失败：${error.message}")
             }
         }
     }
 
     fun setHistoryFilter(status: String?) {
         historyStatusFilter = status
-        viewModelScope.launch(Dispatchers.IO) {
-            val hist = historyDb.listHistory(status)
-            withContext(Dispatchers.Main) { historyRecords = hist }
+        refreshHistoryState()
+    }
+
+    private fun editHistory(write: () -> Unit, onSuccess: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { write() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showToast("历史记录更新失败：${error.message}")
+                return@launch
+            }
+            refreshHistoryState()
+            onSuccess()
         }
     }
 
     fun setAuthorRelation(handle: String, relation: AuthorRelation, note: String = "") {
         val clean = handle.trim().trimStart('@')
         if (clean.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            historyDb.setAuthorRelation(clean, relation, note)
+        editHistory({ historyDb.setAuthorRelation(clean, relation, note) }) {
             val lower = historyDb.normalizeHandle(clean)
-            withContext(Dispatchers.Main) {
-                items = items.map {
-                    if (historyDb.normalizeHandle(it.tweetAccount) == lower) {
-                        it.copy(authorRelation = relation)
-                    } else it
-                }
-                localItems = localItems.map {
-                    if (historyDb.normalizeHandle(it.tweetAccount) == lower) {
-                        it.copy(authorRelation = relation)
-                    } else it
-                }
-                showToast(
-                    when (relation) {
-                        AuthorRelation.FOLLOW -> "已关注 @$clean"
-                        AuthorRelation.BLOCK -> "已屏蔽 @$clean"
-                        AuthorRelation.NONE -> "已取消对 @$clean 的标记"
-                    }
-                )
+            localItems = localItems.map {
+                if (historyDb.normalizeHandle(it.tweetAccount) == lower) it.copy(authorRelation = relation) else it
             }
-            refreshHistoryState()
+            showToast(when (relation) {
+                AuthorRelation.FOLLOW -> "已关注 @$clean"
+                AuthorRelation.BLOCK -> "已屏蔽 @$clean"
+                AuthorRelation.NONE -> "已取消对 @$clean 的标记"
+            })
         }
     }
 
     fun toggleIgnore(item: MediaItem) {
         val nextIgnored = !item.ignored
-        viewModelScope.launch(Dispatchers.IO) {
+        editHistory({
             if (nextIgnored) {
                 historyDb.recordVideoStatus(
-                    videoId = item.id,
-                    status = VideoStatus.IGNORED,
-                    title = item.title,
-                    thumbnail = item.thumbnail,
-                    url = item.url,
-                    tweetUrl = item.tweetUrl,
-                    tweetAccount = item.tweetAccount,
-                    authorUrl = item.authorUrl,
-                    urlCd = item.urlCd,
-                    duration = item.duration,
-                    pv = item.pv,
-                    favorite = item.favorite,
-                    postedAt = item.postedAt,
+                    videoId = item.id, status = VideoStatus.IGNORED, title = item.title,
+                    thumbnail = item.thumbnail, url = item.url, tweetUrl = item.tweetUrl,
+                    tweetAccount = item.tweetAccount, authorUrl = item.authorUrl, urlCd = item.urlCd,
+                    duration = item.duration, pv = item.pv, favorite = item.favorite, postedAt = item.postedAt,
                 )
             } else {
-                historyDb.removeVideoRecord(item.id)
+                historyDb.restoreIgnored(item.id, item.urlCd)
             }
-            withContext(Dispatchers.Main) {
-                items = items.map { if (it.id == item.id) it.copy(ignored = nextIgnored) else it }
-                if (nextIgnored) selectedIds = selectedIds - item.id
-                showToast(if (nextIgnored) "已忽略（可在管理-历史中恢复）" else "已恢复显示")
-            }
-            refreshHistoryState()
+        }) {
+            if (nextIgnored) selectedIds = selectedIds - item.id
+            showToast(if (nextIgnored) "已忽略（可在管理-历史中恢复）" else "已恢复显示")
         }
     }
 
     fun removeHistoryRecord(id: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            historyDb.removeVideoRecord(id)
-            withContext(Dispatchers.Main) {
-                items = items.map {
-                    if (it.id == id || it.urlCd == id) {
-                        it.copy(downloaded = false, deletedBefore = false, ignored = false)
-                    } else it
-                }
-                showToast("已移除记录（可再次下载）")
-            }
-            refreshHistoryState()
+        editHistory({ check(historyDb.removeVideoRecord(id)) { "记录不存在" } }) {
+            showToast("已移除记录（可再次下载）")
         }
     }
 
     // ── Downloads ──
 
-    private suspend fun performDownload(
-        client: OkHttpClient,
-        item: MediaItem,
-        onProgress: suspend (percent: Int, bytesPerSec: Long) -> Unit,
-    ) {
-        val app = getApplication<Application>()
-        val resolver = app.contentResolver
-
-        val path = item.url.substringBefore('?').substringBefore('#')
-        val ext = path.substringAfterLast('.', "mp4").lowercase().take(4).ifEmpty { "mp4" }
-        val fileName = "${FormatUtils.sanitizeFileName(item.id)}.$ext"
-        val tmpDir = app.getExternalFilesDir(null) ?: app.cacheDir
-        val tmpFile = File(tmpDir, "$fileName.part")
-
-        try {
-            // 1. Multi-threaded download into app storage (fast, random-write friendly).
-            MultiThreadDownloader.downloadToFile(client, item.url, tmpFile) { prog ->
-                onProgress(prog.percent, prog.bytesPerSec)
-            }
-
-            // 2. Publish to MediaStore (simple sequential copy on flash takes <0.5s, zero partial orphans).
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Video.Media.MIME_TYPE, if (ext == "mov") "video/quicktime" else "video/mp4")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/TwDownloader")
-                    put(MediaStore.Video.Media.IS_PENDING, 1)
-                }
-            }
-            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("创建文件失败")
-
-            try {
-                val outputStream = resolver.openOutputStream(uri)
-                    ?: throw IllegalStateException("无法打开输出流")
-                outputStream.use { output ->
-                    tmpFile.inputStream().use { input ->
-                        val buffer = ByteArray(256 * 1024)
-                        var read: Int
-                        while (input.read(buffer).also { read = it } != -1) {
-                            output.write(buffer, 0, read)
-                        }
-                    }
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val ready = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-                    resolver.update(uri, ready, null, null)
-                }
-            } catch (e: Exception) {
-                try { resolver.delete(uri, null, null) } catch (_: Exception) {}
-                throw e
-            }
-
-            historyDb.recordVideoStatus(
-                videoId = item.id,
-                status = VideoStatus.DOWNLOADED,
-                title = item.title,
-                thumbnail = item.thumbnail,
-                url = item.url,
-                tweetUrl = item.tweetUrl,
-                tweetAccount = item.tweetAccount,
-                authorUrl = item.authorUrl,
-                urlCd = item.urlCd,
-                filePath = uri.toString(),
-                duration = item.duration,
-                pv = item.pv,
-                favorite = item.favorite,
-                postedAt = item.postedAt,
-            )
-        } finally {
-            if (tmpFile.exists()) tmpFile.delete()
+    private fun withStorageAccess(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q || ContextCompat.checkSelfPermission(
+                getApplication(), Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            action()
+        } else if (pendingWrite == null) {
+            pendingWrite = action
+            requestWritePermission = true
         }
     }
 
-    private suspend fun markDownloaded(item: MediaItem) {
-        withContext(Dispatchers.Main) {
-            items = items.map {
-                if (it.id == item.id) it.copy(downloaded = true, deletedBefore = false) else it
-            }
-            downloadedIds = downloadedIds + item.id
-        }
-    }
+    fun onWritePermissionLaunched() { requestWritePermission = false }
 
-    private suspend fun clearDownloadUi(ids: Collection<String>) {
-        withContext(NonCancellable + Dispatchers.Main) {
-            downloadingIds = downloadingIds - ids
-            downloadProgressMap = downloadProgressMap - ids
-            downloadSpeedMap = downloadSpeedMap - ids
-        }
+    fun onWritePermissionResult(granted: Boolean) {
+        val action = pendingWrite ?: return
+        pendingWrite = null
+        if (granted) action() else showToast("需要存储权限才能保存或删除视频")
     }
 
     fun downloadSelected() {
         if (downloading) {
-            downloadJob?.cancel()
-            viewModelScope.launch {
-                downloading = false
-                downloadingIds = emptySet()
-                downloadProgressMap = emptyMap()
-                downloadSpeedMap = emptyMap()
-            }
-            cancelNotification(TwApp.NOTIFICATION_DOWNLOAD_BATCH)
-            showToast("已停止批量下载")
+            downloads.cancelBatch()
             return
         }
-        val selected = items.filter { it.id in selectedIds && (!it.downloaded || it.deletedBefore) }
-        if (selected.isEmpty()) {
-            showToast("所选视频均已下载")
-            return
-        }
-
-        downloading = true
-        val total = selected.size
-        downloadingIds = downloadingIds + selected.map { it.id }
-
-        downloadJob = viewModelScope.launch(Dispatchers.IO) {
-            val client = repo.buildDownloadClient()
-            val completedCount = java.util.concurrent.atomic.AtomicInteger(0)
-            val failedCount = java.util.concurrent.atomic.AtomicInteger(0)
-            val videoSem = Semaphore(2) // 2 videos x 4-8 range threads
-            var lastNotifMs = 0L
-
-            try {
-                coroutineScope {
-                    selected.map { item ->
-                        async {
-                            videoSem.withPermit {
-                                try {
-                                    performDownload(client, item) { pct, speed ->
-                                        withContext(Dispatchers.Main) {
-                                            downloadProgressMap = downloadProgressMap + (item.id to pct)
-                                            downloadSpeedMap = downloadSpeedMap + (item.id to speed)
-                                        }
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastNotifMs > 1000L) {
-                                            lastNotifMs = now
-                                            val done = completedCount.get() + failedCount.get()
-                                            updateBatchNotification((done + 1).coerceAtMost(total), total, pct)
-                                        }
-                                    }
-                                    completedCount.incrementAndGet()
-                                    markDownloaded(item)
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (_: Exception) {
-                                    failedCount.incrementAndGet()
-                                } finally {
-                                    clearDownloadUi(listOf(item.id))
-                                }
-                            }
-                        }
-                    }.awaitAll()
+        val selected = items.filter { it.id in selectedIds }
+        withStorageAccess {
+            val started = downloads.start(selected, isBatch = true, onProgress = ::updateBatchNotification) { result ->
+                if (result.cancelled) {
+                    cancelNotification(TwApp.NOTIFICATION_DOWNLOAD_BATCH)
+                    showToast("已停止批量下载，已保存 ${result.saved} 个")
+                } else {
+                    selectedIds = selectedIds.intersect(result.failures.keys)
+                    selectMode = selectedIds.isNotEmpty()
+                    val message = if (result.failures.isEmpty()) "下载完成 (${result.saved} 个)"
+                        else "下载完成 (${result.saved} 成功，${result.failures.size} 失败)"
+                    showToast(message)
+                    showCompletionNotification(TwApp.NOTIFICATION_DOWNLOAD_BATCH, message)
                 }
-
-                val completed = completedCount.get()
-                val failed = failedCount.get()
-                withContext(NonCancellable + Dispatchers.Main) {
-                    downloading = false
-                    selectedIds = emptySet()
-                    selectMode = false
-                    val msg = if (failed == 0) "下载完成 ($completed 个)" else "下载完成 ($completed 成功, $failed 失败)"
-                    showToast(msg)
-                }
-                showCompletionNotification(
-                    TwApp.NOTIFICATION_DOWNLOAD_BATCH,
-                    if (failed == 0) "下载完成 ($completed 个文件)" else "下载完成 ($completed 成功, $failed 失败)",
-                )
                 refreshHistoryState()
                 loadLocalVideos()
-            } finally {
-                withContext(NonCancellable + Dispatchers.Main) {
-                    downloading = false
-                    downloadingIds = emptySet()
-                    downloadProgressMap = emptyMap()
-                    downloadSpeedMap = emptyMap()
-                }
             }
+            if (!started) showToast("所选视频已下载或正在下载")
         }
     }
 
     fun downloadSingle(entry: VideoEntry) {
-        if (entry.id.isEmpty() || entry.src.isEmpty() || entry.isLocal) return
-
-        // Tap while downloading cancels this item's download.
-        singleDownloadJobs[entry.id]?.let { job ->
-            job.cancel()
-            singleDownloadJobs.remove(entry.id)
-            showToast("已取消下载")
+        if (entry.id.isBlank() || entry.src.isBlank() || entry.isLocal || entry.isNas) return
+        if (downloads.cancelSingle(entry.id)) return
+        if (downloads[entry.id] != null) {
+            showToast("该视频正在批量下载中")
             return
         }
-
-        val existingItem = items.find { it.id == entry.id }
-        val isDeletedBefore = existingItem?.deletedBefore == true
-        if (entry.id in downloadingIds) return
-        if ((entry.id in downloadedIds || existingItem?.downloaded == true) && !isDeletedBefore) return
-
-        val targetItem = existingItem ?: MediaItem(
-            id = entry.id,
-            url = entry.src,
-            thumbnail = entry.poster,
-            title = entry.title,
-            duration = entry.durationSec,
-            favorite = entry.favorite,
-            pv = entry.pv,
-            commentCount = entry.commentCount,
-            postedAt = entry.postedAt,
-            tweetUrl = entry.tweetUrl,
-            tweetAccount = entry.tweetAccount,
-            authorUrl = entry.authorUrl,
-            urlCd = entry.urlCd,
+        if (isDownloaded(entry.id, entry.urlCd)) return
+        val item = items.find { it.id == entry.id } ?: MediaItem(
+            id = entry.id, url = entry.src, thumbnail = entry.poster, title = entry.title,
+            duration = entry.durationSec, favorite = entry.favorite, pv = entry.pv,
+            commentCount = entry.commentCount, postedAt = entry.postedAt, tweetUrl = entry.tweetUrl,
+            tweetAccount = entry.tweetAccount, authorUrl = entry.authorUrl, urlCd = entry.urlCd,
         )
-
-        downloadingIds = downloadingIds + targetItem.id
-        downloadProgressMap = downloadProgressMap + (targetItem.id to 0)
-
-        val job = viewModelScope.launch(Dispatchers.IO) {
-            val client = repo.buildDownloadClient()
-            val notifId = TwApp.NOTIFICATION_DOWNLOAD_SINGLE + targetItem.id.hashCode()
-            var lastNotifMs = 0L
-            try {
-                updateSingleNotification(notifId, targetItem.title, 0)
-                performDownload(client, targetItem) { pct, speed ->
-                    withContext(Dispatchers.Main) {
-                        downloadProgressMap = downloadProgressMap + (targetItem.id to pct)
-                        downloadSpeedMap = downloadSpeedMap + (targetItem.id to speed)
-                    }
-                    val now = System.currentTimeMillis()
-                    if (now - lastNotifMs > 1000L) {
-                        lastNotifMs = now
-                        updateSingleNotification(notifId, targetItem.title, pct)
-                    }
+        val notifId = TwApp.NOTIFICATION_DOWNLOAD_SINGLE + item.id.hashCode()
+        withStorageAccess {
+            downloads.start(listOf(item), isBatch = false, onProgress = { _, _, percent ->
+                updateSingleNotification(notifId, item.title, percent)
+            }) { result ->
+                if (result.cancelled) {
+                    cancelNotification(notifId)
+                    showToast("已取消下载")
+                } else {
+                    val message = result.failures[item.id]?.let { "下载失败：$it" } ?: "下载完成：${item.title.take(24)}"
+                    showToast(message)
+                    showCompletionNotification(notifId, message)
                 }
-                markDownloaded(targetItem)
-                withContext(NonCancellable + Dispatchers.Main) {
-                    showToast("下载完成：${targetItem.title.take(24)}")
-                }
-                showCompletionNotification(notifId, "下载完成: ${targetItem.title.take(30)}")
-                refreshHistoryState()
-                loadLocalVideos()
-            } catch (ce: CancellationException) {
-                cancelNotification(notifId)
-                throw ce
-            } catch (e: Exception) {
-                withContext(NonCancellable + Dispatchers.Main) {
-                    showToast("下载失败：${e.message ?: "请检查网络或代理"}")
-                }
-                showCompletionNotification(notifId, "下载失败: ${targetItem.title.take(30)}")
-            } finally {
-                clearDownloadUi(listOf(targetItem.id))
-                withContext(NonCancellable + Dispatchers.Main) {
-                    singleDownloadJobs.remove(targetItem.id)
+                if (result.saved > 0 || result.cancelled) {
+                    refreshHistoryState()
+                    loadLocalVideos()
                 }
             }
         }
-        singleDownloadJobs[targetItem.id] = job
     }
 
     // ── Local videos ──
 
     fun loadLocalVideos() {
-        viewModelScope.launch {
+        localLoadJob?.cancel()
+        thumbJob?.cancel()
+        localLoadJob = viewModelScope.launch {
             localLoading = true
+            localError = ""
             try {
                 val list = localRepo.listLocalVideos()
                 localItems = list
-                localSelectedIds = localSelectedIds.intersect(list.mapTo(mutableSetOf()) { it.id })
+                val uris = list.mapTo(mutableSetOf()) { it.uri }
+                localSelectedUris = localSelectedUris.intersect(uris)
+                localThumbOverrides.keys.retainAll(uris)
                 generateMissingLocalThumbs(list)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                localError = if (error is SecurityException) "请授权读取本地视频" else "读取视频失败：${error.message}"
+                if (localItems.isNotEmpty()) showToast(localError)
             } finally {
-                localLoading = false
+                if (isActive) localLoading = false
             }
         }
     }
 
     private fun generateMissingLocalThumbs(list: List<LocalMediaItem>) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val sem = Semaphore(3)
-            list.map { item ->
-                async {
-                    if (item.coverPath != null) return@async
-                    sem.withPermit {
-                        val path = localRepo.ensureVideoThumbnail(item) ?: return@withPermit
-                        withContext(Dispatchers.Main) {
-                            localThumbOverrides = localThumbOverrides + (item.id to path)
-                        }
+        val previous = thumbJob
+        thumbJob = viewModelScope.launch {
+            previous?.join()
+            val pending = list.filter { it.coverPath == null }.iterator()
+            // The iterator is confined to Main; only frame extraction runs on IO.
+            repeat(3) {
+                launch {
+                    while (pending.hasNext()) {
+                        val item = pending.next()
+                        val path = localRepo.ensureVideoThumbnail(item) ?: continue
+                        localThumbOverrides[item.uri] = path
                     }
                 }
-            }.awaitAll()
+            }
         }
     }
 
     fun updateLocalSearch(q: String) {
         localSearchQuery = q
+        if (localSelectedUris.isNotEmpty()) {
+            localSelectedUris = localSelectedUris.intersect(visibleLocalItems.mapTo(mutableSetOf()) { it.uri })
+        }
     }
 
     fun updateLocalSort(sort: LocalSort) {
@@ -961,73 +658,62 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleLocalSelectMode() {
         localSelectMode = !localSelectMode
-        if (!localSelectMode) localSelectedIds = emptySet()
+        if (!localSelectMode) localSelectedUris = emptySet()
     }
 
-    fun toggleLocalSelect(id: String) {
-        localSelectedIds = if (id in localSelectedIds) localSelectedIds - id else localSelectedIds + id
-        if (localSelectedIds.isNotEmpty() && !localSelectMode) localSelectMode = true
+    fun toggleLocalSelect(uri: String) {
+        localSelectedUris = if (uri in localSelectedUris) localSelectedUris - uri else localSelectedUris + uri
+        if (localSelectedUris.isNotEmpty() && !localSelectMode) localSelectMode = true
     }
 
     fun toggleLocalSelectAll() {
-        val all = visibleLocalItems.map { it.id }.toSet()
-        localSelectedIds = if (all.isNotEmpty() && all.all { it in localSelectedIds }) {
-            localSelectedIds - all
+        val all = visibleLocalItems.map { it.uri }.toSet()
+        localSelectedUris = if (all.isNotEmpty() && all.all { it in localSelectedUris }) {
+            localSelectedUris - all
         } else {
-            localSelectedIds + all
+            localSelectedUris + all
         }
     }
 
     fun clearLocalSelection() {
-        localSelectedIds = emptySet()
+        localSelectedUris = emptySet()
         localSelectMode = false
     }
 
     fun deleteLocalItems(targets: List<LocalMediaItem>) {
-        if (targets.isEmpty()) return
-        viewModelScope.launch {
-            var deleted = 0
-            var failed = 0
-            for (item in targets) {
-                when (val outcome = localRepo.deleteLocalVideo(item)) {
-                    is LocalMediaRepository.DeleteOutcome.Success -> deleted++
-                    is LocalMediaRepository.DeleteOutcome.NeedPermission -> {
-                        pendingDeleteItem = item
-                        pendingDeleteSender = outcome.intentSender
-                        break
+        if (targets.isEmpty() || deleting) return
+        withStorageAccess {
+            viewModelScope.launch {
+                deleting = true
+                try {
+                    val result = deleteVideos(targets, localRepo::deleteLocalVideo) { sender ->
+                        val reply = CompletableDeferred<Boolean>()
+                        permissionResult = reply
+                        pendingDeleteSender = sender
+                        reply.await()
                     }
-                    is LocalMediaRepository.DeleteOutcome.Failed -> failed++
+                    localSelectedUris = localSelectedUris - result.deleted
+                    localSelectMode = localSelectedUris.isNotEmpty()
+                    showToast(buildString {
+                        append("已删除 ${result.deleted.size} 个本地视频")
+                        if (result.failed > 0) append("，失败 ${result.failed} 个")
+                        if (result.skipped > 0) append("，已取消 ${result.skipped} 个")
+                    })
+                    loadLocalVideos()
+                    refreshHistoryState()
+                } finally {
+                    deleting = false
+                    pendingDeleteSender = null
+                    permissionResult = null
                 }
             }
-            if (deleted > 0 || failed > 0) {
-                showToast(
-                    if (failed == 0) "已删除 $deleted 个本地视频"
-                    else "删除成功 $deleted，失败 $failed"
-                )
-            }
-            localSelectedIds = emptySet()
-            localSelectMode = false
-            loadLocalVideos()
-            refreshHistoryState()
-            refreshItemsMetadataFromDb()
         }
     }
 
+    fun onDeletePermissionLaunched() { pendingDeleteSender = null }
+
     fun onPendingDeleteResolved(approved: Boolean) {
-        val item = pendingDeleteItem
-        pendingDeleteItem = null
-        pendingDeleteSender = null
-        if (approved && item != null) {
-            viewModelScope.launch(Dispatchers.IO) {
-                localRepo.cleanupAfterDelete(item)
-                withContext(Dispatchers.Main) {
-                    showToast("已删除 ${item.title.take(24)}")
-                    loadLocalVideos()
-                    refreshHistoryState()
-                    refreshItemsMetadataFromDb()
-                }
-            }
-        }
+        permissionResult?.complete(approved)
     }
 
     fun replaceLocalCover(videoId: String, imageUri: Uri) {
@@ -1098,25 +784,41 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Settings & App Update ──
 
-    fun updateShowSettings(show: Boolean) {
-        showSettings = show
-    }
+    var clearingCache by mutableStateOf(false)
+        private set
 
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
     fun clearAppCache() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val app = getApplication<Application>()
-            VideoCacheManager.clearCache(app)
-            val cacheDir = app.cacheDir
-            cacheDir.listFiles()?.forEach { child ->
-                if (child.name != "video_cache") child.deleteRecursively()
-            }
-            withContext(Dispatchers.Main) {
+        if (clearingCache) return
+        viewModelScope.launch {
+            clearingCache = true
+            try {
+                prefetchJob?.cancelAndJoin()
+                thumbJob?.cancelAndJoin()
+                val app = getApplication<Application>()
+                app.imageLoader.memoryCache?.clear()
+                localThumbOverrides.clear()
+                withContext(Dispatchers.IO) {
+                    VideoCacheManager.clearCache(app)
+                    app.imageLoader.diskCache?.clear()
+                    for (name in listOf("local_thumbs", "nas_thumbs", "thumbnails")) {
+                        val dir = app.cacheDir.resolve(name)
+                        check(!dir.exists() || dir.deleteRecursively()) { "部分缩略图无法清除" }
+                    }
+                }
                 showToast("缓存已清除")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                showToast("缓存清理失败：${failure.message}")
+            } finally {
+                clearingCache = false
             }
         }
     }
 
     fun dismissUpdateDialog() {
+        if (updateDownloading) return
         showUpdateDialog = false
         updateError = ""
     }
@@ -1134,7 +836,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                         .header("Accept", "application/json")
                         .get()
                         .build()
-                    client.newCall(request).execute().use { response ->
+                    client.newCall(request).readResponse { response ->
                         if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
                         val body = response.body?.string() ?: throw Exception("空响应")
                         val release = json.decodeFromString<GitHubRelease>(body)
@@ -1150,6 +852,8 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 latestVersion = version
                 latestApkUrl = if (upToDate) "" else apkUrl
                 showUpdateDialog = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 updateError = e.message ?: "检查更新失败"
                 latestVersion = ""
@@ -1163,55 +867,26 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadUpdate() {
         if (latestApkUrl.isEmpty() || updateDownloading) return
-        viewModelScope.launch(Dispatchers.IO) {
-            updateDownloading = true
-            updateProgress = 0
-            try {
-                val app = getApplication<Application>()
-                val client = repo.buildClient()
-                val request = Request.Builder().url(latestApkUrl).get().build()
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
-                    val body = response.body ?: throw Exception("下载失败")
-                    val totalBytes = body.contentLength()
-                    var downloadedBytes = 0L
-                    val fileName = "X下载器-$latestVersion.apk"
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                        put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                        }
+        withStorageAccess {
+            viewModelScope.launch {
+                updateDownloading = true
+                updateProgress = 0
+                updateError = ""
+                try {
+                    val name = downloadStore.saveUpdate(latestApkUrl, latestVersion) { progress ->
+                        withContext(Dispatchers.Main) { updateProgress = progress.percent }
                     }
-                    val uri = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        ?: throw Exception("创建文件失败")
-                    app.contentResolver.openOutputStream(uri)?.use { output ->
-                        body.byteStream().use { input ->
-                            val buffer = ByteArray(16 * 1024)
-                            var read: Int
-                            while (input.read(buffer).also { read = it } != -1) {
-                                output.write(buffer, 0, read)
-                                downloadedBytes += read
-                                if (totalBytes > 0L) {
-                                    val pct = ((downloadedBytes * 100L) / totalBytes).toInt()
-                                    withContext(Dispatchers.Main) { updateProgress = pct }
-                                }
-                            }
-                        }
-                    } ?: throw Exception("无法打开输出流")
-                    withContext(Dispatchers.Main) {
-                        updateProgress = 100
-                        showUpdateDialog = false
-                        showToast("更新包已下载: $fileName")
-                    }
-                    showCompletionNotification(TwApp.NOTIFICATION_DOWNLOAD_SINGLE, "更新包已下载: $fileName")
+                    updateProgress = 100
+                    showUpdateDialog = false
+                    showToast("更新包已下载: $name")
+                    showCompletionNotification(TwApp.NOTIFICATION_DOWNLOAD_SINGLE, "更新包已下载: $name")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    updateError = error.message ?: "下载失败"
+                } finally {
+                    updateDownloading = false
                 }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    updateError = e.message ?: "下载失败"
-                }
-            } finally {
-                withContext(Dispatchers.Main) { updateDownloading = false }
             }
         }
     }

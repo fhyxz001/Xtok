@@ -32,22 +32,24 @@ import coil.compose.AsyncImage
 import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.nas.NasConnection
 import com.tw.downloader.data.nas.NasEntry
-import com.tw.downloader.data.nas.isVideoFileName
 import com.tw.downloader.ui.components.DouyinGradientButton
 import com.tw.downloader.ui.components.DouyinGradients
 import com.tw.downloader.ui.components.DouyinLoadingDots
 import com.tw.downloader.ui.components.FilterChipPill
 import com.tw.downloader.ui.components.IconCircleButton
+import com.tw.downloader.ui.components.LikeButton
 import com.tw.downloader.ui.components.bounceClickable
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
 import com.tw.downloader.viewmodel.NasViewModel
+import com.tw.downloader.viewmodel.VideoLikes
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NasScreen(
+internal fun NasScreen(
     vm: NasViewModel,
+    likes: VideoLikes,
     onAddConnection: () -> Unit,
     onEditConnection: (NasConnection) -> Unit,
     onPlay: (List<VideoEntry>, Int, String) -> Unit,
@@ -55,7 +57,7 @@ fun NasScreen(
     val pullState = rememberPullToRefreshState()
     val conn = vm.connection
     val entries = vm.entries
-    val playable = remember(entries) { entries.filter { !it.isDirectory && isVideoFileName(it.name) } }
+    val playable = remember(entries) { vm.playableEntries }
 
     LaunchedEffect(Unit) { vm.ensureLoaded() }
 
@@ -274,6 +276,8 @@ fun NasScreen(
                                         val key = vm.thumbKey(entry)
                                         val thumb = vm.thumbPaths[key]
                                         val durationMs = vm.durationsMs[key]
+                                        val video = remember(conn, entry, thumb, durationMs) { vm.videoEntry(entry) }
+                                            ?: return@itemsIndexed
                                         LaunchedEffect(vm.loadGeneration, vm.selectedConnectionId, entry.path) {
                                             vm.ensureThumb(entry)
                                         }
@@ -281,8 +285,10 @@ fun NasScreen(
                                             entry = entry,
                                             thumbPath = thumb,
                                             durationMs = durationMs,
+                                            isLiked = likes.isLiked(video),
+                                            onToggleLike = { likes.toggle(video) },
                                             onClick = {
-                                                val videos = vm.buildVideoEntries()
+                                                val videos = playable.mapNotNull(vm::videoEntry)
                                                 val index = playable.indexOfFirst { it.path == entry.path }
                                                 if (videos.isNotEmpty() && index >= 0) {
                                                     onPlay(videos, index, vm.selectedConnectionId)
@@ -368,6 +374,8 @@ private fun NasVideoCard(
     entry: NasEntry,
     thumbPath: String?,
     durationMs: Long?,
+    isLiked: Boolean,
+    onToggleLike: () -> Unit,
     onClick: () -> Unit,
 ) {
     Column(
@@ -430,6 +438,8 @@ private fun NasVideoCard(
                     modifier = Modifier.align(Alignment.BottomStart).padding(7.dp),
                 )
             }
+
+            LikeButton(isLiked, onToggleLike, Modifier.align(Alignment.TopEnd).padding(6.dp))
 
             val durSec = durationMs?.let { (it / 1000L).coerceAtLeast(1L) }
             if (durSec != null) {

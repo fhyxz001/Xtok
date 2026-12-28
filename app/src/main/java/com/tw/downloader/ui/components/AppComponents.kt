@@ -279,6 +279,23 @@ fun IconCircleButton(
 }
 
 @Composable
+fun LikeButton(liked: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    IconCircleButton(
+        modifier = modifier,
+        onClick = onClick,
+        size = 32.dp,
+        backgroundColor = Color.Black.copy(alpha = 0.46f),
+    ) {
+        Icon(
+            painter = painterResource(if (liked) R.drawable.ic_dy_heart_filled else R.drawable.ic_dy_heart_outline),
+            contentDescription = if (liked) "取消点赞" else "点赞",
+            tint = if (liked) Accent else PureWhite,
+            modifier = Modifier.size(19.dp),
+        )
+    }
+}
+
+@Composable
 fun FilterChipPill(
     label: String,
     active: Boolean,

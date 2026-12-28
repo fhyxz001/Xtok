@@ -7,6 +7,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.request.CachePolicy
+import com.tw.downloader.data.local.LikeStore
 import com.tw.downloader.data.model.ProxyConfig
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -19,6 +20,7 @@ import java.net.URI
 import java.util.concurrent.TimeUnit
 
 class TwApp : Application(), ImageLoaderFactory {
+    internal val likeStore by lazy { LikeStore(this) }
 
     private val json = Json { ignoreUnknownKeys = true }
 

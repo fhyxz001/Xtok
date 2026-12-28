@@ -157,6 +157,7 @@ data class LocalMediaItem(
     val urlCd: String = "",
     val postedAt: String = "",
     val authorRelation: AuthorRelation = AuthorRelation.NONE,
+    val hasDownloadRecord: Boolean = false,
 )
 
 data class HistoryRecord(
@@ -205,6 +206,7 @@ data class ProbeResult(
 /**
  * Unified slide model for immersive full-screen PlayerScreen.
  */
+@Serializable
 data class VideoEntry(
     val id: String = "",
     val src: String,
@@ -221,6 +223,29 @@ data class VideoEntry(
     val urlCd: String = "",
     val isLocal: Boolean = false,
     val isNas: Boolean = false,
+    val hasDownloadRecord: Boolean = false,
+    val nasSourceKey: String = "",
+) {
+    // Downloads share the online video's like; unrelated files can have identical names.
+    val likeKey: String get() = when {
+        isNas -> id.ifBlank { "nas:$src" }
+        isLocal && !hasDownloadRecord -> "local:$src"
+        else -> "video:${urlCd.ifBlank { id.ifBlank { src } }}"
+    }
+}
+
+data class LikeRecord(val video: VideoEntry, val likedAt: Long)
+
+fun MediaItem.toVideoEntry() = VideoEntry(
+    id = id, src = url, poster = thumbnail, title = title, pv = pv, favorite = favorite,
+    commentCount = commentCount, durationSec = duration, postedAt = postedAt, tweetUrl = tweetUrl,
+    tweetAccount = tweetAccount, authorUrl = authorUrl, urlCd = urlCd,
+)
+
+fun LocalMediaItem.toVideoEntry(thumb: String = "") = VideoEntry(
+    id = id, src = uri, poster = coverPath ?: thumb, title = title, durationSec = durationSec,
+    postedAt = postedAt, tweetUrl = tweetUrl, tweetAccount = tweetAccount, authorUrl = authorUrl,
+    urlCd = urlCd, isLocal = true, hasDownloadRecord = hasDownloadRecord,
 )
 
 data class PlayerPrefs(

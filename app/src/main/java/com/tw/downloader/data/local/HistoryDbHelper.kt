@@ -197,7 +197,7 @@ class HistoryDbHelper(context: Context) :
                     put("created_at", now)
                     put("updated_at", now)
                 }
-                db.insertWithOnConflict("videos", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                db.insertOrThrow("videos", null, cv)
             }
         }
     }
@@ -210,65 +210,42 @@ class HistoryDbHelper(context: Context) :
         }
     }
 
-    fun getStatusMap(videoIds: Collection<String>): Map<String, String> {
-        val clean = videoIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (clean.isEmpty()) return emptyMap()
-        val result = mutableMapOf<String, String>()
-        synchronized(lock) {
-            val db = readableDatabase
-            for (chunk in clean.chunked(400)) {
-                val placeholders = chunk.joinToString(",") { "?" }
-                db.rawQuery(
-                    "SELECT id, status FROM videos WHERE id IN ($placeholders)",
-                    chunk.toTypedArray(),
-                ).use { c ->
-                    while (c.moveToNext()) {
-                        result[c.getString(0)] = c.getString(1)
-                    }
-                }
-            }
-        }
-        return result
+    // An older feed can identify a video by url_cd. Never erase a newer download on unhide.
+    fun restoreIgnored(id: String, urlCd: String) = synchronized(lock) {
+        val count = writableDatabase.delete(
+            "videos",
+            "status = ? AND (id = ? OR (? <> '' AND (id = ? OR url_cd = ?)))",
+            arrayOf(VideoStatus.IGNORED, id, urlCd, urlCd, urlCd),
+        )
+        check(count > 0) { "忽略记录已变更" }
     }
 
-    fun getDownloadedIdAndUrlCdSets(): Pair<Set<String>, Set<String>> {
-        val ids = mutableSetOf<String>()
-        val urlCds = mutableSetOf<String>()
-        synchronized(lock) {
-            readableDatabase.rawQuery(
-                "SELECT id, url_cd FROM videos WHERE status = ?",
-                arrayOf(VideoStatus.DOWNLOADED),
-            ).use { c ->
-                while (c.moveToNext()) {
-                    ids.add(c.getString(0))
-                    val cd = c.getString(1).orEmpty()
-                    if (cd.isNotEmpty()) urlCds.add(cd)
+    internal fun snapshot(filter: String?): HistorySnapshot = synchronized(lock) {
+        val statuses = mutableMapOf<String, String>()
+        val aliases = mutableMapOf<String, String>()
+        var downloaded = 0
+        var deleted = 0
+        var ignored = 0
+        readableDatabase.rawQuery("SELECT id, url_cd, status FROM videos", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val status = cursor.getString(2)
+                statuses[cursor.getString(0)] = status
+                val alias = cursor.getString(1).orEmpty()
+                if (alias.isNotBlank() && aliases[alias] != VideoStatus.DOWNLOADED) aliases[alias] = status
+                when (status) {
+                    VideoStatus.DOWNLOADED -> downloaded++
+                    VideoStatus.DELETED -> deleted++
+                    VideoStatus.IGNORED -> ignored++
                 }
             }
         }
-        return ids to urlCds
-    }
-
-    fun getRecordsByIds(ids: Collection<String>): Map<String, HistoryRecord> {
-        val clean = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (clean.isEmpty()) return emptyMap()
-        val result = mutableMapOf<String, HistoryRecord>()
-        synchronized(lock) {
-            val db = readableDatabase
-            for (chunk in clean.chunked(400)) {
-                val placeholders = chunk.joinToString(",") { "?" }
-                db.rawQuery(
-                    "SELECT * FROM videos WHERE id IN ($placeholders)",
-                    chunk.toTypedArray(),
-                ).use { c ->
-                    while (c.moveToNext()) {
-                        val rec = cursorToHistory(c)
-                        result[rec.id] = rec
-                    }
-                }
-            }
-        }
-        return result
+        aliases.forEach { (key, status) -> statuses.putIfAbsent(key, status) }
+        val (follows, blocks) = listAuthors()
+        HistorySnapshot(
+            records = listHistory(filter),
+            stats = HistoryStats(downloaded, deleted, ignored, follows.size, blocks.size),
+            follows = follows, blocks = blocks, statuses = statuses,
+        )
     }
 
     fun getAllDownloadedRecordsMap(): Map<String, HistoryRecord> {
@@ -357,7 +334,7 @@ class HistoryDbHelper(context: Context) :
                 put("note", note.trim())
                 put("created_at", FormatUtils.nowText())
             }
-            db.insertWithOnConflict("authors", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            check(db.replaceOrThrow("authors", null, cv) != -1L) { "作者标记写入失败" }
         }
     }
 
@@ -390,34 +367,6 @@ class HistoryDbHelper(context: Context) :
     fun getAuthorSets(): Pair<Set<String>, Set<String>> {
         val (follows, blocks) = listAuthors()
         return follows.map { it.handle }.toSet() to blocks.map { it.handle }.toSet()
-    }
-
-    fun getStats(): HistoryStats {
-        var downloaded = 0
-        var deleted = 0
-        var ignored = 0
-        synchronized(lock) {
-            readableDatabase.rawQuery(
-                "SELECT status, COUNT(*) FROM videos GROUP BY status",
-                null,
-            ).use { c ->
-                while (c.moveToNext()) {
-                    when (c.getString(0)) {
-                        VideoStatus.DOWNLOADED -> downloaded = c.getInt(1)
-                        VideoStatus.DELETED -> deleted = c.getInt(1)
-                        VideoStatus.IGNORED -> ignored = c.getInt(1)
-                    }
-                }
-            }
-        }
-        val (follows, blocks) = getAuthorSets()
-        return HistoryStats(
-            downloaded = downloaded,
-            deleted = deleted,
-            ignored = ignored,
-            followedAuthors = follows.size,
-            blockedAuthors = blocks.size,
-        )
     }
 
     companion object {

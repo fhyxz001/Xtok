@@ -65,7 +65,7 @@ object NasThumbnails {
         withContext(Dispatchers.IO) {
             semaphore.withPermit {
                 val dir = File(context.cacheDir, "nas_thumbs").apply { mkdirs() }
-                val key = sha1("${conn.id}|${entry.path}")
+                val key = sha1(entry.cacheKey(conn))
                 val posterFile = File(dir, "$key.jpg")
                 val durFile = File(dir, "$key.dur")
                 val cachedDuration = runCatching { durFile.readText().trim().toLong() }.getOrDefault(0L)

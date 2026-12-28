@@ -107,10 +107,8 @@ object VideoCacheManager {
                         .build()
                     val dataSource = factory.createDataSource()
                     try {
-                        var opened = false
                         try {
                             dataSource.open(spec)
-                            opened = true
                             val buffer = ByteArray(64 * 1024)
                             var remaining = PREFETCH_HEAD_BYTES
                             while (remaining > 0) {
@@ -120,7 +118,7 @@ object VideoCacheManager {
                                 remaining -= n
                             }
                         } finally {
-                            if (opened) try { dataSource.close() } catch (_: Exception) {}
+                            try { dataSource.close() } catch (_: Exception) {}
                         }
                     } catch (ce: kotlinx.coroutines.CancellationException) {
                         throw ce
@@ -133,10 +131,7 @@ object VideoCacheManager {
     }
 
     fun clearCache(context: Context) {
-        try {
-            val cache = getCache(context)
-            cache.keys.toList().forEach { cache.removeResource(it) }
-        } catch (_: Exception) {
-        }
+        val cache = getCache(context)
+        cache.keys.toList().forEach { cache.removeResource(it) }
     }
 }

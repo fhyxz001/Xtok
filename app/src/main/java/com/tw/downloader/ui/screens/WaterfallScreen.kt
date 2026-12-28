@@ -113,15 +113,18 @@ fun WaterfallScreen(
             total > 0 && lastVisible >= total - 4
         }
     }
-    LaunchedEffect(shouldLoadMore, vm.loading, vm.loadingMore, vm.hasNext) {
-        if (shouldLoadMore && !vm.loading && !vm.loadingMore && vm.hasNext && vm.loadMoreError.isEmpty()) {
+    LaunchedEffect(shouldLoadMore, vm.loading, vm.hasNext, visibleItems.size, vm.searchQuery) {
+        if (visibleItems.isNotEmpty() && shouldLoadMore && !vm.loading && !vm.loadingMore && vm.hasNext && vm.loadMoreError.isEmpty()) {
             vm.loadMore(isManualRetry = false)
         }
     }
 
     // Reset scroll on range/category switch
-    LaunchedEffect(vm.currentRange, vm.selectedCategory) {
-        if (vm.items.isNotEmpty()) gridState.scrollToItem(0)
+    val scrollKey = "${vm.currentRange}:${vm.selectedCategory}:${vm.sortMode}"
+    var lastScrollKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(scrollKey) }
+    LaunchedEffect(scrollKey) {
+        if (scrollKey != lastScrollKey) gridState.scrollToItem(0)
+        lastScrollKey = scrollKey
     }
 
     Box(
@@ -356,6 +359,15 @@ fun WaterfallScreen(
                                     fontSize = 12.5.sp,
                                     color = TextTertiary,
                                 )
+                                if (vm.hasNext && !vm.loading) {
+                                    FeedFooter(
+                                        loadingMore = vm.loadingMore,
+                                        loadMoreError = vm.loadMoreError,
+                                        hasNext = true,
+                                        isSearching = vm.searchQuery.isNotBlank(),
+                                        onLoadMore = { vm.loadMore(isManualRetry = true) },
+                                    )
+                                }
                                 if (vm.activeFilterCount > 0 || vm.searchQuery.isNotEmpty()) {
                                     Spacer(Modifier.height(14.dp))
                                     DouyinGradientButton(
@@ -383,12 +395,15 @@ fun WaterfallScreen(
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             itemsIndexed(visibleItems, key = { _, item -> item.id }) { index, item ->
+                                val video = remember(item) { item.toVideoEntry() }
                                 MediaCard(
                                     item = item,
                                     thumbSrc = item.thumbnail,
                                     rank = rankMap[item.id] ?: (index + 1),
                                     selectMode = vm.selectMode,
                                     isSelected = item.id in vm.selectedIds,
+                                    isLiked = vm.likes.isLiked(video),
+                                    onToggleLike = { vm.likes.toggle(video) },
                                     isResolvingSource = item.id in vm.resolvingSourceIds,
                                     onClick = {
                                         if (vm.selectMode) {
@@ -729,6 +744,8 @@ private fun MediaCard(
     rank: Int,
     selectMode: Boolean,
     isSelected: Boolean,
+    isLiked: Boolean,
+    onToggleLike: () -> Unit,
     isResolvingSource: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -901,24 +918,23 @@ private fun MediaCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (item.favorite != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_dy_heart_outline),
-                                contentDescription = null,
-                                tint = PureWhite.copy(alpha = 0.95f),
-                                modifier = Modifier.size(12.5.dp),
-                            )
-                            Text(
-                                FormatUtils.fmtCount(item.favorite),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = PureWhite,
-                            )
-                        }
+                    Row(
+                        modifier = if (selectMode) Modifier else Modifier.bounceClickable(onClick = onToggleLike),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(if (isLiked) R.drawable.ic_dy_heart_filled else R.drawable.ic_dy_heart_outline),
+                            contentDescription = if (isLiked) "取消点赞" else "点赞",
+                            tint = if (isLiked) Accent else PureWhite,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            FormatUtils.likeLabel(item.favorite, isLiked),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PureWhite,
+                        )
                     }
                     if (item.pv != null && item.pv > 0L) {
                         Text(

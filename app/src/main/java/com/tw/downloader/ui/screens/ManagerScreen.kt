@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.res.painterResource
 import com.tw.downloader.R
 import androidx.compose.ui.Alignment
@@ -25,29 +26,38 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.tw.downloader.data.model.*
 import com.tw.downloader.ui.components.DouyinEaseOut
 import com.tw.downloader.ui.components.DouyinGradientButton
 import com.tw.downloader.ui.components.DouyinGradients
 import com.tw.downloader.ui.components.FilterChipPill
 import com.tw.downloader.ui.components.IconCircleButton
+import com.tw.downloader.ui.components.LikeButton
 import com.tw.downloader.ui.components.bounceClickable
 import com.tw.downloader.ui.components.openExternalUrl
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
 import com.tw.downloader.viewmodel.WaterfallViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 private enum class ManagerTab(val label: String) {
     FOLLOWS("关注"),
     BLOCKS("屏蔽"),
     HISTORY("历史"),
+    LIKES("点赞"),
     SETTINGS("设置"),
 }
 
@@ -55,27 +65,32 @@ private enum class ManagerTab(val label: String) {
 fun ManagerScreen(
     vm: WaterfallViewModel,
     onNavigateToProxy: () -> Unit,
+    onPlayLiked: (VideoEntry) -> Unit,
 ) {
     val context = LocalContext.current
-    var activeTab by remember { mutableStateOf(ManagerTab.HISTORY) }
+    var activeTab by rememberSaveable { mutableStateOf(ManagerTab.HISTORY) }
     var newHandle by remember { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
-    var cacheSize by remember { mutableStateOf(calcCacheSize(context.cacheDir)) }
+    var cacheSize by remember { mutableStateOf("计算中…") }
+    var refreshCache by remember { mutableIntStateOf(0) }
+    LaunchedEffect(refreshCache, vm.clearingCache) {
+        cacheSize = if (vm.clearingCache) "清理中…" else withContext(Dispatchers.IO) {
+            calcCacheSize(context.cacheDir)
+        }
+    }
 
     LaunchedEffect(Unit) {
         vm.refreshHistoryState()
-        cacheSize = calcCacheSize(context.cacheDir)
     }
 
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
             title = { Text("清除缓存", color = PureWhite) },
-            text = { Text("确定清除所有封面与图片缓存数据？", color = TextSecondary, fontSize = 13.sp) },
+            text = { Text("清除视频、缩略图和图片缓存？点赞记录、已下载的视频和自定义封面会保留。", color = TextSecondary, fontSize = 13.sp) },
             confirmButton = {
                 TextButton(onClick = {
                     vm.clearAppCache()
-                    cacheSize = "0 B"
                     showClearDialog = false
                 }) { Text("清除", color = Accent) }
             },
@@ -124,7 +139,8 @@ fun ManagerScreen(
             IconCircleButton(
                 onClick = {
                     vm.refreshHistoryState()
-                    cacheSize = calcCacheSize(context.cacheDir)
+                    vm.likes.refresh()
+                    refreshCache++
                 },
             ) {
                 Icon(painter = painterResource(R.drawable.ic_dy_refresh), contentDescription = "刷新", tint = TextPrimary, modifier = Modifier.size(18.dp))
@@ -151,8 +167,9 @@ fun ManagerScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(22.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             ManagerTab.entries.forEach { tab ->
                 val selected = activeTab == tab
@@ -160,6 +177,7 @@ fun ManagerScreen(
                     ManagerTab.FOLLOWS -> "关注 ${vm.follows.size}"
                     ManagerTab.BLOCKS -> "屏蔽 ${vm.blocks.size}"
                     ManagerTab.HISTORY -> "历史 ${vm.historyRecords.size}"
+                    ManagerTab.LIKES -> "点赞 ${vm.likes.count}"
                     ManagerTab.SETTINGS -> "设置"
                 }
                 val textColor by animateColorAsState(
@@ -357,6 +375,33 @@ fun ManagerScreen(
                 }
             }
 
+            ManagerTab.LIKES -> {
+                val records = vm.likes.records
+                val hasLocal = records.any { it.video.isLocal }
+                LaunchedEffect(hasLocal, refreshCache) {
+                    if (hasLocal) vm.loadLocalVideos()
+                }
+                if (records.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("还没有点过赞，试试双击视频或轻点红心", fontSize = 13.sp, color = TextTertiary)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                        contentPadding = PaddingValues(top = 12.dp, bottom = 94.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(records, key = { it.video.likeKey }) { record ->
+                            LikedVideoRow(
+                                record = record,
+                                onPlay = { onPlayLiked(record.video) },
+                                onUnlike = { vm.likes.setLiked(record.video, false) },
+                            )
+                        }
+                    }
+                }
+            }
+
             ManagerTab.SETTINGS -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
@@ -533,6 +578,46 @@ fun ManagerScreen(
 }
 
 @Composable
+private fun LikedVideoRow(record: LikeRecord, onPlay: () -> Unit, onUnlike: () -> Unit) {
+    val video = record.video
+    val source = when {
+        video.isNas -> "NAS"
+        video.isLocal -> "本地"
+        video.tweetAccount.isNotBlank() -> "@${video.tweetAccount}"
+        else -> "在线"
+    }
+    val date = remember(record.likedAt) {
+        Instant.ofEpochMilli(record.likedAt).atZone(ZoneId.systemDefault())
+            .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .background(Surface).clickable(onClickLabel = "播放", onClick = onPlay).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(60.dp).clip(RoundedCornerShape(6.dp)).background(Fill), Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_dy_play), null, tint = TextSecondary, modifier = Modifier.size(20.dp))
+            if (video.poster.isNotEmpty()) {
+                AsyncImage(
+                    model = if (video.poster.startsWith('/')) File(video.poster) else video.poster,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(video.title.ifBlank { video.id }, fontSize = 13.sp, color = TextPrimary,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("$source · $date", fontSize = 11.sp, color = TextTertiary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        LikeButton(liked = true, onClick = onUnlike)
+    }
+}
+
+@Composable
 private fun StatTile(
     label: String,
     value: Int,
@@ -673,7 +758,7 @@ fun UpdateDialog(
                         Text("正在检查更新...", fontSize = 13.5.sp, color = TextSecondary)
                     }
                 }
-                updateError.isNotEmpty() && latestApkUrl.isEmpty() -> {
+                updateError.isNotEmpty() -> {
                     Text(updateError, fontSize = 13.5.sp, color = Accent)
                 }
                 updateDownloading -> {
@@ -704,7 +789,7 @@ fun UpdateDialog(
         },
         confirmButton = {
             if (latestApkUrl.isNotEmpty() && !updateDownloading) {
-                TextButton(onClick = onDownload) { Text("下载", color = Accent) }
+                TextButton(onClick = onDownload) { Text(if (updateError.isEmpty()) "下载" else "重试", color = Accent) }
             }
         },
         dismissButton = {

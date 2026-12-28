@@ -3,7 +3,9 @@ package com.tw.downloader.data.repository
 import android.content.Context
 import com.tw.downloader.data.local.HistoryDbHelper
 import com.tw.downloader.data.model.*
+import com.tw.downloader.data.network.readResponse
 import com.tw.downloader.utils.FormatUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -37,62 +39,26 @@ class MediaRepository(context: Context) {
     private val sharedConnectionPool = ConnectionPool(12, 5, TimeUnit.MINUTES)
     private val sharedDispatcher = Dispatcher().apply {
         maxRequests = 32
-        maxRequestsPerHost = 16 // Allows true parallel Range chunk downloads & prefetch
+        maxRequestsPerHost = 16
     }
 
     @Volatile
     private var httpClient: OkHttpClient = buildClient(getProxyConfig())
 
-    fun buildClient(proxyConfig: ProxyConfig = getProxyConfig(), timeoutSec: Long = 30L): OkHttpClient {
-        val builder = OkHttpClient.Builder()
-            .connectionPool(sharedConnectionPool)
-            .dispatcher(sharedDispatcher)
-            .connectTimeout(timeoutSec, TimeUnit.SECONDS)
-            .readTimeout(timeoutSec, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
+    fun buildClient(proxyConfig: ProxyConfig = getProxyConfig(), timeoutSec: Long = 30L): OkHttpClient =
+        buildClient(proxyConfig, timeoutSec, isolateTransport = false)
 
-        if (proxyConfig.enabled && proxyConfig.selectedId.isNotEmpty()) {
-            val scheme = proxyConfig.schemes.find { it.id == proxyConfig.selectedId }
-            if (scheme != null) {
-                builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(scheme.host, scheme.port)))
-            }
-        }
-        return builder.build()
-    }
-
-    fun getSharedClient(): OkHttpClient = httpClient
-
-    // Dedicated playback client: isolated connection pool + queue so batch downloads / prefetch
-    // never block or starve ExoPlayer streaming requests.
-    @Volatile
+    // Reuse connections within a workload, without sharing the playback pool with downloads.
     private var playbackClient: OkHttpClient? = null
+    private var downloadClient: OkHttpClient? = null
 
-    @Volatile
-    private var playbackProxyKey: String = ""
+    @Synchronized
+    fun getPlaybackClient(): OkHttpClient = playbackClient
+        ?: buildClient(getProxyConfig(), timeoutSec = 15L, isolateTransport = true).also { playbackClient = it }
 
-    fun getPlaybackClient(): OkHttpClient {
-        val cfg = getProxyConfig()
-        val proxyKey = "${cfg.enabled}:${cfg.selectedId}"
-        playbackClient?.let { if (playbackProxyKey == proxyKey) return it }
-        return buildClient(cfg, timeoutSec = 15L, isolateTransport = true).also {
-            playbackClient = it
-            playbackProxyKey = proxyKey
-        }
-    }
-
-    /** Download client with generous per-host concurrency for multi-threaded Range downloads. */
-    fun buildDownloadClient(): OkHttpClient {
-        val client = buildClient(getProxyConfig(), timeoutSec = 25L, isolateTransport = true)
-        return client.newBuilder()
-            .dispatcher(Dispatcher().apply {
-                maxRequests = 40
-                maxRequestsPerHost = 32
-            })
-            .readTimeout(25, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .build()
-    }
+    @Synchronized
+    fun getDownloadClient(): OkHttpClient = downloadClient
+        ?: buildClient(getProxyConfig(), timeoutSec = 25L, isolateTransport = true).also { downloadClient = it }
 
     private fun buildClient(
         proxyConfig: ProxyConfig,
@@ -118,7 +84,7 @@ class MediaRepository(context: Context) {
         if (proxyConfig.enabled && proxyConfig.selectedId.isNotEmpty()) {
             val scheme = proxyConfig.schemes.find { it.id == proxyConfig.selectedId }
             if (scheme != null) {
-                builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(scheme.host, scheme.port)))
+                builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(scheme.host, scheme.port)))
             }
         }
     }
@@ -130,16 +96,16 @@ class MediaRepository(context: Context) {
             .followRedirects(true)
             .followSslRedirects(true)
         if (scheme != null) {
-            builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(scheme.host, scheme.port)))
+            builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(scheme.host, scheme.port)))
         }
         return builder.build()
     }
 
-    fun getCurrentClient(): OkHttpClient = httpClient
-
+    @Synchronized
     fun refreshApi() {
         httpClient = buildClient(getProxyConfig())
         playbackClient = null
+        downloadClient = null
     }
 
     /**
@@ -165,11 +131,15 @@ class MediaRepository(context: Context) {
         } else {
             try {
                 fetchApiMedia(range, safePage, safePerPage, safeCat, safeSort)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (apiError: Exception) {
                 // Resilient fallback to SSR HTML for ranking tabs on page 1 with no category filter
                 if (!range.isDiscover && safePage == 1 && safeCat.isEmpty()) {
                     try {
                         fetchSsrMedia(range, 1, safePerPage, safeSort)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (_: Exception) {
                         throw apiError
                     }
@@ -180,7 +150,7 @@ class MediaRepository(context: Context) {
         }
     }
 
-    private fun fetchApiMedia(
+    private suspend fun fetchApiMedia(
         range: FeedRange,
         page: Int,
         perPage: Int,
@@ -228,12 +198,12 @@ class MediaRepository(context: Context) {
         val hasNext = if (currentPage != null && lastPage != null) {
             currentPage < lastPage
         } else {
-            items.size >= perPage
+            rawItems.size >= perPage
         }
         return WaterfallPage(items = items, page = page, perPage = perPage, hasNext = hasNext)
     }
 
-    private fun fetchSsrMedia(
+    private suspend fun fetchSsrMedia(
         range: FeedRange,
         page: Int,
         perPage: Int,
@@ -256,10 +226,8 @@ class MediaRepository(context: Context) {
                 range == FeedRange.TREASURE -> "favorite"
                 else -> ""
             }
-            if (page > 1 || (effectiveSort.isNotEmpty() && range == FeedRange.TREASURE)) {
-                if (effectiveSort.isNotEmpty()) urlBuilder.addQueryParameter("sort", effectiveSort)
-                if (page > 1) urlBuilder.addQueryParameter("page", page.toString())
-            }
+            if (effectiveSort.isNotEmpty()) urlBuilder.addQueryParameter("sort", effectiveSort)
+            if (page > 1) urlBuilder.addQueryParameter("page", page.toString())
         }
 
         val reqBuilder = Request.Builder()
@@ -341,11 +309,11 @@ class MediaRepository(context: Context) {
         val client = buildClientForScheme(scheme, timeoutSec = PROBE_TIMEOUT_SEC)
         val started = System.nanoTime()
         try {
-            client.newCall(request).execute().use { resp ->
+            client.newCall(request).readResponse { resp ->
                 val elapsedMs = (System.nanoTime() - started) / 1_000_000L
                 val body = resp.body?.string().orEmpty()
                 if (resp.code != 200) {
-                    return@withContext ProbeResult(
+                    return@readResponse ProbeResult(
                         ok = false,
                         statusCode = resp.code,
                         elapsedMs = elapsedMs,
@@ -354,9 +322,9 @@ class MediaRepository(context: Context) {
                 }
                 val count = try {
                     val arr = json.parseToJsonElement(body).jsonObject["items"] as? JsonArray
-                    arr?.size
+                    checkNotNull(arr).size
                 } catch (_: Exception) {
-                    return@withContext ProbeResult(
+                    return@readResponse ProbeResult(
                         ok = false,
                         statusCode = resp.code,
                         elapsedMs = elapsedMs,
@@ -365,6 +333,8 @@ class MediaRepository(context: Context) {
                 }
                 ProbeResult(ok = true, statusCode = resp.code, elapsedMs = elapsedMs, itemCount = count)
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (exc: Exception) {
             val elapsedMs = (System.nanoTime() - started) / 1_000_000L
             ProbeResult(
@@ -375,17 +345,19 @@ class MediaRepository(context: Context) {
         }
     }
 
-    private fun executeRequest(
+    private suspend fun executeRequest(
         request: Request,
         client: OkHttpClient = httpClient,
     ): Pair<Int, String> {
         val usingProxy = getProxyConfig().let { it.enabled && it.selectedId.isNotEmpty() }
         return try {
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).readResponse { response ->
                 response.code to (response.body?.string().orEmpty())
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (exc: Exception) {
-            throw IllegalStateException(friendlyError(exc, usingProxy))
+            throw IllegalStateException(friendlyError(exc, usingProxy), exc)
         }
     }
 

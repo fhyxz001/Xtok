@@ -34,12 +34,14 @@ import com.tw.downloader.data.model.toVideoEntry
 import com.tw.downloader.data.nas.NasConnection
 import com.tw.downloader.data.nas.NasPlayback
 import com.tw.downloader.data.nas.sourceKey
-import com.tw.downloader.ui.components.DouyinBottomBar
-import com.tw.downloader.ui.components.DouyinEaseOut
+import com.tw.downloader.ui.components.AppBottomBar
+import com.tw.downloader.ui.components.AppEaseOut
 import com.tw.downloader.ui.components.MainTab
 import com.tw.downloader.ui.screens.*
 import com.tw.downloader.ui.theme.Background
 import com.tw.downloader.viewmodel.NasViewModel
+import com.tw.downloader.viewmodel.PlaybackQueue
+import com.tw.downloader.viewmodel.sameSourceAs
 import com.tw.downloader.viewmodel.WaterfallViewModel
 
 object Routes {
@@ -49,6 +51,7 @@ object Routes {
     const val NAS_EDIT = "nas_edit"
     const val MANAGER = "manager"
     const val PLAYER = "player"
+    const val SETTINGS = "settings"
     const val PROXY = "proxy"
     const val PROXY_EDIT = "proxy_edit"
 }
@@ -62,45 +65,36 @@ fun TwNavGraph(navController: NavHostController) {
         if (vm.clearingCache) nasVm.invalidateThumbnails()
     }
 
-    var playerIsLocal by remember { mutableStateOf(false) }
-    var playerIsNas by remember { mutableStateOf(false) }
-    var playerInitialIndex by remember { mutableIntStateOf(0) }
-    var playerLocalSnapshotIds by remember { mutableStateOf<List<String>>(emptyList()) }
-    var playerRemoteSnapshotIds by remember { mutableStateOf<List<String>>(emptyList()) }
-    var likedRemotePlaylist by remember { mutableStateOf<List<VideoEntry>>(emptyList()) }
-    var playerNasVideos by remember { mutableStateOf<List<VideoEntry>>(emptyList()) }
-    var playerNasConnId by remember { mutableStateOf("") }
+    var queue by remember { mutableStateOf<PlaybackQueue?>(null) }
     var editingScheme by remember { mutableStateOf<ProxyScheme?>(null) }
     var editingConnection by remember { mutableStateOf<NasConnection?>(null) }
 
-    fun playLiked(video: VideoEntry) {
-        val playlist = vm.likes.playlistFor(video)
+    fun openPlayer(next: PlaybackQueue) {
+        if (navController.currentDestination?.route == Routes.PLAYER) return
+        queue = next
+        navController.navigate(Routes.PLAYER)
+    }
+
+    fun playSaved(video: VideoEntry, videos: List<VideoEntry>) {
+        val playlist = videos.sameSourceAs(video)
         val index = playlist.indexOfFirst { it.likeKey == video.likeKey }
         if (index < 0) return
         when {
             video.isNas -> {
                 val connection = nasVm.connections.firstOrNull { it.sourceKey() == video.nasSourceKey }
                     ?: return vm.showToast("原 NAS 连接已删除或变更")
-                playerNasConnId = connection.id
-                playerNasVideos = playlist
-                playerInitialIndex = index
+                openPlayer(PlaybackQueue.Nas(playlist, connection.id, index))
             }
             video.isLocal -> {
                 if (vm.localLoading) return vm.showToast("正在读取本地视频，请稍后重试")
                 if (vm.localError.isNotEmpty()) return vm.showToast(vm.localError)
                 val available = vm.localItems.associate { it.toVideoEntry().likeKey to it.uri }
                 val selected = available[video.likeKey] ?: return vm.showToast("本地视频已移除或无权读取")
-                playerLocalSnapshotIds = playlist.mapNotNull { available[it.likeKey] }
-                playerInitialIndex = playerLocalSnapshotIds.indexOf(selected)
+                val uris = playlist.mapNotNull { available[it.likeKey] }
+                openPlayer(PlaybackQueue.Local(uris, uris.indexOf(selected)))
             }
-            else -> {
-                likedRemotePlaylist = playlist
-                playerInitialIndex = index
-            }
+            else -> openPlayer(PlaybackQueue.Saved(playlist, index))
         }
-        playerIsLocal = video.isLocal
-        playerIsNas = video.isNas
-        navController.navigate(Routes.PLAYER)
     }
 
     val writePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -146,26 +140,24 @@ fun TwNavGraph(navController: NavHostController) {
         !(currentRoute == Routes.WATERFALL && (vm.selectMode || vm.selectedIds.isNotEmpty())) &&
         !(currentRoute == Routes.LOCAL && (vm.localSelectMode || vm.localSelectedUris.isNotEmpty()))
 
-    val tabEnter = fadeIn(tween(260, easing = DouyinEaseOut)) +
-        scaleIn(initialScale = 0.97f, animationSpec = tween(260, easing = DouyinEaseOut))
-    val tabExit = fadeOut(tween(180, easing = DouyinEaseOut)) +
-        scaleOut(targetScale = 0.985f, animationSpec = tween(180, easing = DouyinEaseOut))
+    val tabEnter = fadeIn(tween(160))
+    val tabExit = fadeOut(tween(120))
 
     val pushEnter = slideInHorizontally(
         initialOffsetX = { it / 3 },
-        animationSpec = tween(300, easing = DouyinEaseOut),
-    ) + fadeIn(tween(260, easing = DouyinEaseOut))
+        animationSpec = tween(300, easing = AppEaseOut),
+    ) + fadeIn(tween(260, easing = AppEaseOut))
     val pushExit = slideOutHorizontally(
         targetOffsetX = { -it / 6 },
-        animationSpec = tween(260, easing = DouyinEaseOut),
+        animationSpec = tween(260, easing = AppEaseOut),
     ) + fadeOut(tween(200))
     val popEnter = slideInHorizontally(
         initialOffsetX = { -it / 6 },
-        animationSpec = tween(260, easing = DouyinEaseOut),
-    ) + fadeIn(tween(220, easing = DouyinEaseOut))
+        animationSpec = tween(260, easing = AppEaseOut),
+    ) + fadeIn(tween(220, easing = AppEaseOut))
     val popExit = slideOutHorizontally(
         targetOffsetX = { it / 3 },
-        animationSpec = tween(280, easing = DouyinEaseOut),
+        animationSpec = tween(280, easing = AppEaseOut),
     ) + fadeOut(tween(200))
 
     Box(
@@ -187,12 +179,7 @@ fun TwNavGraph(navController: NavHostController) {
                 WaterfallScreen(
                     vm = vm,
                     onNavigateToPlayer = { visibleList, index ->
-                        playerIsLocal = false
-                        playerIsNas = false
-                        likedRemotePlaylist = emptyList()
-                        playerRemoteSnapshotIds = visibleList.map { it.id }
-                        playerInitialIndex = index
-                        navController.navigate(Routes.PLAYER)
+                        openPlayer(PlaybackQueue.Feed(visibleList.map { it.id }, index))
                     },
                 )
             }
@@ -206,11 +193,7 @@ fun TwNavGraph(navController: NavHostController) {
                 LocalVideosScreen(
                     vm = vm,
                     onNavigateToPlayer = { localList, index ->
-                        playerIsLocal = true
-                        playerIsNas = false
-                        playerLocalSnapshotIds = localList.map { it.uri }
-                        playerInitialIndex = index
-                        navController.navigate(Routes.PLAYER)
+                        openPlayer(PlaybackQueue.Local(localList.map { it.uri }, index))
                     },
                 )
             }
@@ -224,6 +207,7 @@ fun TwNavGraph(navController: NavHostController) {
                 NasScreen(
                     vm = nasVm,
                     likes = vm.likes,
+                    history = vm.playbackHistory,
                     onAddConnection = {
                         editingConnection = null
                         navController.navigate(Routes.NAS_EDIT)
@@ -233,12 +217,7 @@ fun TwNavGraph(navController: NavHostController) {
                         navController.navigate(Routes.NAS_EDIT)
                     },
                     onPlay = { videos, index, connId ->
-                        playerIsLocal = false
-                        playerIsNas = true
-                        playerNasConnId = connId
-                        playerNasVideos = videos
-                        playerInitialIndex = index
-                        navController.navigate(Routes.PLAYER)
+                        openPlayer(PlaybackQueue.Nas(videos, connId, index))
                     },
                 )
             }
@@ -274,8 +253,8 @@ fun TwNavGraph(navController: NavHostController) {
             ) {
                 ManagerScreen(
                     vm = vm,
-                    onNavigateToProxy = { navController.navigate(Routes.PROXY) },
-                    onPlayLiked = ::playLiked,
+                    onSettings = { navController.navigate(Routes.SETTINGS) },
+                    onPlay = ::playSaved,
                 )
             }
 
@@ -284,11 +263,11 @@ fun TwNavGraph(navController: NavHostController) {
                 enterTransition = {
                     scaleIn(
                         initialScale = 0.91f,
-                        animationSpec = tween(300, easing = DouyinEaseOut),
+                        animationSpec = tween(300, easing = AppEaseOut),
                     ) + slideInVertically(
                         initialOffsetY = { it / 14 },
-                        animationSpec = tween(300, easing = DouyinEaseOut),
-                    ) + fadeIn(tween(240, easing = DouyinEaseOut))
+                        animationSpec = tween(300, easing = AppEaseOut),
+                    ) + fadeIn(tween(240, easing = AppEaseOut))
                 },
                 exitTransition = {
                     fadeOut(tween(180))
@@ -299,70 +278,58 @@ fun TwNavGraph(navController: NavHostController) {
                 popExitTransition = {
                     scaleOut(
                         targetScale = 0.92f,
-                        animationSpec = tween(250, easing = DouyinEaseOut),
+                        animationSpec = tween(250, easing = AppEaseOut),
                     ) + slideOutVertically(
                         targetOffsetY = { it / 14 },
-                        animationSpec = tween(250, easing = DouyinEaseOut),
-                    ) + fadeOut(tween(200, easing = DouyinEaseOut))
+                        animationSpec = tween(250, easing = AppEaseOut),
+                    ) + fadeOut(tween(200, easing = AppEaseOut))
                 },
             ) {
-                // Build live VideoEntry list so source resolution, download, follow/block update instantly
-                val playerVideos = remember(
-                    playerIsLocal,
-                    playerIsNas,
-                    playerNasVideos,
-                    likedRemotePlaylist,
-                    if (!playerIsLocal && !playerIsNas) vm.items else null,
-                    if (!playerIsLocal && !playerIsNas) vm.visibleItems else null,
-                    if (playerIsLocal) vm.localItems else null,
-                    if (playerIsLocal) vm.localThumbOverrides.toMap() else null,
-                    playerRemoteSnapshotIds,
-                    playerLocalSnapshotIds,
-                ) {
-                    when {
-                        playerIsNas -> playerNasVideos
-                        playerIsLocal -> {
-                            val localMap = vm.localItems.associateBy { it.uri }
-                            playerLocalSnapshotIds.mapNotNull { id ->
-                                localMap[id]?.toVideoEntry(vm.localThumbOverrides[id].orEmpty())
-                            }
+                val session = queue
+                if (session == null) {
+                    // Process recreation cannot safely restore a network playlist from the route alone.
+                    LaunchedEffect(Unit) { navController.popBackStack() }
+                    return@composable
+                }
+                val playerVideos = when (session) {
+                    is PlaybackQueue.Nas -> session.videos
+                    is PlaybackQueue.Local -> {
+                        val local = remember(vm.localItems) { vm.localItems.associateBy { it.uri } }
+                        session.uris.mapNotNull { uri -> local[uri]?.toVideoEntry(vm.localThumbOverrides[uri].orEmpty()) }
+                    }
+                    is PlaybackQueue.Saved -> remember(session, vm.items) {
+                        val current = vm.items.associateBy { it.toVideoEntry().likeKey }
+                        session.videos.map { current[it.likeKey]?.toVideoEntry() ?: it }
+                    }
+                    is PlaybackQueue.Feed -> {
+                        LaunchedEffect(session, vm.visibleItems) {
+                            if (queue === session) queue = session.extend(vm.visibleItems)
                         }
-
-                        likedRemotePlaylist.isNotEmpty() -> {
-                            val current = vm.items.associateBy { it.toVideoEntry().likeKey }
-                            likedRemotePlaylist.map { current[it.likeKey]?.toVideoEntry() ?: it }
-                        }
-
-                        else -> {
-                            // Start from snapshot order and append newly loaded infinite-scroll items
-                            val remoteMap = vm.items.associateBy { it.id }
-                            val snapshot = playerRemoteSnapshotIds.toHashSet()
-                            val orderedIds = playerRemoteSnapshotIds +
-                                vm.visibleItems.map { it.id }.filter { it !in snapshot }
-                            orderedIds.mapNotNull { id -> remoteMap[id]?.toVideoEntry() }
-                        }
+                        remember(session, vm.items) { session.resolve(vm.items) }
                     }
                 }
-                val playbackFactory = remember(playerIsNas, playerNasConnId, nasVm.connections) {
-                    if (playerIsNas) {
-                        nasVm.connections.firstOrNull { it.id == playerNasConnId }
-                            ?.let { conn -> NasPlayback.createDataSourceFactory(context, conn) }
-                    } else {
-                        null
+                val playbackFactory = if (session is PlaybackQueue.Nas) {
+                    remember(session, nasVm.connections) {
+                        nasVm.connections.firstOrNull { it.id == session.connectionId }
+                            ?.let { NasPlayback.createDataSourceFactory(context, it) }
                     }
-                }
+                } else null
                 PlayerScreen(
                     videos = playerVideos,
-                    initialIndex = playerInitialIndex,
+                    initialIndex = session.start,
                     vm = vm,
                     playbackFactory = playbackFactory,
-                    onBack = { navController.popBackStack() },
-                    onNeedMore = {
-                        if (!playerIsLocal && !playerIsNas && likedRemotePlaylist.isEmpty()) {
-                            vm.loadMore(isManualRetry = false)
-                        }
-                    },
+                    onBack = { if (navController.currentDestination?.route == Routes.PLAYER) navController.popBackStack() },
+                    onNeedMore = { if (session is PlaybackQueue.Feed) vm.loadMore() },
                 )
+            }
+
+            composable(
+                Routes.SETTINGS,
+                enterTransition = { pushEnter }, exitTransition = { pushExit },
+                popEnterTransition = { popEnter }, popExitTransition = { popExit },
+            ) {
+                SettingsScreen(vm, onBack = { navController.popBackStack() }, onProxy = { navController.navigate(Routes.PROXY) })
             }
 
             composable(
@@ -409,20 +376,20 @@ fun TwNavGraph(navController: NavHostController) {
             }
         }
 
-        // Translucent floating gradient bottom bar
+        // Selection actions take the place of primary navigation.
         AnimatedVisibility(
             visible = showBottomBar,
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = slideInVertically(
                 initialOffsetY = { it },
-                animationSpec = tween(260, easing = DouyinEaseOut),
+                animationSpec = tween(260, easing = AppEaseOut),
             ) + fadeIn(tween(220)),
             exit = slideOutVertically(
                 targetOffsetY = { it },
-                animationSpec = tween(200, easing = DouyinEaseOut),
+                animationSpec = tween(200, easing = AppEaseOut),
             ) + fadeOut(tween(180)),
         ) {
-            DouyinBottomBar(
+            AppBottomBar(
                 currentRoute = currentRoute,
                 onSelect = { tab: MainTab ->
                     if (currentRoute != tab.route) {

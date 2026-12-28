@@ -248,6 +248,8 @@ fun LocalMediaItem.toVideoEntry(thumb: String = "") = VideoEntry(
     urlCd = urlCd, isLocal = true, hasDownloadRecord = hasDownloadRecord,
 )
 
+val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+
 data class PlayerPrefs(
     val muted: Boolean = false,
     val loop: Boolean = true,

@@ -658,7 +658,7 @@ class MediaRepository(context: Context) {
         muted = prefs.getBoolean("player_muted", false),
         loop = prefs.getBoolean("player_loop", true),
         playbackRate = prefs.getFloat("player_rate", 1f).let {
-            if (it in listOf(1f, 1.25f, 1.5f, 2f)) it else 1f
+            if (it in PLAYBACK_SPEEDS) it else 1f
         },
     )
 

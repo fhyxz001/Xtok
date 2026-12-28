@@ -2,6 +2,7 @@ package com.tw.downloader.viewmodel
 
 import android.app.Application
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -66,7 +67,7 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
     var durationsMs by mutableStateOf<Map<String, Long>>(emptyMap())
         private set
 
-    var loadGeneration by mutableStateOf(0)
+    var loadGeneration by mutableIntStateOf(0)
         private set
 
     val connection: NasConnection?

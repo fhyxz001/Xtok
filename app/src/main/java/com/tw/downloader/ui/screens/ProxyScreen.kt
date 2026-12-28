@@ -10,8 +10,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.res.painterResource
-import com.tw.downloader.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,9 +46,9 @@ fun ProxyScreen(
                     val newSelected = if (config.selectedId == id) {
                         newSchemes.firstOrNull()?.id ?: ""
                     } else config.selectedId
-                    save(config.copy(schemes = newSchemes, selectedId = newSelected))
+                    save(config.copy(schemes = newSchemes, selectedId = newSelected, enabled = config.enabled && newSchemes.isNotEmpty()))
                     showDeleteDialog = null
-                }) { Text("删除", color = Accent) }
+                }) { Text("删除", color = Error) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteDialog = null }) { Text("取消", color = TextSecondary) }
@@ -61,41 +59,17 @@ fun ProxyScreen(
 
     Scaffold(
         containerColor = Background,
-        contentWindowInsets = WindowInsets(0.dp),
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
         topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onBack)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_dy_back),
-                        contentDescription = "返回",
-                        tint = PureWhite,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("返回", fontSize = 14.sp, color = TextPrimary)
-                }
-                Text("代理设置", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
-                Spacer(Modifier.width(56.dp))
+            Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+                com.tw.downloader.ui.components.SubpageHeader("代理设置", onBack)
             }
         },
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(padding).imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -122,13 +96,14 @@ fun ProxyScreen(
                     }
                     Spacer(Modifier.width(8.dp))
                     Switch(
-                        checked = config.enabled,
+                        checked = config.enabled && config.schemes.isNotEmpty(),
+                        enabled = config.schemes.isNotEmpty(),
                         onCheckedChange = { enabled ->
                             save(config.copy(enabled = enabled))
                             vm.clearProbeResult()
                         },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = PureWhite,
+                            checkedThumbColor = OnAccent,
                             checkedTrackColor = Accent,
                             uncheckedThumbColor = TextSecondary,
                             uncheckedTrackColor = Fill,
@@ -147,7 +122,7 @@ fun ProxyScreen(
                     Column(Modifier.weight(1f)) {
                         val res = vm.probeResult
                         when {
-                            res == null -> Text("点击检测与 pektino.com 的连通性", fontSize = 12.sp, color = TextTertiary)
+                            res == null -> Text("检测视频源连接", fontSize = 12.sp, color = TextTertiary)
                             res.ok -> Text(
                                 "连接正常 · HTTP ${res.statusCode ?: 200} · ${res.elapsedMs}ms",
                                 fontSize = 12.sp,
@@ -157,7 +132,7 @@ fun ProxyScreen(
                             else -> Text(
                                 "连接失败 · ${res.error.orEmpty()}",
                                 fontSize = 12.sp,
-                                color = Accent,
+                                color = Error,
                                 lineHeight = 16.sp,
                             )
                         }
@@ -166,14 +141,14 @@ fun ProxyScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(com.tw.downloader.ui.components.DouyinGradients.brand)
+                            .background(Accent)
                             .clickable(enabled = !vm.probingProxy) { vm.testProxyConnectivity() }
                             .padding(horizontal = 14.dp, vertical = 7.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (vm.probingProxy && vm.probingSchemeId == null) {
                             CircularProgressIndicator(
-                                color = PureWhite,
+                                color = OnAccent,
                                 strokeWidth = 1.8.dp,
                                 modifier = Modifier.size(14.dp),
                             )
@@ -182,7 +157,7 @@ fun ProxyScreen(
                                 if (config.enabled && config.selectedId.isNotEmpty()) "检测连接" else "直连检测",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = PureWhite,
+                                color = OnAccent,
                             )
                         }
                     }
@@ -295,11 +270,11 @@ fun ProxyScreen(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(Accent.copy(alpha = 0.14f))
+                                        .background(Error.copy(alpha = 0.14f))
                                         .clickable { showDeleteDialog = scheme.id }
                                         .padding(horizontal = 9.dp, vertical = 5.dp),
                                 ) {
-                                    Text("删除", fontSize = 11.5.sp, color = Accent)
+                                    Text("删除", fontSize = 11.5.sp, color = Error)
                                 }
                             }
                         }

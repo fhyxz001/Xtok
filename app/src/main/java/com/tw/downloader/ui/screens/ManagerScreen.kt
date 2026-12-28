@@ -1,722 +1,216 @@
 package com.tw.downloader.ui.screens
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.res.painterResource
-import com.tw.downloader.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.tw.downloader.data.model.*
-import com.tw.downloader.ui.components.DouyinEaseOut
-import com.tw.downloader.ui.components.DouyinGradientButton
-import com.tw.downloader.ui.components.DouyinGradients
-import com.tw.downloader.ui.components.FilterChipPill
-import com.tw.downloader.ui.components.IconCircleButton
-import com.tw.downloader.ui.components.LikeButton
-import com.tw.downloader.ui.components.bounceClickable
-import com.tw.downloader.ui.components.openExternalUrl
+import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
 import com.tw.downloader.viewmodel.WaterfallViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
-private enum class ManagerTab(val label: String) {
-    FOLLOWS("关注"),
-    BLOCKS("屏蔽"),
-    HISTORY("历史"),
-    LIKES("点赞"),
-    SETTINGS("设置"),
+private enum class LibraryTab(val label: String) {
+    LIKES("喜欢"), RECENT("最近播放"), HISTORY("下载记录"), AUTHORS("作者")
 }
 
 @Composable
-fun ManagerScreen(
-    vm: WaterfallViewModel,
-    onNavigateToProxy: () -> Unit,
-    onPlayLiked: (VideoEntry) -> Unit,
-) {
+fun ManagerScreen(vm: WaterfallViewModel, onSettings: () -> Unit, onPlay: (VideoEntry, List<VideoEntry>) -> Unit) {
+    var tab by rememberSaveable { mutableStateOf(LibraryTab.LIKES) }
+    var confirmClear by remember { mutableStateOf(false) }
+    if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false }, title = { Text("清空最近播放？") },
+        text = { Text("同时清除本次使用的续播进度，不影响喜欢和下载的视频。") },
+        confirmButton = { TextButton(onClick = { vm.playbackHistory.clear(); confirmClear = false }) { Text("清空", color = Error) } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } })
+    LaunchedEffect(Unit) { vm.refreshHistoryState() }
+    TabPage {
+        PageHeader("我的") { ToolButton(Icons.Rounded.Settings, "设置", action = onSettings) }
+        SectionTabs(LibraryTab.entries.map { it.label }, tab.ordinal) { tab = LibraryTab.entries[it] }
+        when (tab) {
+            LibraryTab.LIKES, LibraryTab.RECENT -> {
+                val recent = tab == LibraryTab.RECENT
+                val videos = if (recent) vm.playbackHistory.records.map { it.video } else vm.likes.records.map { it.video }
+                val hasLocal = videos.any { it.isLocal }
+                LaunchedEffect(hasLocal) { if (hasLocal) vm.loadLocalVideos() }
+                if (videos.isEmpty()) {
+                    if (recent) EmptyPanel(Icons.Rounded.History, "还没有播放记录", "本次使用期间看过的视频会显示在这里。")
+                    else EmptyPanel(Icons.Rounded.FavoriteBorder, "还没有喜欢的视频", "轻点封面上的爱心，或在播放时双击画面。")
+                } else key(tab) {
+                    if (recent) Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
+                        Text("仅本次使用，最多保留 50 条", color = TextTertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { confirmClear = true }) { Text("清空") }
+                    }
+                    LazyColumn(contentPadding = gridPadding, modifier = Modifier.fillMaxSize()) {
+                        items(videos, key = { it.likeKey }) { video ->
+                            val record = vm.playbackHistory.find(video)
+                            val source = when {
+                                video.isNas -> "NAS"
+                                video.isLocal -> "本地"
+                                video.tweetAccount.isNotBlank() -> "@${video.tweetAccount}"
+                                else -> "在线"
+                            }
+                            val time = if (record != null && record.resumeMs > 0) "续播 ${FormatUtils.fmtDurationMs(record.resumeMs)}"
+                                else FormatUtils.fmtDuration(video.durationSec)
+                            Row(Modifier.fillMaxWidth().clip(posterShape).clickable(onClickLabel = "播放") { onPlay(video, videos) }
+                                .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(110.dp, 74.dp).clip(RoundedCornerShape(10.dp))) {
+                                    VideoPoster(video.poster, Modifier.matchParentSize())
+                                    if (record != null) LinearProgressIndicator(progress = { record.progress },
+                                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp), trackColor = Fill)
+                                }
+                                Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(video.title.ifBlank { video.id }, color = TextPrimary, style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(listOf(source, time).filter(String::isNotEmpty).joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                LikeButton(vm.likes.isLiked(video), { vm.likes.toggle(video) })
+                            }
+                        }
+                    }
+                }
+            }
+            LibraryTab.HISTORY -> DownloadHistory(vm)
+            LibraryTab.AUTHORS -> Authors(vm)
+        }
+    }
+}
+
+@Composable
+private fun DownloadHistory(vm: WaterfallViewModel) {
     val context = LocalContext.current
-    var activeTab by rememberSaveable { mutableStateOf(ManagerTab.HISTORY) }
-    var newHandle by remember { mutableStateOf("") }
-    var showClearDialog by remember { mutableStateOf(false) }
+    val stats = vm.historyStats
+    var pending by remember { mutableStateOf<HistoryRecord?>(null) }
+    pending?.let { record ->
+        AlertDialog(onDismissRequest = { pending = null }, title = { Text("移除下载记录？") },
+            text = { Text("只移除这条记录，不删除本地文件。之后可以重新下载。") },
+            confirmButton = { TextButton(onClick = { vm.removeHistoryRecord(record.id); pending = null }) { Text("移除", color = Error) } },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } })
+    }
+    LazyRow(contentPadding = PaddingValues(horizontal = pageGutter), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(listOf(null to "全部", VideoStatus.DOWNLOADED to "已下载 ${stats.downloaded}",
+            VideoStatus.DELETED to "已删除 ${stats.deleted}", VideoStatus.IGNORED to "已忽略 ${stats.ignored}")) { (status, title) ->
+            FilterChipPill(title, vm.historyStatusFilter == status) { vm.setHistoryFilter(status) }
+        }
+    }
+    if (vm.historyRecords.isEmpty()) EmptyPanel(Icons.Rounded.History, "暂无记录", "下载、删除或忽略视频后可以在这里管理。")
+    else LazyColumn(contentPadding = gridPadding) {
+        items(vm.historyRecords, key = { it.id }) { record ->
+            val ignored = record.status == VideoStatus.IGNORED
+            val state = when (record.status) {
+                VideoStatus.DOWNLOADED -> "已下载"
+                VideoStatus.DELETED -> "已删除"
+                else -> "已忽略"
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                VideoPoster(record.thumbnail, Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)))
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(record.title.ifBlank { record.id }, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("$state  ${record.updatedAt.take(10)}", style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1)
+                }
+                if (FormatUtils.safeHttpUrl(record.tweetUrl) != null) ToolButton(Icons.AutoMirrored.Rounded.OpenInNew, "原帖", TextSecondary) { openExternalUrl(context, record.tweetUrl) }
+                TextButton(onClick = { if (ignored) vm.removeHistoryRecord(record.id) else pending = record }) { Text(if (ignored) "恢复" else "移除") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Authors(vm: WaterfallViewModel) {
+    val focus = LocalFocusManager.current
+    val context = LocalContext.current
+    var following by rememberSaveable { mutableStateOf(true) }
+    var name by rememberSaveable { mutableStateOf("") }
+    val authors = if (following) vm.follows else vm.blocks
+    Row(Modifier.padding(horizontal = pageGutter), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChipPill("关注 ${vm.follows.size}", following) { following = true }
+        FilterChipPill("屏蔽 ${vm.blocks.size}", !following) { following = false }
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(name, { name = it }, singleLine = true, modifier = Modifier.weight(1f), shape = posterShape,
+            placeholder = { Text("输入作者账号", color = TextTertiary) }, prefix = { Text("@") })
+        Spacer(Modifier.width(10.dp))
+        Button(onClick = {
+            vm.setAuthorRelation(name, if (following) AuthorRelation.FOLLOW else AuthorRelation.BLOCK)
+            focus.clearFocus(); name = ""
+        }, enabled = name.trim().trimStart('@').isNotBlank()) { Text(if (following) "关注" else "屏蔽") }
+    }
+    if (authors.isEmpty()) EmptyPanel(Icons.Rounded.PeopleOutline, if (following) "还没有关注作者" else "没有屏蔽的作者", "也可以在播放页的更多菜单中管理作者。")
+    else LazyColumn(contentPadding = gridPadding) {
+        items(authors, key = { it.handle }) { author ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("@${author.displayHandle}", color = TextPrimary, modifier = Modifier.weight(1f)
+                    .clickable { openExternalUrl(context, "https://x.com/${author.displayHandle}") }.padding(vertical = 14.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton(onClick = { vm.setAuthorRelation(author.handle, AuthorRelation.NONE) }) { Text(if (following) "取消关注" else "解除屏蔽") }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Unit) {
+    val context = LocalContext.current
+    var clear by remember { mutableStateOf(false) }
+    var speed by remember { mutableStateOf(false) }
+    if (speed) SpeedSheet(vm) { speed = false }
     var cacheSize by remember { mutableStateOf("计算中…") }
-    var refreshCache by remember { mutableIntStateOf(0) }
-    LaunchedEffect(refreshCache, vm.clearingCache) {
-        cacheSize = if (vm.clearingCache) "清理中…" else withContext(Dispatchers.IO) {
-            calcCacheSize(context.cacheDir)
-        }
+    LaunchedEffect(vm.clearingCache) {
+        cacheSize = if (vm.clearingCache) "清理中…" else withContext(Dispatchers.IO) { calcCacheSize(context.cacheDir) }
     }
-
-    LaunchedEffect(Unit) {
-        vm.refreshHistoryState()
-    }
-
-    if (showClearDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearDialog = false },
-            title = { Text("清除缓存", color = PureWhite) },
-            text = { Text("清除视频、缩略图和图片缓存？点赞记录、已下载的视频和自定义封面会保留。", color = TextSecondary, fontSize = 13.sp) },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.clearAppCache()
-                    showClearDialog = false
-                }) { Text("清除", color = Accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) { Text("取消", color = TextSecondary) }
-            },
-            containerColor = Surface,
-        )
-    }
-
-    if (vm.showUpdateDialog) {
-        UpdateDialog(
-            checkingUpdate = vm.checkingUpdate,
-            updateError = vm.updateError,
-            updateDownloading = vm.updateDownloading,
-            updateProgress = vm.updateProgress,
-            latestVersion = vm.latestVersion,
-            latestApkUrl = vm.latestApkUrl,
-            onDismiss = { vm.dismissUpdateDialog() },
-            onDownload = { vm.downloadUpdate() },
-        )
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Background),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(170.dp)
-                .background(DouyinGradients.subtleAmbient),
-        )
-        Column(modifier = Modifier.fillMaxSize()) {
-        // Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("管理中心", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = PureWhite)
-            IconCircleButton(
-                onClick = {
-                    vm.refreshHistoryState()
-                    vm.likes.refresh()
-                    refreshCache++
-                },
-            ) {
-                Icon(painter = painterResource(R.drawable.ic_dy_refresh), contentDescription = "刷新", tint = TextPrimary, modifier = Modifier.size(18.dp))
-            }
-        }
-
-        // Stats Strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            StatTile("已下载", vm.historyStats.downloaded, Success, Modifier.weight(1f))
-            StatTile("曾删除", vm.historyStats.deleted, Amber, Modifier.weight(1f))
-            StatTile("已忽略", vm.historyStats.ignored, Accent, Modifier.weight(1f))
-            StatTile("关注", vm.historyStats.followedAuthors, AccentCyan, Modifier.weight(1f))
-            StatTile("屏蔽", vm.historyStats.blockedAuthors, TextSecondary, Modifier.weight(1f))
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        // Segmented Underline Tabs with animated neon gradient bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-            ManagerTab.entries.forEach { tab ->
-                val selected = activeTab == tab
-                val label = when (tab) {
-                    ManagerTab.FOLLOWS -> "关注 ${vm.follows.size}"
-                    ManagerTab.BLOCKS -> "屏蔽 ${vm.blocks.size}"
-                    ManagerTab.HISTORY -> "历史 ${vm.historyRecords.size}"
-                    ManagerTab.LIKES -> "点赞 ${vm.likes.count}"
-                    ManagerTab.SETTINGS -> "设置"
-                }
-                val textColor by animateColorAsState(
-                    targetValue = if (selected) PureWhite else TextSecondary,
-                    animationSpec = tween(200, easing = DouyinEaseOut),
-                    label = "mgrTabColor",
-                )
-                val barWidth by animateDpAsState(
-                    targetValue = if (selected) 24.dp else 0.dp,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium),
-                    label = "mgrTabBar",
-                )
-                Column(
-                    modifier = Modifier.bounceClickable(pressedScale = 0.92f) { activeTab = tab },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        label,
-                        fontSize = 14.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = textColor,
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    )
-                    Box(
-                        Modifier
-                            .width(barWidth)
-                            .height(2.8.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(DouyinGradients.neonHorizontal)
-                    )
+    if (clear) AlertDialog(onDismissRequest = { clear = false }, title = { Text("清除缓存？") },
+        text = { Text("清理视频和图片缓存，保留已下载的视频、喜欢记录和自定义封面。") },
+        confirmButton = { TextButton(onClick = { vm.clearAppCache(); clear = false }) { Text("清除", color = Error) } },
+        dismissButton = { TextButton(onClick = { clear = false }) { Text("取消") } })
+    if (vm.showUpdateDialog) UpdateDialog(vm.checkingUpdate, vm.updateError, vm.updateDownloading, vm.updateProgress,
+        vm.latestVersion, vm.latestApkUrl, vm::dismissUpdateDialog, vm::downloadUpdate)
+    Column(Modifier.fillMaxSize().background(Background).safeDrawingPadding()) {
+        SubpageHeader("设置", onBack)
+        LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
+            item {
+                Column(Modifier.background(Surface, posterShape)) {
+                    ActionRow(Icons.AutoMirrored.Rounded.VolumeOff, "默认静音", detail = if (vm.playerPrefs.muted) "开启" else "关闭", onClick = vm::togglePlayerMuted)
+                    ActionRow(Icons.Rounded.Repeat, "播放方式", detail = if (vm.playerPrefs.loop) "单个循环" else "顺序播放", onClick = vm::togglePlayerLoop)
+                    ActionRow(Icons.Rounded.Speed, "播放速度", detail = vm.playerPrefs.playbackRate.rateLabel()) { speed = true }
                 }
             }
-        }
-        Box(Modifier.fillMaxWidth().height(0.5.dp).background(Border))
-
-        // Tab Body
-        when (activeTab) {
-            ManagerTab.FOLLOWS, ManagerTab.BLOCKS -> {
-                val isFollow = activeTab == ManagerTab.FOLLOWS
-                val list = if (isFollow) vm.follows else vm.blocks
-                val relation = if (isFollow) AuthorRelation.FOLLOW else AuthorRelation.BLOCK
-
-                Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-                    Spacer(Modifier.height(12.dp))
-                    // Add Author Row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Fill)
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            if (newHandle.isEmpty()) {
-                                Text(
-                                    "输入 X 作者 handle，如 alice_dev",
-                                    fontSize = 13.sp,
-                                    color = TextTertiary,
-                                    maxLines = 1,
-                                )
-                            }
-                            BasicTextField(
-                                value = newHandle,
-                                onValueChange = { newHandle = it },
-                                singleLine = true,
-                                textStyle = TextStyle(fontSize = 13.5.sp, color = PureWhite),
-                                cursorBrush = SolidColor(Accent),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .height(40.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (newHandle.trim().isNotEmpty()) Accent else Accent.copy(alpha = 0.35f))
-                                .clickable(enabled = newHandle.trim().isNotEmpty()) {
-                                    vm.setAuthorRelation(newHandle, relation)
-                                    newHandle = ""
-                                }
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                if (isFollow) "添加关注" else "添加屏蔽",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = PureWhite,
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-                    if (list.isEmpty()) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(
-                                if (isFollow) "暂无关注作者" else "暂无屏蔽作者",
-                                fontSize = 13.5.sp,
-                                color = TextTertiary,
-                            )
-                        }
-                    } else {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 94.dp),
-                        ) {
-                            items(list, key = { it.handle }) { author ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Surface)
-                                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clickable {
-                                                openExternalUrl(context, "https://x.com/${author.displayHandle}")
-                                            },
-                                    ) {
-                                        Text(
-                                            "@${author.displayHandle}",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = PureWhite,
-                                        )
-                                        if (author.createdAt.isNotEmpty()) {
-                                            Text(author.createdAt, fontSize = 11.sp, color = TextTertiary)
-                                        }
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(Fill)
-                                            .clickable { vm.setAuthorRelation(author.handle, AuthorRelation.NONE) }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    ) {
-                                        Text("移除", fontSize = 12.sp, color = TextPrimary)
-                                    }
-                                }
-                            }
-                        }
+            item {
+                Column(Modifier.background(Surface, posterShape)) {
+                    val proxy = vm.proxyConfig.takeIf { it.enabled }?.let { cfg -> cfg.schemes.find { it.id == cfg.selectedId } }
+                    ActionRow(Icons.Rounded.Language, "代理设置", detail = proxy?.name ?: "直连", onClick = onProxy)
+                    Text("每页加载数量", modifier = Modifier.padding(start = 20.dp, top = 10.dp), color = TextPrimary)
+                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(ALLOWED_PER_PAGE) { count -> FilterChipPill("$count", count == vm.perPage) { vm.updatePerPage(count) } }
                     }
                 }
             }
-
-            ManagerTab.HISTORY -> {
-                Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        listOf(
-                            null to "全部",
-                            VideoStatus.DOWNLOADED to "已下载",
-                            VideoStatus.DELETED to "已删除",
-                            VideoStatus.IGNORED to "已忽略",
-                        ).forEach { (status, label) ->
-                            FilterChipPill(
-                                label = label,
-                                active = vm.historyStatusFilter == status,
-                                onClick = { vm.setHistoryFilter(status) },
-                            )
-                        }
-                    }
-
-                    if (vm.historyRecords.isEmpty()) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("暂无历史记录", fontSize = 13.5.sp, color = TextTertiary)
-                        }
-                    } else {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 94.dp),
-                        ) {
-                            items(vm.historyRecords, key = { it.id }) { rec ->
-                                HistoryItemRow(
-                                    rec = rec,
-                                    onOpenTweet = { openExternalUrl(context, rec.tweetUrl) },
-                                    onAllowRedownload = { vm.removeHistoryRecord(rec.id) },
-                                )
-                            }
-                        }
-                    }
+            item {
+                Column(Modifier.background(Surface, posterShape)) {
+                    ActionRow(Icons.Rounded.CleaningServices, "清除缓存", detail = cacheSize) { if (!vm.clearingCache) clear = true }
+                    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
+                    ActionRow(Icons.Rounded.SystemUpdate, "检查更新", detail = if (vm.checkingUpdate) "检查中…" else version) { if (!vm.checkingUpdate) vm.checkUpdate() }
                 }
             }
-
-            ManagerTab.LIKES -> {
-                val records = vm.likes.records
-                val hasLocal = records.any { it.video.isLocal }
-                LaunchedEffect(hasLocal, refreshCache) {
-                    if (hasLocal) vm.loadLocalVideos()
-                }
-                if (records.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("还没有点过赞，试试双击视频或轻点红心", fontSize = 13.sp, color = TextTertiary)
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                        contentPadding = PaddingValues(top = 12.dp, bottom = 94.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(records, key = { it.video.likeKey }) { record ->
-                            LikedVideoRow(
-                                record = record,
-                                onPlay = { onPlayLiked(record.video) },
-                                onUnlike = { vm.likes.setLiked(record.video, false) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            ManagerTab.SETTINGS -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                    contentPadding = PaddingValues(top = 12.dp, bottom = 94.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    // Proxy Card
-                    item {
-                        val activeScheme = vm.proxyConfig.takeIf { it.enabled }?.let { cfg ->
-                            cfg.schemes.find { it.id == cfg.selectedId }
-                        }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Surface)
-                                .border(0.5.dp, Border, RoundedCornerShape(12.dp))
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(onClick = onNavigateToProxy),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("代理设置", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        if (activeScheme != null) {
-                                            "已启用：${activeScheme.name} (${activeScheme.host}:${activeScheme.port})"
-                                        } else "当前为直连模式",
-                                        fontSize = 12.sp,
-                                        color = if (activeScheme != null) Success else TextSecondary,
-                                    )
-                                }
-                                Icon(painter = painterResource(R.drawable.ic_dy_chevron_right), contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
-                            }
-                            HorizontalDivider(color = Border, thickness = 0.5.dp)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                val probeRes = vm.probeResult
-                                Text(
-                                    text = probeRes?.let { res ->
-                                        if (res.ok) "连通正常 · ${res.elapsedMs}ms"
-                                        else "连接失败 · ${res.error?.take(42).orEmpty()}"
-                                    } ?: "检测数据源连通性",
-                                    fontSize = 12.sp,
-                                    color = when {
-                                        probeRes == null -> TextSecondary
-                                        probeRes.ok -> Success
-                                        else -> Accent
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Fill)
-                                        .clickable(enabled = !vm.probingProxy) { vm.testProxyConnectivity() }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                ) {
-                                    if (vm.probingProxy) {
-                                        CircularProgressIndicator(
-                                            color = Accent,
-                                            strokeWidth = 1.8.dp,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    } else {
-                                        Text(
-                                            if (activeScheme != null) "代理检测" else "直连检测",
-                                            fontSize = 12.sp,
-                                            color = PureWhite,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Per-page selector
-                    item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Surface)
-                                .border(0.5.dp, Border, RoundedCornerShape(12.dp))
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text("每次加载数量", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
-                            Text(
-                                "应用于日/周/月/总榜及分类接口（宝藏/飙升/随机按站点每页返回）",
-                                fontSize = 11.5.sp,
-                                color = TextTertiary,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ALLOWED_PER_PAGE.forEach { count ->
-                                    FilterChipPill(
-                                        label = "$count 条",
-                                        active = vm.perPage == count,
-                                        onClick = { vm.updatePerPage(count) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Maintenance: Cache + Update
-                    item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Surface)
-                                .border(0.5.dp, Border, RoundedCornerShape(12.dp)),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = !vm.checkingUpdate) { vm.checkUpdate() }
-                                    .padding(horizontal = 14.dp, vertical = 14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("检查更新", fontSize = 14.5.sp, color = TextPrimary)
-                                if (vm.checkingUpdate) {
-                                    CircularProgressIndicator(
-                                        color = Accent,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                } else {
-                                    val versionName = remember(context) {
-                                        try {
-                                            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
-                                        } catch (_: Exception) { "" }
-                                    }
-                                    Text(
-                                        if (vm.updateError.isNotEmpty()) "检查失败" else versionName,
-                                        fontSize = 12.5.sp,
-                                        color = if (vm.updateError.isNotEmpty()) Accent else TextTertiary,
-                                    )
-                                }
-                            }
-                            HorizontalDivider(color = Border, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { showClearDialog = true }
-                                    .padding(horizontal = 14.dp, vertical = 14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("清除缓存", fontSize = 14.5.sp, color = TextPrimary)
-                                Text(cacheSize, fontSize = 13.sp, color = TextSecondary)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    }
-}
-
-@Composable
-private fun LikedVideoRow(record: LikeRecord, onPlay: () -> Unit, onUnlike: () -> Unit) {
-    val video = record.video
-    val source = when {
-        video.isNas -> "NAS"
-        video.isLocal -> "本地"
-        video.tweetAccount.isNotBlank() -> "@${video.tweetAccount}"
-        else -> "在线"
-    }
-    val date = remember(record.likedAt) {
-        Instant.ofEpochMilli(record.likedAt).atZone(ZoneId.systemDefault())
-            .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-            .background(Surface).clickable(onClickLabel = "播放", onClick = onPlay).padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(Modifier.size(60.dp).clip(RoundedCornerShape(6.dp)).background(Fill), Alignment.Center) {
-            Icon(painterResource(R.drawable.ic_dy_play), null, tint = TextSecondary, modifier = Modifier.size(20.dp))
-            if (video.poster.isNotEmpty()) {
-                AsyncImage(
-                    model = if (video.poster.startsWith('/')) File(video.poster) else video.poster,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(video.title.ifBlank { video.id }, fontSize = 13.sp, color = TextPrimary,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text("$source · $date", fontSize = 11.sp, color = TextTertiary,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        LikeButton(liked = true, onClick = onUnlike)
-    }
-}
-
-@Composable
-private fun StatTile(
-    label: String,
-    value: Int,
-    accentColor: Color,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(accentColor.copy(alpha = 0.14f), Surface),
-                ),
-            )
-            .border(0.5.dp, accentColor.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
-            .padding(vertical = 9.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            value.toString(),
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
-            color = accentColor,
-        )
-        Spacer(Modifier.height(1.dp))
-        Text(label, fontSize = 10.5.sp, color = TextSecondary, maxLines = 1)
-    }
-}
-
-@Composable
-private fun HistoryItemRow(
-    rec: HistoryRecord,
-    onOpenTweet: () -> Unit,
-    onAllowRedownload: () -> Unit,
-) {
-    val (badgeText, badgeColor) = when (rec.status) {
-        VideoStatus.DOWNLOADED -> "已下载" to Success
-        VideoStatus.DELETED -> "已删除" to Amber
-        VideoStatus.IGNORED -> "已忽略" to Accent
-        else -> rec.status to TextSecondary
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Surface)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(4.dp))
-                .background(badgeColor.copy(alpha = 0.16f))
-                .padding(horizontal = 6.dp, vertical = 3.dp),
-        ) {
-            Text(badgeText, fontSize = 10.5.sp, color = badgeColor, fontWeight = FontWeight.Medium)
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                rec.title.ifEmpty { rec.id },
-                fontSize = 13.sp,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val meta = buildString {
-                append("#${rec.id}")
-                if (rec.tweetAccount.isNotEmpty()) append(" · @${rec.tweetAccount}")
-                if (rec.updatedAt.isNotEmpty()) append(" · ${rec.updatedAt.take(16)}")
-            }
-            Text(meta, fontSize = 10.5.sp, color = TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-
-        if (FormatUtils.safeHttpUrl(rec.tweetUrl) != null) {
-            Icon(
-                painter = painterResource(R.drawable.ic_dy_share_out),
-                contentDescription = "原帖",
-                tint = TextSecondary,
-                modifier = Modifier
-                    .size(16.dp)
-                    .clickable(onClick = onOpenTweet),
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(Fill)
-                .clickable(onClick = onAllowRedownload)
-                .padding(horizontal = 8.dp, vertical = 5.dp),
-        ) {
-            Text(
-                if (rec.status == VideoStatus.IGNORED) "恢复" else "允许重下",
-                fontSize = 11.sp,
-                color = TextPrimary,
-            )
         }
     }
 }
@@ -759,7 +253,7 @@ fun UpdateDialog(
                     }
                 }
                 updateError.isNotEmpty() -> {
-                    Text(updateError, fontSize = 13.5.sp, color = Accent)
+                    Text(updateError, fontSize = 13.5.sp, color = Error)
                 }
                 updateDownloading -> {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {

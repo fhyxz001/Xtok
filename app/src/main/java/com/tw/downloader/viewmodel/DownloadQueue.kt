@@ -32,6 +32,8 @@ internal class DownloadQueue(
     val batchRunning get() = batch != null
     operator fun get(id: String): DownloadProgress? = progress[id]
 
+    fun isBatchItem(id: String) = id in progress && id !in singles
+
     fun cancelBatch() = batch?.cancel()
 
     fun cancelSingle(id: String): Boolean {

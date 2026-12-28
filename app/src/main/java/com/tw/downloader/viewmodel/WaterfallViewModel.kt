@@ -28,7 +28,6 @@ import com.tw.downloader.data.player.VideoCacheManager
 import com.tw.downloader.data.repository.LocalMediaRepository
 import com.tw.downloader.data.repository.MediaRepository
 import com.tw.downloader.data.repository.deleteVideos
-import com.tw.downloader.utils.FormatUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -74,20 +73,10 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     // Channel tabs & filters
     var currentRange by mutableStateOf(repo.getSavedRange())
         private set
-    var selectedCategory by mutableStateOf("")
+    internal var filters by mutableStateOf(FeedFilters(sort = repo.getSavedSort(),
+        minDuration = repo.getSavedMinDuration(), onlyUndownloaded = repo.getSavedOnlyUndownloaded()))
         private set
-    var sortMode by mutableStateOf(repo.getSavedSort())
-        private set
-    var minDuration by mutableIntStateOf(repo.getSavedMinDuration())
-        private set
-    var onlyUndownloaded by mutableStateOf(repo.getSavedOnlyUndownloaded())
-        private set
-    var onlyFollowed by mutableStateOf(false)
-        private set
-    var showHidden by mutableStateOf(false)
-        private set
-    var authorFilter by mutableStateOf("")
-        private set
+    internal val playbackHistory = PlaybackHistory()
     var searchQuery by mutableStateOf("")
         private set
 
@@ -103,6 +92,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     }
     val downloading get() = downloads.batchRunning
     fun downloadProgress(id: String) = downloads[id]
+    fun isBatchItem(id: String) = downloads.isBatchItem(id)
     fun isDownloaded(id: String, urlCd: String) =
         history.statuses[id] == VideoStatus.DOWNLOADED || history.statuses[urlCd] == VideoStatus.DOWNLOADED
 
@@ -195,60 +185,11 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Computed filtered/sorted views ──
 
-    val hiddenCount by derivedStateOf { items.count { it.ignored || it.authorRelation == AuthorRelation.BLOCK } }
-
-    val downloadedTotalCount by derivedStateOf { items.count { it.downloaded } }
-
-    val activeFilterCount: Int
-        get() {
-            var n = 0
-            if (selectedCategory.isNotEmpty()) n++
-            if (sortMode != WaterfallSort.DEFAULT) n++
-            if (minDuration > 0) n++
-            if (onlyUndownloaded) n++
-            if (onlyFollowed) n++
-            if (authorFilter.isNotEmpty()) n++
-            if (showHidden) n++
-            return n
-        }
-
-    val visibleItems by derivedStateOf {
-        val kw = searchQuery.trim().lowercase()
-        val af = authorFilter.trim().lowercase()
-        val filtered = items.filter { item ->
-            if (!showHidden && (item.ignored || item.authorRelation == AuthorRelation.BLOCK)) return@filter false
-            if (onlyUndownloaded && item.downloaded) return@filter false
-            if (onlyFollowed && item.authorRelation != AuthorRelation.FOLLOW) return@filter false
-            if (minDuration > 0 && item.duration != null && item.duration < minDuration) return@filter false
-            if (af.isNotEmpty() && item.tweetAccount.lowercase() != af) return@filter false
-            if (kw.isNotEmpty()) {
-                val matchTitle = item.title.lowercase().contains(kw)
-                val matchId = item.id.lowercase().contains(kw)
-                val matchAuthor = item.tweetAccount.lowercase().contains(kw)
-                if (!matchTitle && !matchId && !matchAuthor) return@filter false
-            }
-            true
-        }
-
-        when (sortMode) {
-            WaterfallSort.DEFAULT -> filtered
-            WaterfallSort.PV -> filtered.sortedByDescending { it.pv ?: 0L }
-            WaterfallSort.FAVORITE -> filtered.sortedByDescending { it.favorite ?: 0L }
-            WaterfallSort.NEWEST -> filtered.sortedByDescending {
-                FormatUtils.parseTimestampMs(it.postedAt) ?: 0L
-            }
-            WaterfallSort.DURATION_DESC -> filtered.sortedByDescending { it.duration ?: 0L }
-            WaterfallSort.DURATION_ASC -> filtered.sortedBy { it.duration ?: Long.MAX_VALUE }
-        }
-    }
+    val visibleItems by derivedStateOf { filters.applyTo(items, searchQuery) }
 
     val visibleLocalItems by derivedStateOf {
-        val kw = localSearchQuery.trim().lowercase()
-        val filtered = if (kw.isEmpty()) localItems else localItems.filter {
-            it.title.lowercase().contains(kw) ||
-                it.displayName.lowercase().contains(kw) ||
-                it.tweetAccount.lowercase().contains(kw) ||
-                it.id.lowercase().contains(kw)
+        val filtered = localItems.filter {
+            matchesSearch(localSearchQuery, it.tweetAccount, it.title, it.displayName, it.id)
         }
         when (localSort) {
             LocalSort.TIME_DESC -> filtered.sortedByDescending { it.dateModifiedSec }
@@ -269,6 +210,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateProxyConfig(newConfig: ProxyConfig) {
         if (proxyConfig == newConfig) return
+        clearProbeResult()
         proxyConfig = newConfig
         repo.saveProxyConfig(newConfig)
         repo.refreshApi()
@@ -306,68 +248,29 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     fun changeRange(range: FeedRange) {
         if (range == currentRange && loadError.isEmpty()) return
+        if (range.isDiscover) filters = filters.copy(category = "")
         currentRange = range
         repo.saveRange(range)
         loadData()
     }
 
-    fun changeCategory(slug: String) {
-        if (slug == selectedCategory) return
-        selectedCategory = slug
-        loadData()
-    }
-
-    fun changeSort(sort: WaterfallSort) {
-        if (sort == sortMode) return
-        val serverChanged = sortMode.serverSort != sort.serverSort
-        sortMode = sort
-        repo.saveSort(sort)
-        if (serverChanged) {
-            loadData()
+    internal fun applyFilters(next: FeedFilters) {
+        if (filters == next) return
+        // A category is a ranking API query; discovery channels use a separate feed without categories.
+        val previous = filters.query(currentRange, perPage)
+        if (currentRange.isDiscover && next.category.isNotEmpty()) {
+            currentRange = FeedRange.ALL
+            repo.saveRange(currentRange)
         }
+        val reload = previous != next.query(currentRange, perPage)
+        filters = next
+        repo.saveSort(next.sort)
+        repo.saveMinDuration(next.minDuration)
+        repo.saveOnlyUndownloaded(next.onlyUndownloaded)
+        if (reload) loadData()
     }
 
-    fun changeMinDuration(seconds: Int) {
-        minDuration = seconds
-        repo.saveMinDuration(seconds)
-    }
-
-    fun toggleOnlyUndownloaded() {
-        onlyUndownloaded = !onlyUndownloaded
-        repo.saveOnlyUndownloaded(onlyUndownloaded)
-    }
-
-    fun toggleOnlyFollowed() {
-        onlyFollowed = !onlyFollowed
-    }
-
-    fun toggleShowHidden() {
-        showHidden = !showHidden
-    }
-
-    fun filterByAuthor(handle: String) {
-        val clean = handle.trim().trimStart('@')
-        authorFilter = if (authorFilter.equals(clean, ignoreCase = true)) "" else clean
-    }
-
-    fun updateSearchQuery(q: String) {
-        searchQuery = q
-    }
-
-    fun clearFilters() {
-        selectedCategory = ""
-        sortMode = WaterfallSort.DEFAULT
-        repo.saveSort(sortMode)
-        minDuration = 0
-        repo.saveMinDuration(0)
-        onlyUndownloaded = false
-        repo.saveOnlyUndownloaded(false)
-        onlyFollowed = false
-        showHidden = false
-        authorFilter = ""
-        searchQuery = ""
-        loadData()
-    }
+    fun updateSearchQuery(q: String) { searchQuery = q }
 
     fun updatePerPage(value: Int) {
         if (value !in ALLOWED_PER_PAGE || value == perPage) return
@@ -378,8 +281,8 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadData() {
         prefetchJob?.cancel()
-        if (!downloading) clearSelection()
-        feed.refresh(FeedQuery(currentRange, selectedCategory, sortMode.serverSort, perPage))
+        clearSelection()
+        feed.refresh(filters.query(currentRange, perPage))
     }
 
     fun loadMore(isManualRetry: Boolean = false) {
@@ -508,7 +411,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
             }
         }) {
             if (nextIgnored) selectedIds = selectedIds - item.id
-            showToast(if (nextIgnored) "已忽略（可在管理-历史中恢复）" else "已恢复显示")
+            showToast(if (nextIgnored) "已忽略（可在「我的」的下载记录中恢复）" else "已恢复显示")
         }
     }
 
@@ -540,20 +443,35 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         if (granted) action() else showToast("需要存储权限才能保存或删除视频")
     }
 
+    var batchPercent by mutableIntStateOf(0)
+        private set
+
+    private var failedBatch by mutableStateOf(emptyList<MediaItem>())
+    val failedBatchCount get() = failedBatch.size
+    fun dismissBatchFailures() { failedBatch = emptyList() }
+    fun retryBatch() {
+        val remaining = failedBatch.map(history::enrich).filter { !it.downloaded && !it.ignored && it.authorRelation != AuthorRelation.BLOCK }
+        if (remaining.isEmpty()) dismissBatchFailures() else startBatch(remaining)
+    }
+
+    fun stopBatch() = downloads.cancelBatch()
+
     fun downloadSelected() {
-        if (downloading) {
-            downloads.cancelBatch()
-            return
-        }
-        val selected = items.filter { it.id in selectedIds }
+        if (downloading) return
+        startBatch(visibleItems.filter { it.id in selectedIds })
+    }
+
+    private fun startBatch(selected: List<MediaItem>) {
         withStorageAccess {
-            val started = downloads.start(selected, isBatch = true, onProgress = ::updateBatchNotification) { result ->
+            val started = downloads.start(selected, isBatch = true, onProgress = { finished, total, percent ->
+                batchPercent = percent.coerceIn(0, 100)
+                updateBatchNotification(finished, total, percent)
+            }) { result ->
+                failedBatch = selected.filter { it.id in result.failures }
                 if (result.cancelled) {
                     cancelNotification(TwApp.NOTIFICATION_DOWNLOAD_BATCH)
                     showToast("已停止批量下载，已保存 ${result.saved} 个")
                 } else {
-                    selectedIds = selectedIds.intersect(result.failures.keys)
-                    selectMode = selectedIds.isNotEmpty()
                     val message = if (result.failures.isEmpty()) "下载完成 (${result.saved} 个)"
                         else "下载完成 (${result.saved} 成功，${result.failures.size} 失败)"
                     showToast(message)
@@ -562,7 +480,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 refreshHistoryState()
                 loadLocalVideos()
             }
-            if (!started) showToast("所选视频已下载或正在下载")
+            if (started) clearSelection() else showToast("所选视频已下载或正在下载")
         }
     }
 
@@ -692,6 +610,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                         pendingDeleteSender = sender
                         reply.await()
                     }
+                    playbackHistory.removeDeletedFiles(result.deleted)
                     localSelectedUris = localSelectedUris - result.deleted
                     localSelectMode = localSelectedUris.isNotEmpty()
                     showToast(buildString {
@@ -754,17 +673,8 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         repo.savePlayerPrefs(next)
     }
 
-    fun cyclePlayerRate() {
-        val speeds = listOf(1f, 1.25f, 1.5f, 2f)
-        val idx = speeds.indexOfFirst { kotlin.math.abs(it - playerPrefs.playbackRate) < 0.01f }
-        val nextRate = speeds[(idx + 1) % speeds.size]
-        val next = playerPrefs.copy(playbackRate = nextRate)
-        playerPrefs = next
-        repo.savePlayerPrefs(next)
-    }
-
     fun setPlayerRate(rate: Float) {
-        val safe = if (rate in listOf(1f, 1.25f, 1.5f, 2f)) rate else 1f
+        val safe = if (rate in PLAYBACK_SPEEDS) rate else 1f
         val next = playerPrefs.copy(playbackRate = safe)
         playerPrefs = next
         repo.savePlayerPrefs(next)

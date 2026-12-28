@@ -4,503 +4,207 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.annotation.DrawableRes
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.tw.downloader.R
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
 
-/**
- * Authentic chromatic Douyin / TikTok music-note logo vector (cyan + red + white).
- */
-@Composable
-fun DouyinLogoMark(
-    modifier: Modifier = Modifier,
-    size: Dp = 24.dp,
-) {
-    Image(
-        painter = painterResource(R.drawable.ic_dy_logo),
-        contentDescription = "抖音风格标志",
-        contentScale = ContentScale.Fit,
-        modifier = modifier.size(size),
-    )
-}
+private val barHeight = 64.dp
+val pageGutter = 16.dp
 
-enum class MainTab(
-    val route: String,
-    val label: String,
-    @DrawableRes val selectedIconRes: Int,
-    @DrawableRes val unselectedIconRes: Int,
-) {
-    DISCOVER("waterfall", "发现", R.drawable.ic_dy_tab_discover_on, R.drawable.ic_dy_tab_discover_off),
-    LOCAL("local", "本地", R.drawable.ic_dy_tab_local_on, R.drawable.ic_dy_tab_local_off),
-    NAS("nas", "NAS", R.drawable.ic_dy_tab_nas_on, R.drawable.ic_dy_tab_nas_off),
-    MANAGER("manager", "管理", R.drawable.ic_dy_tab_manager_on, R.drawable.ic_dy_tab_manager_off),
+enum class MainTab(val route: String, val label: String, val icon: ImageVector) {
+    DISCOVER("waterfall", "发现", Icons.Rounded.Explore),
+    LOCAL("local", "本地", Icons.Rounded.VideoLibrary),
+    NAS("nas", "NAS", Icons.Rounded.Dns),
+    MANAGER("manager", "我的", Icons.Rounded.Person),
 }
 
 @Composable
-fun DouyinBottomBar(
-    currentRoute: String,
-    onSelect: (MainTab) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(DouyinGradients.bottomBarFade),
+fun AppBottomBar(currentRoute: String, onSelect: (MainTab) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(BottomBarBg).navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .height(barHeight).selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Spacer(Modifier.height(10.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(0.5.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(Color.Transparent, BorderStrong.copy(alpha = 0.25f), Color.Transparent),
-                        ),
-                    ),
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .height(56.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        MainTab.entries.forEach { tab ->
+            val selected = currentRoute == tab.route
+            val color by animateColorAsState(if (selected) Accent else TextTertiary, label = "navigation")
+            Column(
+                Modifier.weight(1f).fillMaxHeight().selectable(selected, role = Role.Tab) { onSelect(tab) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
-                MainTab.entries.forEach { tab ->
-                    val selected = currentRoute == tab.route
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (selected) 1.1f else 0.96f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium,
-                        ),
-                        label = "tabIconScale",
-                    )
-                    val indicatorWidth by animateDpAsState(
-                        targetValue = if (selected) 16.dp else 0.dp,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioLowBouncy,
-                            stiffness = Spring.StiffnessMedium,
-                        ),
-                        label = "tabIndicatorW",
-                    )
-                    val labelColor by animateColorAsState(
-                        targetValue = if (selected) PureWhite else TextSecondary,
-                        animationSpec = tween(220, easing = DouyinEaseOut),
-                        label = "tabLabelColor",
-                    )
-                    val iconTint by animateColorAsState(
-                        targetValue = if (selected) PureWhite else TextSecondary.copy(alpha = 0.8f),
-                        animationSpec = tween(220, easing = DouyinEaseOut),
-                        label = "tabIconTint",
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .pressScale(interactionSource, targetScale = 0.88f)
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                            ) { onSelect(tab) },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(if (selected) tab.selectedIconRes else tab.unselectedIconRes),
-                            contentDescription = tab.label,
-                            tint = iconTint,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .graphicsLayer {
-                                    scaleX = iconScale
-                                    scaleY = iconScale
-                                },
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = tab.label,
-                            fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = labelColor,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Box(
-                            modifier = Modifier
-                                .height(2.5.dp)
-                                .width(indicatorWidth)
-                                .clip(RoundedCornerShape(50))
-                                .background(DouyinGradients.neon),
-                        )
-                    }
+                Box(Modifier.size(54.dp, 30.dp).background(if (selected) Accent.copy(.13f) else Color.Transparent, CircleShape), Alignment.Center) {
+                    Icon(tab.icon, null, tint = color, modifier = Modifier.size(23.dp))
                 }
+                Spacer(Modifier.height(2.dp))
+                Text(tab.label, color = color, style = MaterialTheme.typography.labelMedium)
             }
         }
     }
 }
 
+/** Reserve the actual system insets and one app bar, not a hard-coded device-specific grid footer. */
 @Composable
-fun DouyinSearchBar(
-    query: String,
-    placeholder: String,
-    onQueryChange: (String) -> Unit,
-    onClear: () -> Unit,
-    modifier: Modifier = Modifier,
-    onSubmit: (() -> Unit)? = null,
-) {
+fun TabPage(content: @Composable ColumnScope.() -> Unit) {
+    val bars = WindowInsets.navigationBars.add(WindowInsets(bottom = barHeight))
+    Column(
+        Modifier.fillMaxSize().background(Background)
+            .windowInsetsPadding(WindowInsets.safeDrawing.union(bars)), content = content,
+    )
+}
+
+@Composable
+fun PageHeader(title: String, detail: String = "", actions: @Composable RowScope.() -> Unit = {}) {
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(38.dp)
-            .clip(RoundedCornerShape(50))
-            .background(Color.White.copy(alpha = 0.09f))
-            .border(0.5.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(50))
-            .padding(horizontal = 14.dp),
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = pageGutter, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_dy_search),
-            contentDescription = "搜索",
-            tint = TextSecondary,
-            modifier = Modifier.size(16.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (query.isEmpty()) {
-                Text(placeholder, fontSize = 13.sp, color = TextTertiary, maxLines = 1)
-            }
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = TextStyle(fontSize = 13.5.sp, color = PureWhite),
-                cursorBrush = SolidColor(Accent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSubmit?.invoke() }),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        AnimatedVisibility(
-            visible = query.isNotEmpty(),
-            enter = fadeIn(tween(150)) + scaleIn(tween(150)),
-            exit = fadeOut(tween(120)) + scaleOut(tween(120)),
-        ) {
-            Row {
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .bounceClickable(onClick = onClear),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_dy_close),
-                        contentDescription = "清空",
-                        tint = PureWhite,
-                        modifier = Modifier.size(11.dp),
-                    )
-                }
-            }
-        }
+        Text(title, style = MaterialTheme.typography.headlineLarge, color = TextPrimary)
+        Text(detail, style = MaterialTheme.typography.bodyMedium, color = TextTertiary,
+            modifier = Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        actions()
     }
 }
 
 @Composable
-fun IconCircleButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    size: Dp = 36.dp,
-    backgroundColor: Color = Color.White.copy(alpha = 0.08f),
-    enabled: Boolean = true,
-    content: @Composable BoxScope.() -> Unit,
-) {
-    val bg by animateColorAsState(
-        targetValue = if (enabled) backgroundColor else FillSubtle,
-        animationSpec = tween(200),
-        label = "iconBtnBg",
-    )
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(bg)
-            .bounceClickable(enabled = enabled, pressedScale = 0.88f, onClick = onClick),
-        contentAlignment = Alignment.Center,
-        content = content,
-    )
-}
-
-@Composable
-fun LikeButton(liked: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    IconCircleButton(
-        modifier = modifier,
-        onClick = onClick,
-        size = 32.dp,
-        backgroundColor = Color.Black.copy(alpha = 0.46f),
-    ) {
-        Icon(
-            painter = painterResource(if (liked) R.drawable.ic_dy_heart_filled else R.drawable.ic_dy_heart_outline),
-            contentDescription = if (liked) "取消点赞" else "点赞",
-            tint = if (liked) Accent else PureWhite,
-            modifier = Modifier.size(19.dp),
-        )
+fun ToolButton(icon: ImageVector, label: String, tint: Color = TextPrimary, enabled: Boolean = true, action: () -> Unit) {
+    IconButton(onClick = action, enabled = enabled) {
+        Icon(icon, label, tint = if (enabled) tint else TextTertiary, modifier = Modifier.size(24.dp))
     }
 }
 
 @Composable
-fun FilterChipPill(
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    leadingContent: (@Composable () -> Unit)? = null,
-) {
-    val bgColor by animateColorAsState(
-        targetValue = if (active) Accent.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.06f),
-        animationSpec = tween(200, easing = DouyinEaseOut),
-        label = "chipBg",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (active) Accent.copy(alpha = 0.72f) else Color.Transparent,
-        animationSpec = tween(200, easing = DouyinEaseOut),
-        label = "chipBorder",
-    )
-    val textColor by animateColorAsState(
-        targetValue = if (active) PureWhite else TextSecondary,
-        animationSpec = tween(200, easing = DouyinEaseOut),
-        label = "chipText",
-    )
-    Row(
-        modifier = modifier
-            .height(28.dp)
-            .clip(RoundedCornerShape(50))
-            .background(bgColor)
-            .border(width = 0.8.dp, color = borderColor, shape = RoundedCornerShape(50))
-            .bounceClickable(pressedScale = 0.93f, onClick = onClick)
-            .padding(horizontal = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        leadingContent?.invoke()
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            color = textColor,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-fun RankBadge(rank: Int, modifier: Modifier = Modifier) {
-    val bgBrush = when (rank) {
-        1 -> DouyinGradients.warmRank1
-        2 -> DouyinGradients.warmRank2
-        3 -> DouyinGradients.warmRank3
-        else -> Brush.linearGradient(
-            listOf(Color.Black.copy(alpha = 0.56f), Color.Black.copy(alpha = 0.56f)),
-        )
-    }
-    val textColor = if (rank == 3) Background else PureWhite
-    Box(
-        modifier = modifier
-            .height(19.dp)
-            .widthIn(min = 19.dp)
-            .clip(RoundedCornerShape(50))
-            .background(bgBrush)
-            .padding(horizontal = 5.5.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = rank.toString(),
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            color = textColor,
-        )
-    }
-}
-
-@Composable
-fun StatusPillBadge(
-    text: String,
-    backgroundColor: Color,
-    textColor: Color = PureWhite,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .height(19.dp)
-            .clip(RoundedCornerShape(50))
-            .background(backgroundColor)
-            .padding(horizontal = 6.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = textColor,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-fun FloatingSelectionDock(
-    selectedCount: Int,
-    allSelected: Boolean,
-    primaryLabel: String,
-    primaryEnabled: Boolean,
-    onCancel: () -> Unit,
-    onToggleAll: () -> Unit,
-    onPrimary: () -> Unit,
-    modifier: Modifier = Modifier,
-    extraActionLabel: String? = null,
-    onExtraAction: (() -> Unit)? = null,
-    primaryColor: Color = Accent,
-) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        shape = RoundedCornerShape(50),
-        color = Color(0xEC181822),
-        border = androidx.compose.foundation.BorderStroke(
-            width = 0.8.dp,
-            brush = Brush.horizontalGradient(
-                listOf(AccentCyan.copy(alpha = 0.25f), BorderStrong, Accent.copy(alpha = 0.35f)),
-            ),
-        ),
-        shadowElevation = 14.dp,
-    ) {
+fun SearchHeader(query: String, hint: String, onChange: (String) -> Unit, onClose: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    val manager = LocalFocusManager.current
+    LaunchedEffect(Unit) { if (query.isEmpty()) focus.requestFocus() }
+    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = pageGutter, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+            Modifier.weight(1f).clip(CircleShape).background(Surface).padding(start = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .height(24.dp)
-                    .widthIn(min = 24.dp)
-                    .clip(CircleShape)
-                    .background(DouyinGradients.brand)
-                    .padding(horizontal = 7.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    selectedCount.toString(),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = PureWhite,
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            Text(
-                "取消",
-                fontSize = 13.sp,
-                color = TextSecondary,
-                modifier = Modifier
-                    .bounceClickable(onClick = onCancel)
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            Icon(Icons.Rounded.Search, null, tint = TextSecondary, modifier = Modifier.size(21.dp))
+            BasicTextField(
+                value = query, onValueChange = onChange, singleLine = true,
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp).focusRequester(focus),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextPrimary),
+                cursorBrush = SolidColor(Accent), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { manager.clearFocus() }),
+                decorationBox = { input ->
+                    Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) Text(hint, color = TextTertiary, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        input()
+                    }
+                },
             )
-            if (extraActionLabel != null && onExtraAction != null) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    extraActionLabel,
-                    fontSize = 12.sp,
-                    color = AccentCyan,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .bounceClickable(onClick = onExtraAction)
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (allSelected) "取消全选" else "全选",
-                fontSize = 13.sp,
-                color = PureWhite,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .bounceClickable(onClick = onToggleAll)
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-            )
-            Spacer(Modifier.weight(1f))
-            Box(
-                modifier = Modifier
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(
-                        if (primaryEnabled) {
-                            if (primaryColor == Accent) DouyinGradients.brand
-                            else Brush.linearGradient(listOf(primaryColor, primaryColor.copy(alpha = 0.8f)))
-                        } else Brush.linearGradient(
-                            listOf(primaryColor.copy(alpha = 0.32f), primaryColor.copy(alpha = 0.32f)),
-                        ),
-                    )
-                    .bounceClickable(enabled = primaryEnabled, pressedScale = 0.94f, onClick = onPrimary)
-                    .padding(horizontal = 16.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    primaryLabel,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (primaryEnabled) PureWhite else PureWhite.copy(alpha = 0.6f),
-                )
-            }
+            if (query.isNotEmpty()) ToolButton(Icons.Rounded.Cancel, "清空", TextTertiary) { onChange(""); focus.requestFocus() }
         }
+        TextButton(onClick = onClose) { Text("取消") }
+    }
+}
+
+@Composable
+fun FilterChipPill(label: String, active: Boolean, onClick: () -> Unit) {
+    val tint by animateColorAsState(if (active) Accent else TextSecondary, label = "filter")
+    Box(
+        Modifier.heightIn(min = 44.dp).clip(CircleShape).selectable(active, role = Role.Tab, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = tint, style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.background(if (active) Accent.copy(.14f) else Surface, CircleShape)
+                .padding(horizontal = 14.dp, vertical = 7.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun SelectionBar(count: Int, all: Boolean, action: String, onCancel: () -> Unit, onAll: () -> Unit,
+                 destructive: Boolean = false, enabled: Boolean = count > 0, onAction: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(BottomBarBg).navigationBarsPadding()
+            .height(barHeight).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ToolButton(Icons.Rounded.Close, "退出多选", action = onCancel)
+        Text("已选 $count", color = TextPrimary, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f), maxLines = 1)
+        TextButton(onClick = onAll) { Text(if (all) "取消全选" else "全选") }
+        Spacer(Modifier.width(6.dp))
+        Button(onClick = onAction, enabled = enabled, colors = ButtonDefaults.buttonColors(
+            containerColor = if (destructive) Error else Accent, contentColor = Background,
+        )) { Text(action) }
+    }
+}
+
+@Composable
+fun EmptyPanel(icon: ImageVector, title: String, detail: String, actionLabel: String = "", onAction: () -> Unit = {},
+               extra: @Composable () -> Unit = {}) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.size(76.dp).background(Accent.copy(.09f), CircleShape), Alignment.Center) {
+            Icon(icon, null, tint = Accent, modifier = Modifier.size(34.dp))
+        }
+        Spacer(Modifier.height(18.dp))
+        Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(6.dp))
+        Text(detail, style = MaterialTheme.typography.bodyMedium, color = TextSecondary, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(16.dp))
+        if (actionLabel.isNotEmpty()) Button(onClick = onAction) { Text(actionLabel) }
+        extra()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ActionSheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = BackgroundElevated,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            Text(title, color = TextPrimary, style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            content()
+        }
+    }
+}
+
+@Composable
+fun ActionRow(icon: ImageVector, label: String, color: Color = TextPrimary, detail: String = "", onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = 54.dp)
+        .padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = color, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(14.dp))
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = color, modifier = Modifier.weight(1f))
+        if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 155.dp))
     }
 }
 
@@ -513,5 +217,13 @@ fun openExternalUrl(context: Context, rawUrl: String?) {
         context.startActivity(intent)
     } catch (_: Exception) {
         Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+fun SubpageHeader(title: String, onBack: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        ToolButton(Icons.Rounded.ChevronLeft, "返回", action = onBack)
+        Text(title, style = MaterialTheme.typography.titleLarge, color = TextPrimary)
     }
 }

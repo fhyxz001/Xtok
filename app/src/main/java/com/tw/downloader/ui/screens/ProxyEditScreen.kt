@@ -1,5 +1,7 @@
 package com.tw.downloader.ui.screens
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,8 +10,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.res.painterResource
-import com.tw.downloader.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,44 +35,17 @@ fun ProxyEditScreen(
 
     Scaffold(
         containerColor = Background,
-        contentWindowInsets = WindowInsets(0.dp),
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
         topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onBack)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_dy_back),
-                        contentDescription = "返回",
-                        tint = PureWhite,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("返回", fontSize = 14.sp, color = TextPrimary)
-                }
-                Text(
-                    if (scheme != null) "编辑方案" else "添加方案",
-                    fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = PureWhite,
-                )
-                Spacer(Modifier.width(56.dp))
+            Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+                com.tw.downloader.ui.components.SubpageHeader(if (scheme != null) "编辑方案" else "添加方案", onBack)
             }
         },
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(padding).imePadding().verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp),
         ) {
             Column(
@@ -97,7 +70,7 @@ fun ProxyEditScreen(
 
             if (errorMsg.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
-                Text(errorMsg, fontSize = 12.5.sp, color = Accent, modifier = Modifier.padding(horizontal = 4.dp))
+                Text(errorMsg, fontSize = 12.5.sp, color = Error, modifier = Modifier.padding(horizontal = 4.dp))
             }
 
             Spacer(Modifier.height(22.dp))
@@ -106,7 +79,7 @@ fun ProxyEditScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(50))
-                    .background(com.tw.downloader.ui.components.DouyinGradients.brand)
+                    .background(Accent)
                     .clickable {
                         val trimName = name.trim()
                         val trimHost = host.trim()
@@ -129,7 +102,7 @@ fun ProxyEditScreen(
                     .padding(vertical = 13.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("保存", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
+                Text("保存", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = OnAccent)
             }
         }
     }

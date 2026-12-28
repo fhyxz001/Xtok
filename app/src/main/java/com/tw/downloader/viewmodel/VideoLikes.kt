@@ -28,9 +28,7 @@ internal class VideoLikes(
     fun isLiked(video: VideoEntry) = video.likeKey in byKey
 
     // Keep a fixed order while playing, and never mix NAS credentials or media sources.
-    fun playlistFor(video: VideoEntry): List<VideoEntry> = records.map { it.video }.filter {
-        it.isLocal == video.isLocal && it.isNas == video.isNas && it.nasSourceKey == video.nasSourceKey
-    }
+    fun playlistFor(video: VideoEntry): List<VideoEntry> = records.map { it.video }.sameSourceAs(video)
 
     fun refresh() = serialized { restore() }
 

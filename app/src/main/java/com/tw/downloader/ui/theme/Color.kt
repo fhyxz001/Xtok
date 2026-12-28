@@ -2,32 +2,24 @@ package com.tw.downloader.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Ultra-clean Douyin OLED Dark palette with vibrant neon red/cyan accents
-val Background = Color(0xFF0A0A0F)
-val BackgroundElevated = Color(0xFF12121A)
-val Surface = Color(0xFF191924)
-val SurfaceVariant = Color(0xFF222230)
-val TerminalBg = Color(0xFF07070B)
-
-val Border = Color(0x12FFFFFF)       // rgba(255, 255, 255, 0.07)
-val BorderStrong = Color(0x26FFFFFF) // rgba(255, 255, 255, 0.15)
-val Fill = Color(0x16FFFFFF)         // rgba(255, 255, 255, 0.086)
-val FillHover = Color(0x26FFFFFF)    // rgba(255, 255, 255, 0.15)
-val FillSubtle = Color(0x0BFFFFFF)   // rgba(255, 255, 255, 0.043)
-
-val Accent = Color(0xFFFE2C55)       // Douyin Brand Red
-val AccentSoft = Color(0xFFFF5C7C)   // Warm Coral-Pink highlight
-val AccentHover = Color(0xFFF2264E)
-val AccentCyan = Color(0xFF25F4EE)   // Douyin Electric Cyan
-val AccentCyanSoft = Color(0xFF74FAF6)
-val Success = Color(0xFF00D68F)
-val Orange = Color(0xFFFF7A18)
-val Amber = Color(0xFFFFBA26)
-val Error = Color(0xFFFE2C55)
-
-val TextPrimary = Color(0xF0FFFFFF)   // rgba(255, 255, 255, 0.94)
-val TextSecondary = Color(0xA6FFFFFF) // rgba(255, 255, 255, 0.65)
-val TextTertiary = Color(0x61FFFFFF)  // rgba(255, 255, 255, 0.38)
-val PureWhite = Color(0xFFFFFFFF)
-val PlayerBg = Color(0xFF000000)
-val BottomBarBg = Color(0xEC0A0A0F)
+// Cool neutrals keep the video in focus. Mint signals actions, coral is reserved for likes and warnings.
+val Background = Color(0xFF0D1015)
+val BackgroundElevated = Color(0xFF14181F)
+val Surface = Color(0xFF1B2029)
+val SurfaceVariant = Color(0xFF272E39)
+val Border = Color(0x16FFFFFF)
+val BorderStrong = Color(0x33FFFFFF)
+val Fill = Color(0x16FFFFFF)
+val FillSubtle = Color(0x0DFFFFFF)
+val Accent = Color(0xFF6CE7CB)
+val OnAccent = Color(0xFF082920)
+val Heart = Color(0xFFFF617C)
+val Success = Accent
+val Amber = Color(0xFFFFCD82)
+val Error = Color(0xFFFF8A92)
+val TextPrimary = Color(0xFFF4F6FA)
+val TextSecondary = Color(0xFFB2BBCB)
+val TextTertiary = Color(0xFF929DAF)
+val PureWhite = Color.White
+val PlayerBg = Color.Black
+val BottomBarBg = Color(0xFF12161D)

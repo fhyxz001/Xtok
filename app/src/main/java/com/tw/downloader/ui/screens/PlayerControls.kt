@@ -1,0 +1,225 @@
+package com.tw.downloader.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.Player
+import com.tw.downloader.data.model.*
+import com.tw.downloader.ui.components.*
+import com.tw.downloader.ui.theme.*
+import com.tw.downloader.utils.FormatUtils
+import com.tw.downloader.viewmodel.WaterfallViewModel
+import kotlinx.coroutines.delay
+
+internal enum class PlayerPanel { QUEUE, SPEED, MORE, DELETE }
+
+internal fun Float.rateLabel() = "${toString().removeSuffix(".0")}×"
+
+@Composable
+internal fun PlayerControls(
+    player: Player, entry: VideoEntry, page: Int, count: Int, vm: WaterfallViewModel,
+    landscape: Boolean, playing: Boolean, onBack: () -> Unit, onRotate: () -> Unit,
+    onPanel: (PlayerPanel) -> Unit, onPlay: () -> Unit, onLike: () -> Unit,
+) {
+    val liked = vm.likes.isLiked(entry)
+    val remote = !entry.isLocal && !entry.isNas
+    val transfer = if (remote) vm.downloadProgress(entry.id) else null
+    val saved = remote && vm.isDownloaded(entry.id, entry.urlCd)
+    val muted = vm.playerPrefs.muted
+    Box(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(.65f), Color.Transparent)))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            ToolButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", PureWhite, action = onBack)
+            Box(Modifier.weight(1f)) {
+                Row(Modifier.clip(CircleShape).clickable { onPanel(PlayerPanel.QUEUE) }.heightIn(min = 48.dp)
+                    .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, "播放列表", tint = PureWhite, modifier = Modifier.size(21.dp))
+                    Text("  ${page + 1} / $count", style = MaterialTheme.typography.titleSmall, color = PureWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            TextButton(onClick = { onPanel(PlayerPanel.SPEED) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                Text(vm.playerPrefs.playbackRate.rateLabel(), color = PureWhite)
+            }
+            ToolButton(if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                if (muted) "取消静音" else "静音", PureWhite, action = vm::togglePlayerMuted)
+            ToolButton(Icons.Rounded.MoreHoriz, "更多操作", PureWhite) { onPanel(PlayerPanel.MORE) }
+        }
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(.6f), Color.Black.copy(.85f))))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+            .padding(top = 38.dp, bottom = 4.dp)) {
+            Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp), verticalAlignment = Alignment.Bottom) {
+                Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (!landscape) {
+                        val info = listOfNotNull(
+                            when {
+                                entry.tweetAccount.isNotBlank() -> "@${entry.tweetAccount.trimStart('@')}"
+                                entry.isLocal -> "本地视频"
+                                entry.isNas -> "NAS"
+                                else -> null
+                            }, entry.pv?.let { "${FormatUtils.fmtCount(it)} 次播放" },
+                            FormatUtils.fmtRelativeTime(entry.postedAt).ifEmpty { null },
+                        ).joinToString(" · ")
+                        if (info.isNotBlank()) Text(info, color = PureWhite.copy(.84f), style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(entry.title.ifBlank { "视频 ${entry.id}" }, color = PureWhite, style = MaterialTheme.typography.titleMedium,
+                        maxLines = if (landscape) 1 else 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable { onPanel(PlayerPanel.MORE) })
+                    if (transfer != null) Text("正在下载 ${transfer.percent.coerceIn(0, 100)}%  " +
+                        if (transfer.bytesPerSec > 0) "${FormatUtils.fmtFileSize(transfer.bytesPerSec)}/s" else "",
+                        style = MaterialTheme.typography.bodySmall, color = Accent)
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    ToolButton(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        if (liked) "取消喜欢" else "喜欢", if (liked) Heart else PureWhite, action = onLike)
+                    if (!landscape) Text(FormatUtils.likeLabel(entry.favorite, liked), color = PureWhite, style = MaterialTheme.typography.labelMedium)
+                }
+                if (remote) ToolButton(when {
+                    saved -> Icons.Rounded.DownloadDone
+                    vm.isBatchItem(entry.id) -> Icons.Rounded.Downloading
+                    transfer != null -> Icons.Rounded.Cancel
+                    else -> Icons.Rounded.Download
+                }, if (saved) "已下载" else if (vm.isBatchItem(entry.id)) "批量下载中" else if (transfer != null) "停止下载" else "下载", if (saved) Accent else PureWhite) {
+                    if (!saved) vm.downloadSingle(entry) else vm.showToast("已保存在本地")
+                }
+            }
+            key(entry.src) { Timeline(player, entry, playing, landscape, onPlay, onRotate) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Timeline(player: Player, entry: VideoEntry, playing: Boolean, landscape: Boolean, onPlay: () -> Unit, onRotate: () -> Unit) {
+    var position by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf((entry.durationSec ?: 0L) * 1000) }
+    var scrub by remember { mutableStateOf<Float?>(null) }
+    var seekable by remember { mutableStateOf(false) }
+    LaunchedEffect(player) {
+        while (true) {
+            position = player.currentPosition.coerceAtLeast(0L)
+            if (player.duration > 0) duration = player.duration
+            seekable = player.isCurrentMediaItemSeekable
+            delay(240)
+        }
+    }
+    val fraction = scrub ?: (position.toFloat() / duration.coerceAtLeast(1L)).coerceIn(0f, 1f)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        ToolButton(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "暂停" else "播放", PureWhite, action = onPlay)
+        Text(FormatUtils.fmtDurationMs((duration * fraction).toLong()), style = MaterialTheme.typography.labelMedium,
+            color = if (scrub != null) Accent else PureWhite)
+        Slider(value = fraction, enabled = duration > 0 && seekable,
+            onValueChange = { scrub = it }, onValueChangeFinished = {
+                scrub?.let { position = (it * duration).toLong(); player.seekTo(position) }
+                scrub = null
+            }, modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+            thumb = { Box(Modifier.size(if (scrub == null) 10.dp else 16.dp).background(PureWhite, CircleShape)) },
+            track = {
+                Box(Modifier.fillMaxWidth().height(if (scrub == null) 3.dp else 5.dp).background(PureWhite.copy(.36f), CircleShape)) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Accent, CircleShape))
+                }
+            })
+        Text(FormatUtils.fmtDurationMs(duration), style = MaterialTheme.typography.labelMedium, color = PureWhite)
+        ToolButton(if (landscape) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, if (landscape) "退出横屏" else "横屏观看", PureWhite, action = onRotate)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun QueueSheet(videos: List<VideoEntry>, page: Int, close: () -> Unit, choose: (Int) -> Unit) {
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = (page - 1).coerceAtLeast(0))
+    ModalBottomSheet(onDismissRequest = close, containerColor = BackgroundElevated,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Text("播放列表 · ${videos.size}", style = MaterialTheme.typography.titleMedium, color = TextPrimary,
+            modifier = Modifier.padding(start = 20.dp, bottom = 10.dp))
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .58f).dp), state = state) {
+            itemsIndexed(videos) { index, video ->
+                val selected = index == page
+                Row(Modifier.fillMaxWidth().background(if (selected) Accent.copy(.08f) else Color.Transparent)
+                    .clickable { choose(index) }.padding(horizontal = 18.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    VideoPoster(video.poster, Modifier.size(72.dp, 48.dp).clip(posterShape))
+                    Text(video.title.ifBlank { video.id }, style = MaterialTheme.typography.titleSmall, color = if (selected) Accent else TextPrimary,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+                    if (selected) Icon(Icons.Rounded.Equalizer, "正在播放", tint = Accent)
+                    else Text(FormatUtils.fmtDuration(video.durationSec), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SpeedSheet(vm: WaterfallViewModel, close: () -> Unit) {
+    ActionSheet("播放速度", close) {
+        PLAYBACK_SPEEDS.forEach { speed ->
+            val selected = speed == vm.playerPrefs.playbackRate
+            ActionRow(if (selected) Icons.Rounded.Check else Icons.Rounded.Speed,
+                if (speed == 1f) "1×  正常" else speed.rateLabel(), if (selected) Accent else TextPrimary) {
+                vm.setPlayerRate(speed); close()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, onClose: () -> Unit, onClear: () -> Unit,
+                       onCapture: () -> Unit, onDelete: () -> Unit, onSkip: () -> Unit) {
+    val context = LocalContext.current
+    val item = if (entry.isLocal || entry.isNas) null else vm.items.find { it.id == entry.id }
+    ActionSheet(entry.title.ifBlank { entry.id }, onClose) {
+        ActionRow(Icons.Rounded.CropFree, "清屏", detail = "轻点画面恢复", onClick = onClear)
+        ActionRow(Icons.Rounded.Repeat, "播放方式", detail = if (vm.playerPrefs.loop) "单个循环" else "顺序播放", onClick = vm::togglePlayerLoop)
+        if (entry.tweetAccount.isNotBlank()) {
+            val relation = vm.relation(entry.tweetAccount)
+            val following = relation == AuthorRelation.FOLLOW
+            val blocked = relation == AuthorRelation.BLOCK
+            ActionRow(Icons.Rounded.PersonAdd, if (following) "取消关注" else "关注作者", detail = "@${entry.tweetAccount}") {
+                vm.setAuthorRelation(entry.tweetAccount, if (following) AuthorRelation.NONE else AuthorRelation.FOLLOW); onClose()
+            }
+            if (FormatUtils.safeHttpUrl(entry.authorUrl) != null) ActionRow(Icons.Rounded.Person, "作者主页") {
+                openExternalUrl(context, entry.authorUrl); onClose()
+            }
+            ActionRow(Icons.Rounded.Block, if (blocked) "取消屏蔽" else "屏蔽作者") {
+                vm.setAuthorRelation(entry.tweetAccount, if (blocked) AuthorRelation.NONE else AuthorRelation.BLOCK)
+                onClose(); if (!blocked) onSkip()
+            }
+        }
+        if (FormatUtils.safeHttpUrl(entry.tweetUrl) != null) ActionRow(Icons.AutoMirrored.Rounded.OpenInNew, "打开原帖") {
+            openExternalUrl(context, entry.tweetUrl); onClose()
+        } else if (item != null && item.urlCd.isNotEmpty()) ActionRow(Icons.Rounded.Link,
+            if (entry.id in vm.resolvingSourceIds) "正在查询来源…" else "查询来源") { vm.resolveSource(item) }
+        if (item != null && !item.downloaded) ActionRow(Icons.Rounded.VisibilityOff, if (item.ignored) "恢复显示" else "不感兴趣") {
+            vm.toggleIgnore(item); onClose(); if (!item.ignored) onSkip()
+        }
+        if (entry.isLocal) {
+            ActionRow(Icons.Rounded.PhotoCamera, "将当前画面设为封面", onClick = onCapture)
+            ActionRow(Icons.Rounded.DeleteOutline, "删除本地文件", Error, onClick = onDelete)
+        }
+        Text("上下滑动切换视频，双击喜欢，长按临时 2× 播放。", style = MaterialTheme.typography.bodySmall,
+            color = TextTertiary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+    }
+}

@@ -1,12 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="background">#FF0A0A0F</color>
-    <color name="surface">#FF191924</color>
-    <color name="surface_variant">#FF222230</color>
-    <color name="border">#26FFFFFF</color>
-    <color name="accent">#FFFE2C55</color>
-    <color name="text_primary">#E6FFFFFF</color>
-    <color name="text_secondary">#99FFFFFF</color>
-    <color name="text_tertiary">#57FFFFFF</color>
-    <color name="error">#FFFE2C55</color>
+    <color name="background">#FF0D1015</color>
 </resources>

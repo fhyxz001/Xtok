@@ -5,10 +5,14 @@ import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.model.toVideoEntry
 
 /** Each launch has exactly one source. In particular, a saved playlist must never extend into the feed. */
-internal sealed class PlaybackQueue(val start: Int) {
+internal sealed class PlaybackQueue(val start: Int, val shuffled: Boolean = false) {
     class Local(val uris: List<String>, start: Int) : PlaybackQueue(start)
-    class Nas(val videos: List<VideoEntry>, val connectionId: String, start: Int) : PlaybackQueue(start)
-    class Saved(val videos: List<VideoEntry>, start: Int) : PlaybackQueue(start)
+    class Nas(items: List<VideoEntry>, val connectionId: String, start: Int, shuffle: Boolean = false) :
+        PlaybackQueue(if (shuffle) 0 else start, shuffle) {
+        // Shuffle once, then use ordered playback. No random replacement on each transition.
+        val videos = if (shuffle) items.distinctBy { it.likeKey }.shuffled() else items
+    }
+    class Saved(val videos: List<VideoEntry>, start: Int, shuffled: Boolean = false) : PlaybackQueue(start, shuffled)
     class Feed(val ids: List<String>, start: Int) : PlaybackQueue(start) {
         // Sorting a new page by duration or popularity must not move the video under the user's finger.
         fun extend(visible: List<MediaItem>): Feed {

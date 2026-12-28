@@ -1,6 +1,8 @@
 package com.tw.downloader.viewmodel
 
 import com.tw.downloader.data.model.MediaItem
+import com.tw.downloader.data.model.VideoEntry
+import com.tw.downloader.data.model.PlayMode
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -21,5 +23,18 @@ class PlaybackQueueTest {
         val updated = feed.extend(listOf(video("b"))).resolve(listOf(video("b"), video("a").copy(tweetAccount = "alice")))
         assertEquals(listOf("a", "b"), updated.map { it.id })
         assertEquals("alice", updated.first().tweetAccount)
+    }
+
+    @Test fun mixedNasShufflePlaysEveryDistinctVideoOnceThenStops() {
+        val videos = listOf("A/one", "B/two", "B/two", "A/three").map { VideoEntry(id = "nas:$it", src = it, isNas = true) }
+        val round = PlaybackQueue.Nas(videos, "source", 2, shuffle = true)
+        assertTrue(round.shuffled)
+        assertEquals(0, round.start)
+        assertEquals(3, round.videos.size)
+        assertEquals(videos.toSet(), round.videos.toSet())
+        assertNull(PlayMode.ORDERED.next(round.videos.lastIndex, round.videos.size))
+        val ordered = PlaybackQueue.Nas(videos, "source", 2)
+        assertEquals(2, ordered.start)
+        assertEquals(videos, ordered.videos)
     }
 }

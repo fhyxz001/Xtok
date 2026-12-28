@@ -1,6 +1,7 @@
 package com.tw.downloader.data.nas
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import java.util.UUID
 
 @Serializable
@@ -19,13 +20,31 @@ data class NasConnection(
     val useTls: Boolean = false,
     val basePath: String = "",
     val username: String = "",
-    val password: String = "",
-)
+    @Transient val password: String = "",
+    val rememberPassword: Boolean = true,
+    val passwordRequired: Boolean = false,
+) {
+    val needsPassword: Boolean get() = passwordRequired && password.isEmpty()
+    override fun toString(): String = "NasConnection(id=$id, protocol=$protocol)"
+}
+
+/** A blank password may reuse an existing secret only for the same endpoint and account. */
+internal fun NasConnection.withEditedPassword(existing: NasConnection?, clear: Boolean): NasConnection? {
+    val next = when {
+        password.isNotEmpty() -> password
+        clear || existing == null -> ""
+        existing.needsPassword -> return null
+        existing.password.isNotEmpty() && existing.sourceKey() != sourceKey() -> return null
+        else -> existing.password
+    }
+    return copy(password = next, passwordRequired = next.isNotEmpty())
+}
 
 /**
  * One file/folder on a NAS connection. [path] is always relative to the connection's
  * base directory, using '/' as separator and without a leading slash.
  */
+@Serializable
 data class NasEntry(
     val path: String,
     val name: String,

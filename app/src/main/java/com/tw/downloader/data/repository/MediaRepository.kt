@@ -7,6 +7,8 @@ import com.tw.downloader.data.network.readResponse
 import com.tw.downloader.utils.FormatUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -123,6 +125,16 @@ class MediaRepository(context: Context) {
     ): WaterfallPage = withContext(Dispatchers.IO) {
         val safePage = page.coerceAtLeast(1)
         val safePerPage = if (perPage in ALLOWED_PER_PAGE) perPage else 30
+        if (range == FeedRange.FOR_YOU) {
+            val sources = listOf(FeedRange.DAILY, FeedRange.WEEKLY, FeedRange.RANDOM)
+            val pages = sources.map { source -> async {
+                try { fetchMedia(source, safePage, safePerPage) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
+            } }.awaitAll().filterNotNull()
+            if (pages.isEmpty()) throw IOException("推荐内容加载失败")
+            return@withContext WaterfallPage(pages.flatMap { it.items }.distinctBy { it.id }, safePage, safePerPage, pages.any { it.hasNext })
+        }
         val safeCat = if (WATERFALL_CATEGORIES.any { it.slug == category }) category else ""
         val safeSort = if (sort == "pv" || sort == "favorite") sort else ""
 
@@ -210,6 +222,7 @@ class MediaRepository(context: Context) {
         sort: String,
     ): WaterfallPage {
         val path = when (range) {
+            FeedRange.FOR_YOU -> error("推荐频道由多个来源合并")
             FeedRange.DAILY -> "$SITE_ORIGIN/zh-CN"
             FeedRange.WEEKLY -> "$SITE_ORIGIN/zh-CN/weekly"
             FeedRange.MONTHLY -> "$SITE_ORIGIN/zh-CN/monthly"
@@ -654,9 +667,28 @@ class MediaRepository(context: Context) {
         prefs.edit().putBoolean("wf_only_undownloaded", enabled).apply()
     }
 
+    private inline fun <reified T : Enum<T>> savedEnum(key: String, fallback: T): T {
+        val name = prefs.getString(key, null)
+        return enumValues<T>().firstOrNull { it.name == name } ?: fallback
+    }
+
+    fun seenFilter() = savedEnum("seen_filter", SeenFilter.WATCHED)
+    fun seenPeriod() = savedEnum("seen_period", SeenPeriod.WEEK)
+    fun saveSeenFilter(filter: SeenFilter, period: SeenPeriod) {
+        prefs.edit().putString("seen_filter", filter.name).putString("seen_period", period.name).apply()
+    }
+
     fun getPlayerPrefs(): PlayerPrefs = PlayerPrefs(
         muted = prefs.getBoolean("player_muted", false),
-        loop = prefs.getBoolean("player_loop", true),
+        mode = savedEnum("player_mode", if (prefs.getBoolean("player_loop", true)) PlayMode.ONE else PlayMode.ORDERED),
+        portraitFit = savedEnum("portrait_fit", VideoFit.FIT),
+        landscapeFit = savedEnum("landscape_fit", VideoFit.FIT),
+        seekGesture = prefs.getBoolean("seek_gesture", true),
+        brightnessGesture = prefs.getBoolean("brightness_gesture", true),
+        volumeGesture = prefs.getBoolean("volume_gesture", true),
+        zoomGesture = prefs.getBoolean("zoom_gesture", true),
+        sensitivity = prefs.getFloat("gesture_sensitivity", 1f).coerceIn(.5f, 2f),
+        wifiOnly = prefs.getBoolean("wifi_only", false),
         playbackRate = prefs.getFloat("player_rate", 1f).let {
             if (it in PLAYBACK_SPEEDS) it else 1f
         },
@@ -665,7 +697,15 @@ class MediaRepository(context: Context) {
     fun savePlayerPrefs(p: PlayerPrefs) {
         prefs.edit()
             .putBoolean("player_muted", p.muted)
-            .putBoolean("player_loop", p.loop)
+            .putString("player_mode", p.mode.name)
+            .putString("portrait_fit", p.portraitFit.name)
+            .putString("landscape_fit", p.landscapeFit.name)
+            .putBoolean("seek_gesture", p.seekGesture)
+            .putBoolean("brightness_gesture", p.brightnessGesture)
+            .putBoolean("volume_gesture", p.volumeGesture)
+            .putBoolean("zoom_gesture", p.zoomGesture)
+            .putFloat("gesture_sensitivity", p.sensitivity)
+            .putBoolean("wifi_only", p.wifiOnly)
             .putFloat("player_rate", p.playbackRate)
             .apply()
     }

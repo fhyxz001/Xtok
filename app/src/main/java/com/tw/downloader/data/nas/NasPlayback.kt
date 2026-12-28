@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit
 object NasPlayback {
 
     @OptIn(UnstableApi::class)
-    fun createDataSourceFactory(context: Context, conn: NasConnection): DataSource.Factory {
+    fun createDataSourceFactory(context: Context, conn: NasConnection, privateMode: Boolean = false): DataSource.Factory {
         val upstream: DataSource.Factory = when (conn.protocol) {
             NasProtocol.WEBDAV -> {
                 val client = OkHttpClient.Builder()
@@ -45,6 +45,7 @@ object NasPlayback {
             NasProtocol.SMB -> SmbDataSourceFactory(conn)
         }
 
+        if (privateMode) return upstream
         return CacheDataSource.Factory()
             .setCache(VideoCacheManager.getCache(context))
             .setUpstreamDataSourceFactory(upstream)
@@ -61,7 +62,7 @@ object NasThumbnails {
 
     private val semaphore = Semaphore(3)
 
-    suspend fun load(context: Context, conn: NasConnection, entry: NasEntry): Meta? =
+    suspend fun load(context: Context, conn: NasConnection, entry: NasEntry, local: File? = null): Meta? =
         withContext(Dispatchers.IO) {
             semaphore.withPermit {
                 val dir = File(context.cacheDir, "nas_thumbs").apply { mkdirs() }
@@ -77,7 +78,7 @@ object NasThumbnails {
                 val retriever = MediaMetadataRetriever()
                 var smbSource: SmbMediaDataSource? = null
                 try {
-                    when (conn.protocol) {
+                    if (local?.isFile == true) retriever.setDataSource(local.absolutePath) else when (conn.protocol) {
                         NasProtocol.WEBDAV -> {
                             val headers = if (conn.username.isNotEmpty() || conn.password.isNotEmpty()) {
                                 mapOf("Authorization" to Credentials.basic(conn.username, conn.password))

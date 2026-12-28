@@ -36,16 +36,20 @@ private enum class LibraryTab(val label: String) {
 }
 
 @Composable
-fun ManagerScreen(vm: WaterfallViewModel, onSettings: () -> Unit, onPlay: (VideoEntry, List<VideoEntry>) -> Unit) {
+fun ManagerScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onLibrary: () -> Unit, onSettings: () -> Unit, onPlay: (VideoEntry, List<VideoEntry>) -> Unit) {
     var tab by rememberSaveable { mutableStateOf(LibraryTab.LIKES) }
     var confirmClear by remember { mutableStateOf(false) }
     if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false }, title = { Text("清空最近播放？") },
-        text = { Text("同时清除本次使用的续播进度，不影响喜欢和下载的视频。") },
+        text = { Text("同时清除续播进度和已看去重记录，不影响喜欢和下载的视频。") },
         confirmButton = { TextButton(onClick = { vm.playbackHistory.clear(); confirmClear = false }) { Text("清空", color = Error) } },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } })
     LaunchedEffect(Unit) { vm.refreshHistoryState() }
     TabPage {
-        PageHeader("我的") { ToolButton(Icons.Rounded.Settings, "设置", action = onSettings) }
+        PageHeader("我的") {
+            ToolButton(Icons.Rounded.Search, "全局搜索", action = onSearch)
+            TextButton(onClick = onLibrary) { Text("我的收藏") }
+            ToolButton(Icons.Rounded.Settings, "设置", action = onSettings)
+        }
         SectionTabs(LibraryTab.entries.map { it.label }, tab.ordinal) { tab = LibraryTab.entries[it] }
         when (tab) {
             LibraryTab.LIKES, LibraryTab.RECENT -> {
@@ -54,11 +58,15 @@ fun ManagerScreen(vm: WaterfallViewModel, onSettings: () -> Unit, onPlay: (Video
                 val hasLocal = videos.any { it.isLocal }
                 LaunchedEffect(hasLocal) { if (hasLocal) vm.loadLocalVideos() }
                 if (videos.isEmpty()) {
-                    if (recent) EmptyPanel(Icons.Rounded.History, "还没有播放记录", "本次使用期间看过的视频会显示在这里。")
+                    if (recent) EmptyPanel(Icons.Rounded.History, "还没有播放记录", if (vm.playbackHistory.incognito) "无痕模式下不记录播放历史。" else "实际播放满 2 秒的视频会显示在这里。")
                     else EmptyPanel(Icons.Rounded.FavoriteBorder, "还没有喜欢的视频", "轻点封面上的爱心，或在播放时双击画面。")
                 } else key(tab) {
                     if (recent) Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
-                        Text("仅本次使用，最多保留 50 条", color = TextTertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Text(when {
+                            vm.playbackHistory.incognito -> "无痕模式 · 不再新增记录"
+                            vm.playbackHistory.persistent -> "最近 50 条 · 保存在此设备"
+                            else -> "仅本次使用，最多保留 50 条"
+                        }, color = TextTertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         TextButton(onClick = { confirmClear = true }) { Text("清空") }
                     }
                     LazyColumn(contentPadding = gridPadding, modifier = Modifier.fillMaxSize()) {
@@ -173,6 +181,14 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
     val context = LocalContext.current
     var clear by remember { mutableStateOf(false) }
     var speed by remember { mutableStateOf(false) }
+    var options by remember { mutableStateOf(false) }
+    var disablePersistence by remember { mutableStateOf(false) }
+    if (options) PlaybackOptionsSheet(vm, landscape = false) { options = false }
+    if (disablePersistence) AlertDialog(onDismissRequest = { disablePersistence = false },
+        title = { Text("改为仅本次使用？") },
+        text = { Text("这会清除磁盘上的播放历史、续播进度和已看记录。本次使用仍可查看，重启后不再保留。") },
+        confirmButton = { TextButton(onClick = { vm.playbackStore.setPersistence(false); disablePersistence = false }) { Text("确认清除", color = Error) } },
+        dismissButton = { TextButton(onClick = { disablePersistence = false }) { Text("取消") } })
     if (speed) SpeedSheet(vm) { speed = false }
     var cacheSize by remember { mutableStateOf("计算中…") }
     LaunchedEffect(vm.clearingCache) {
@@ -187,15 +203,33 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
     Column(Modifier.fillMaxSize().background(Background).safeDrawingPadding()) {
         SubpageHeader("设置", onBack)
         LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
+            item { PersonalOptions(vm) }
             item {
                 Column(Modifier.background(Surface, posterShape)) {
                     ActionRow(Icons.AutoMirrored.Rounded.VolumeOff, "默认静音", detail = if (vm.playerPrefs.muted) "开启" else "关闭", onClick = vm::togglePlayerMuted)
-                    ActionRow(Icons.Rounded.Repeat, "播放方式", detail = if (vm.playerPrefs.loop) "单个循环" else "顺序播放", onClick = vm::togglePlayerLoop)
+                    ActionRow(Icons.Rounded.Tune, "播放方式、画面和手势", detail = vm.playerPrefs.mode.label) { options = true }
                     ActionRow(Icons.Rounded.Speed, "播放速度", detail = vm.playerPrefs.playbackRate.rateLabel()) { speed = true }
                 }
             }
             item {
                 Column(Modifier.background(Surface, posterShape)) {
+                    val history = vm.playbackHistory
+                    ActionRow(Icons.Rounded.VisibilityOff, "无痕模式", detail = if (history.incognito) "开启" else "关闭") {
+                        vm.setIncognito(!history.incognito)
+                    }
+                    Text("开启后不新增搜索记录、播放记录、续播进度或已看标记，不预加载或缓存视频。已有记录和主动下载不受影响。",
+                        style = MaterialTheme.typography.bodySmall, color = TextTertiary, modifier = Modifier.padding(horizontal = 20.dp))
+                    ActionRow(Icons.Rounded.History, "播放历史", detail = if (history.persistent) "保存在此设备" else "仅本次使用") {
+                        if (history.persistent) disablePersistence = true else vm.playbackStore.setPersistence(true)
+                    }
+                    if (vm.playbackStore.storageError) Text("播放记录读写失败，请检查设备存储空间。", color = Error, modifier = Modifier.padding(16.dp))
+                }
+            }
+            item {
+                Column(Modifier.background(Surface, posterShape)) {
+                    ActionRow(Icons.Rounded.Wifi, "仅 Wi-Fi 预加载", detail = if (vm.playerPrefs.wifiOnly) "开启" else "关闭") {
+                        vm.updatePlayerPrefs(vm.playerPrefs.copy(wifiOnly = !vm.playerPrefs.wifiOnly))
+                    }
                     val proxy = vm.proxyConfig.takeIf { it.enabled }?.let { cfg -> cfg.schemes.find { it.id == cfg.selectedId } }
                     ActionRow(Icons.Rounded.Language, "代理设置", detail = proxy?.name ?: "直连", onClick = onProxy)
                     Text("每页加载数量", modifier = Modifier.padding(start = 20.dp, top = 10.dp), color = TextPrimary)
@@ -236,7 +270,7 @@ fun UpdateDialog(
                     updateError.isNotEmpty() -> "检查更新"
                     else -> "已是最新版本"
                 },
-                color = PureWhite,
+                color = TextPrimary,
             )
         },
         text = {
@@ -274,7 +308,7 @@ fun UpdateDialog(
                 }
                 else -> {
                     Column {
-                        Text("新版本: $latestVersion", fontSize = 14.sp, color = PureWhite)
+                        Text("新版本: $latestVersion", fontSize = 14.sp, color = TextPrimary)
                         Spacer(Modifier.height(4.dp))
                         Text("是否下载更新？", fontSize = 13.5.sp, color = TextSecondary)
                     }

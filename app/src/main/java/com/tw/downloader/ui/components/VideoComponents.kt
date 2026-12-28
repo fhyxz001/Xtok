@@ -125,6 +125,7 @@ fun VideoCard(
         Box(Modifier.fillMaxWidth().aspectRatio(.82f).clip(posterShape)
             .then(if (checked) Modifier.border(2.dp, Accent, posterShape) else Modifier)) {
             VideoPoster(video.poster, Modifier.matchParentSize(), coverVersion)
+            if (!selecting) PosterPreview(video)
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(62.dp)
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(.76f)))))
             Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp),

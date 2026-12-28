@@ -105,7 +105,7 @@ fun ToolButton(icon: ImageVector, label: String, tint: Color = TextPrimary, enab
 }
 
 @Composable
-fun SearchHeader(query: String, hint: String, onChange: (String) -> Unit, onClose: () -> Unit) {
+fun SearchHeader(query: String, hint: String, onChange: (String) -> Unit, onClose: () -> Unit, onSubmit: () -> Unit = {}) {
     val focus = remember { FocusRequester() }
     val manager = LocalFocusManager.current
     LaunchedEffect(Unit) { if (query.isEmpty()) focus.requestFocus() }
@@ -120,7 +120,7 @@ fun SearchHeader(query: String, hint: String, onChange: (String) -> Unit, onClos
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp).focusRequester(focus),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextPrimary),
                 cursorBrush = SolidColor(Accent), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { manager.clearFocus() }),
+                keyboardActions = KeyboardActions(onSearch = { onSubmit(); manager.clearFocus() }),
                 decorationBox = { input ->
                     Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) Text(hint, color = TextTertiary, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -224,6 +224,6 @@ fun openExternalUrl(context: Context, rawUrl: String?) {
 fun SubpageHeader(title: String, onBack: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         ToolButton(Icons.Rounded.ChevronLeft, "返回", action = onBack)
-        Text(title, style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+        Text(title, style = MaterialTheme.typography.titleLarge, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

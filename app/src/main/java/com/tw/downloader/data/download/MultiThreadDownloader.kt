@@ -41,14 +41,15 @@ object MultiThreadDownloader {
         client: OkHttpClient,
         url: String,
         target: File,
+        checkpoint: File? = null,
+        reserveSpace: (Long) -> Unit = {},
         onProgress: suspend (DownloadProgress) -> Unit = {},
     ): Long = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url)
             .header("User-Agent", USER_AGENT).header("Accept-Encoding", "identity").build()
         target.parentFile?.mkdirs()
         RandomAccessFile(target, "rw").use { file ->
-            file.setLength(0)
-            val transfer = Transfer(client, request, file.channel)
+            val transfer = Transfer(client, request, file.channel, checkpoint, reserveSpace)
             val size = coroutineScope {
                 val ticker = launch { transfer.reportProgress(onProgress) }
                 try {
@@ -67,8 +68,12 @@ object MultiThreadDownloader {
         private val client: OkHttpClient,
         private val request: Request,
         private val channel: FileChannel,
+        private val checkpoint: File?,
+        private val reserveSpace: (Long) -> Unit,
     ) {
         private val done = AtomicLong()
+        @Volatile private var resumed = 0L
+        private var lastFlush = System.nanoTime()
         @Volatile private var total = -1L
 
         suspend fun reportProgress(emit: suspend (DownloadProgress) -> Unit) {
@@ -80,7 +85,7 @@ object MultiThreadDownloader {
                 val bytes = done.get()
                 val expected = total
                 val elapsedMs = ((now - lastTick) / 1_000_000).coerceAtLeast(1)
-                val speed = (bytes - lastBytes).coerceAtLeast(0) * 1000 / elapsedMs
+                val speed = (bytes - maxOf(lastBytes, resumed)).coerceAtLeast(0) * 1000 / elapsedMs
                 val percent = if (expected > 0) (bytes * 100.0 / expected).toInt().coerceIn(0, 99) else 0
                 emit(DownloadProgress(percent, speed, bytes, expected))
                 lastBytes = bytes
@@ -103,7 +108,7 @@ object MultiThreadDownloader {
                 }
             } ?: return done.get()
 
-            if (probe.total >= MIN_PARALLEL_BYTES) {
+            if (probe.total > 1 && probe.validator != null && (checkpoint != null || probe.total >= MIN_PARALLEL_BYTES)) {
                 total = probe.total
                 try {
                     downloadBlocks(probe)
@@ -111,12 +116,18 @@ object MultiThreadDownloader {
                     return total
                 } catch (_: RestartAsStream) {
                     // coroutineScope has joined every writer. Never mix a new response with old blocks.
-                    channel.truncate(0)
-                    done.set(0)
+                    reset()
                 }
             }
             client.newCall(request).readResponse { copyStream(it) }
             return done.get()
+        }
+
+        private fun reset() {
+            if (checkpoint != null) java.nio.file.Files.deleteIfExists(checkpoint.toPath())
+            channel.truncate(0)
+            resumed = 0L
+            done.set(0)
         }
 
         private fun copyStream(response: Response) {
@@ -124,7 +135,9 @@ object MultiThreadDownloader {
                 "未收到完整文件（HTTP ${response.code}）"
             }
             val body = checkNotNull(response.body) { "空响应" }
+            reset()
             total = body.contentLength()
+            reserveSpace(total)
             val input = body.byteStream()
             val buffer = ByteArray(BUFFER_SIZE)
             while (true) {
@@ -137,28 +150,51 @@ object MultiThreadDownloader {
 
         private suspend fun downloadBlocks(probe: Probe) = coroutineScope {
             val threads = when {
+                total < MIN_PARALLEL_BYTES -> 1
                 total < 8L * 1024 * 1024 -> 4
                 total < 64L * 1024 * 1024 -> 6
                 else -> 8
             }
             val count = (total / (256 * 1024)).coerceIn(threads.toLong(), threads * 8L).toInt()
+            val ranges = checkpoint?.let { RangeCheckpoint(it, request.url.toString(), checkNotNull(probe.validator), total, count) }
+            val previous = ranges?.restore(channel.size())
+            if (previous == null) reset() else {
+                resumed = previous
+                done.set(previous)
+            }
+            reserveSpace(total - resumed)
             val blockSize = (total - 1) / count + 1
             val next = AtomicInteger()
-            repeat(threads) {
-                launch {
-                    val buffer = ByteArray(BUFFER_SIZE)
-                    while (true) {
-                        val index = next.getAndIncrement()
-                        if (index >= count) break
-                        val start = index * blockSize
-                        val end = if (index == count - 1) total - 1 else start + blockSize - 1
-                        downloadBlock(start, end, probe, buffer)
+            try {
+                coroutineScope {
+                    repeat(threads) {
+                        launch {
+                            val buffer = ByteArray(BUFFER_SIZE)
+                            while (true) {
+                                val index = next.getAndIncrement()
+                                if (index >= count) break
+                                val start = ranges?.next(index) ?: index * blockSize
+                                val end = minOf(total, (index + 1) * blockSize) - 1
+                                downloadBlock(start, end, probe, buffer, ranges, index)
+                            }
+                        }
                     }
                 }
+            } finally {
+                ranges?.flush(channel)
             }
         }
 
-        private suspend fun downloadBlock(start: Long, end: Long, probe: Probe, buffer: ByteArray) {
+        @Synchronized private fun checkpointIfDue(ranges: RangeCheckpoint) {
+            val now = System.nanoTime()
+            if (now - lastFlush >= 1_000_000_000L) {
+                ranges.flush(channel)
+                lastFlush = now
+            }
+        }
+
+        private suspend fun downloadBlock(start: Long, end: Long, probe: Probe, buffer: ByteArray,
+                                          ranges: RangeCheckpoint?, index: Int) {
             var pos = start
             var failures = 0
             while (pos <= end) {
@@ -178,6 +214,10 @@ object MultiThreadDownloader {
                             if (read <= 0) throw EOFException("分片提前结束")
                             write(buffer, read, pos)
                             pos += read
+                            if (ranges != null) {
+                                ranges.advance(index, read)
+                                checkpointIfDue(ranges)
+                            }
                         }
                     }
                 } catch (error: IOException) {
@@ -206,5 +246,6 @@ object MultiThreadDownloader {
     }
 
     private fun Response.validator(): String? =
-        header("ETag")?.takeUnless { it.startsWith("W/") } ?: header("Last-Modified")
+        header("ETag")?.takeUnless { it.isBlank() || it.startsWith("W/", ignoreCase = true) }
+            ?: header("Last-Modified")?.takeIf { it.isNotBlank() }
 }

@@ -173,7 +173,7 @@ private fun buildEntry(
     }
     if (rel.isEmpty()) return null
     val requested = requestedRelPath.trim('/')
-    if (rel == requested) return null
+    if (rel == requested || !validNasPath(rel)) return null
     if (requested.isNotEmpty()) {
         if (!rel.startsWith("$requested/")) return null
         if (rel.removePrefix("$requested/").contains('/')) return null
@@ -281,7 +281,8 @@ class SmbHolder(private val conn: NasConnection) : Closeable {
         val infos = share.list(target)
         return infos.mapNotNull { info ->
             val name = info.fileName
-            if (name == "." || name == ".." || name.startsWith(".")) return@mapNotNull null
+            if (!validNasPath(name) || name.contains('/') || name.startsWith(".") ||
+                (info.fileAttributes and FileAttributes.FILE_ATTRIBUTE_REPARSE_POINT.value) != 0L) return@mapNotNull null
             val dir = (info.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
             if (!dir && !isVideoFileName(name)) return@mapNotNull null
             NasEntry(
@@ -303,6 +304,15 @@ class SmbHolder(private val conn: NasConnection) : Closeable {
             SMB2CreateDisposition.FILE_OPEN,
             null,
         )
+
+    fun createFile(relPath: String) = share.openFile(
+        joinPath(baseSub, relPath), EnumSet.of(AccessMask.GENERIC_WRITE, AccessMask.DELETE),
+        null, SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_CREATE, null,
+    )
+
+    fun publish(file: com.hierynomus.smbj.share.File, relPath: String) {
+        file.rename(joinPath(baseSub, relPath).replace('/', '\\'), false)
+    }
 
     override fun close() {
         runCatching { share.close() }
@@ -326,20 +336,19 @@ class SmbHolder(private val conn: NasConnection) : Closeable {
 }
 
 object NasSmbPool {
-    private data class Cached(val signature: String, val holder: SmbHolder)
+    private class Cached(val connection: NasConnection, val holder: SmbHolder)
 
     private val cache = ConcurrentHashMap<String, Cached>()
     private val lock = Any()
 
     fun get(conn: NasConnection): SmbHolder {
-        val signature = "${conn.host}|${conn.port}|${conn.username}|${conn.password}|${conn.basePath}"
         synchronized(lock) {
             val cached = cache[conn.id]
-            if (cached != null && cached.signature == signature) return cached.holder
+            if (cached != null && cached.connection == conn) return cached.holder
             cached?.holder?.let { runCatching { it.close() } }
             cache.remove(conn.id)
             val holder = SmbHolder(conn)
-            cache[conn.id] = Cached(signature, holder)
+            cache[conn.id] = Cached(conn, holder)
             return holder
         }
     }

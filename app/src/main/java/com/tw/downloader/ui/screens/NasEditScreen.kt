@@ -23,16 +23,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tw.downloader.data.nas.NasConnection
 import com.tw.downloader.data.nas.NasProtocol
+import com.tw.downloader.data.nas.withEditedPassword
+import androidx.activity.compose.BackHandler
 import com.tw.downloader.ui.components.FilterChipPill
 import com.tw.downloader.ui.theme.*
 
 @Composable
 fun NasEditScreen(
     existing: NasConnection?,
+    saving: Boolean,
+    saveError: String,
     onBack: () -> Unit,
     onSave: (NasConnection) -> Unit,
     onDelete: (String) -> Unit,
 ) {
+    BackHandler { if (!saving) onBack() }
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var protocol by remember { mutableStateOf(existing?.protocol ?: NasProtocol.WEBDAV) }
     var host by remember { mutableStateOf(existing?.host ?: "") }
@@ -40,7 +45,10 @@ fun NasEditScreen(
     var useTls by remember { mutableStateOf(existing?.useTls ?: false) }
     var basePath by remember { mutableStateOf(existing?.basePath ?: "") }
     var username by remember { mutableStateOf(existing?.username ?: "") }
-    var password by remember { mutableStateOf(existing?.password ?: "") }
+    var password by remember { mutableStateOf("") }
+    var rememberPassword by remember { mutableStateOf(existing?.rememberPassword ?: true) }
+    var clearPassword by remember { mutableStateOf(false) }
+    val keepPassword = !clearPassword && !existing?.password.isNullOrEmpty()
     var showPassword by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -60,7 +68,7 @@ fun NasEditScreen(
     if (showDeleteConfirm && existing != null) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("删除连接", color = PureWhite) },
+            title = { Text("删除连接", color = TextPrimary) },
             text = { Text("确定删除「${existing.name}」？", color = TextSecondary, fontSize = 13.sp) },
             confirmButton = {
                 TextButton(onClick = {
@@ -80,7 +88,7 @@ fun NasEditScreen(
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
         topBar = {
             Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
-                com.tw.downloader.ui.components.SubpageHeader(if (existing != null) "编辑 NAS" else "添加 NAS", onBack)
+                com.tw.downloader.ui.components.SubpageHeader(if (existing != null) "编辑 NAS" else "添加 NAS") { if (!saving) onBack() }
             }
         },
     ) { padding ->
@@ -184,7 +192,7 @@ fun NasEditScreen(
                 label = "密码",
                 value = password,
                 onValueChange = { password = it; errorMsg = "" },
-                placeholder = "密码",
+                placeholder = if (keepPassword) "留空保留原密码" else "密码",
                 keyboardType = KeyboardType.Password,
                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
@@ -199,6 +207,17 @@ fun NasEditScreen(
                 },
             )
 
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("在本机加密保存密码", color = TextPrimary, modifier = Modifier.weight(1f))
+                Switch(rememberPassword, { rememberPassword = it })
+            }
+            if (!rememberPassword) Text("密码只在本次使用中有效，重启后需重新输入。", color = TextSecondary, fontSize = 12.sp)
+            if (existing?.passwordRequired == true && password.isEmpty()) {
+                TextButton(onClick = { clearPassword = !clearPassword; errorMsg = "" }) {
+                    Text(if (clearPassword) "将清除原密码 · 撤销" else "清除原密码")
+                }
+            }
+            if (saveError.isNotBlank()) Text(saveError, color = Error, fontSize = 12.sp)
             if (errorMsg.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 Text(errorMsg, fontSize = 12.5.sp, color = Error, modifier = Modifier.padding(horizontal = 4.dp))
@@ -211,7 +230,7 @@ fun NasEditScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(50))
                     .background(Accent)
-                    .clickable {
+                    .clickable(enabled = !saving) {
                         val trimmedName = name.trim()
                         val trimmedHost = host.trim()
                         val portNum = port.trim().toIntOrNull()
@@ -219,11 +238,12 @@ fun NasEditScreen(
                         when {
                             trimmedName.isEmpty() -> errorMsg = "请输入连接名称"
                             trimmedHost.isEmpty() -> errorMsg = "请输入主机地址"
+                            trimmedHost.any { it in "@/?#\\" || it.isWhitespace() } -> errorMsg = "只填写主机名或 IP，不要包含账号、密码或路径"
                             portNum == null || portNum !in 1..65535 -> errorMsg = "端口必须为 1–65535 的整数"
                             protocol == NasProtocol.SMB && normalizedBase.isEmpty() ->
                                 errorMsg = "SMB 需要填写共享名，如 video 或 video/电影"
-                            else -> onSave(
-                                NasConnection(
+                            else -> {
+                                val edited = NasConnection(
                                     id = existing?.id ?: "nas_${System.currentTimeMillis()}",
                                     name = trimmedName,
                                     protocol = protocol,
@@ -233,14 +253,17 @@ fun NasEditScreen(
                                     basePath = normalizedBase,
                                     username = username.trim(),
                                     password = password,
-                                ),
-                            )
+                                    rememberPassword = rememberPassword,
+                                ).withEditedPassword(existing, clearPassword)
+                                if (edited == null) errorMsg = "请重新输入密码或明确清除原密码"
+                                else onSave(edited)
+                            }
                         }
                     }
                     .padding(vertical = 13.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("保存", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = OnAccent)
+                Text(if (saving) "正在保存…" else "保存", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = OnAccent)
             }
 
             if (existing != null) {
@@ -249,7 +272,7 @@ fun NasEditScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { showDeleteConfirm = true }
+                        .clickable(enabled = !saving) { showDeleteConfirm = true }
                         .padding(vertical = 13.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -283,8 +306,8 @@ private fun NasField(
         trailingIcon = trailingIcon,
         supportingText = supportingText?.let { { Text(it, fontSize = 11.sp, color = TextTertiary) } },
         colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = PureWhite,
-            unfocusedTextColor = PureWhite,
+            focusedTextColor = TextPrimary,
+            unfocusedTextColor = TextPrimary,
             focusedContainerColor = Surface,
             unfocusedContainerColor = Surface,
             focusedBorderColor = Accent,

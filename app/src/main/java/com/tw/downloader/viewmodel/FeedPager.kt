@@ -20,7 +20,7 @@ internal data class FeedQuery(val range: FeedRange, val category: String, val so
 internal class FeedPager(
     private val scope: CoroutineScope,
     private val fetch: suspend (FeedQuery, Int) -> WaterfallPage,
-    private val onRefreshed: () -> Unit = {},
+    private val visibleCount: (() -> Int)? = null,
     private val onRefreshFailed: (String) -> Unit = {},
 ) {
     private var active: Job? = null
@@ -55,29 +55,55 @@ internal class FeedPager(
         load(query ?: return, first = false)
     }
 
-    private fun load(request: FeedQuery, first: Boolean) {
-        val requestedPage = if (first) 1 else page + 1
+    fun refill(filtersChanged: Boolean = false) {
+        val request = query ?: return
+        if (visibleCount == null || loading || loadingMore || !hasNext || loadError.isNotEmpty()) return
+        if (!filtersChanged && loadMoreError.isNotEmpty()) return
+        if (visibleCount() < minOf(20, request.perPage)) load(request, first = false, topUp = true)
+    }
+
+    private fun load(request: FeedQuery, first: Boolean, topUp: Boolean = first) {
         loading = first
         loadingMore = !first
         loadError = ""
         loadMoreError = ""
         active = scope.launch {
+            var replacing = first
             try {
-                val response = fetch(request, requestedPage)
-                ensureActive()
-                val existing = if (first) emptyList() else items
-                val ids = existing.mapTo(mutableSetOf()) { it.id }
-                val added = response.items.filter { ids.add(it.id) }
-                items = existing + added
-                page = requestedPage
-                hasNext = response.hasNext
-                if (hasNext && added.isEmpty()) loadMoreError = "本页没有新视频，可继续加载"
-                if (first) onRefreshed()
+                val count = visibleCount
+                val target = minOf(20, request.perPage) + if (topUp) 0 else count?.invoke() ?: 0
+                val ids = mutableSetOf<String>()
+                fun register(item: MediaItem): Boolean {
+                    val duplicate = item.id in ids || item.urlCd in ids
+                    ids.add(item.id)
+                    if (item.urlCd.isNotBlank()) ids.add(item.urlCd)
+                    return !duplicate
+                }
+                if (!first) items.forEach { register(it) }
+                var remaining = 4
+                do {
+                    val requestedPage = if (replacing) 1 else page + 1
+                    val response = fetch(request, requestedPage)
+                    ensureActive()
+                    val added = response.items.filter(::register)
+                    items = if (replacing) added else items + added
+                    replacing = false
+                    page = requestedPage
+                    hasNext = response.hasNext
+                    remaining--
+                    if (!hasNext) break
+                    if (count == null) {
+                        if (added.isEmpty()) loadMoreError = "本页没有新视频，可继续加载"
+                        break
+                    }
+                    if (count() >= target) break
+                    if (remaining == 0) loadMoreError = "已连续筛选 4 页"
+                } while (remaining > 0)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 ensureActive()
-                if (first) {
+                if (replacing) {
                     loadError = error.message ?: "加载失败"
                     if (items.isNotEmpty()) onRefreshFailed(loadError)
                 } else {

@@ -33,6 +33,18 @@ internal class LikeStore(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    suspend fun merge(records: List<LikeRecord>) = withContext(Dispatchers.IO) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            records.forEach { record ->
+                db.execSQL("INSERT OR IGNORE INTO likes(video_key, video, liked_at) VALUES(?,?,?)",
+                    arrayOf<Any>(record.video.likeKey, json.encodeToString(record.video), record.likedAt))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
     suspend fun save(record: LikeRecord, liked: Boolean) = withContext(Dispatchers.IO) {
         val key = record.video.likeKey
         if (liked) {

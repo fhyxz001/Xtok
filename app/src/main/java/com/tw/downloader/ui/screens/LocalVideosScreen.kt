@@ -2,15 +2,16 @@ package com.tw.downloader.ui.screens
 
 import android.Manifest
 import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -28,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.tw.downloader.data.model.*
+import com.tw.downloader.data.repository.folderName
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
@@ -35,13 +37,16 @@ import com.tw.downloader.viewmodel.WaterfallViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LocalVideosScreen(vm: WaterfallViewModel, onNavigateToPlayer: (List<LocalMediaItem>, Int) -> Unit) {
+fun LocalVideosScreen(vm: WaterfallViewModel, onDownloads: () -> Unit, onLibrary: () -> Unit,
+                      onDuplicates: () -> Unit, onNavigateToPlayer: (List<LocalMediaItem>, Int) -> Unit) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val grid = rememberLazyGridState()
     val items = vm.visibleLocalItems
     val selecting = vm.localSelectMode
     var searching by rememberSaveable { mutableStateOf(vm.localSearchQuery.isNotBlank()) }
+    var folders by remember { mutableStateOf(false) }
+    if (folders) FolderSheet(vm, downloadSettings = false) { folders = false }
     var sorting by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf<LocalMediaItem?>(null) }
     var replaceId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -72,8 +77,8 @@ fun LocalVideosScreen(vm: WaterfallViewModel, onNavigateToPlayer: (List<LocalMed
         if (hasAccess != granted()) { hasAccess = granted(); vm.loadLocalVideos() }
         onPauseOrDispose { }
     }
-    val key = "${vm.localSearchQuery}:${vm.localSort}"
-    var previous by rememberSaveable { mutableStateOf(key) }
+    val key = "${vm.localFolder}:${vm.localSearchQuery}:${vm.localSort}"
+    var previous by remember { mutableStateOf(key) }
     LaunchedEffect(key) {
         if (key != previous) grid.scrollToItem(0)
         previous = key
@@ -99,6 +104,7 @@ fun LocalVideosScreen(vm: WaterfallViewModel, onNavigateToPlayer: (List<LocalMed
     }
     menu?.let { item ->
         ActionSheet(item.displayName, { menu = null }) {
+            SaveActions(vm, item.toVideoEntry(vm.localThumbOverrides[item.uri].orEmpty())) { menu = null }
             ActionRow(Icons.Rounded.Image, "更换封面") {
                 menu = null
                 replaceId = item.id
@@ -125,6 +131,16 @@ fun LocalVideosScreen(vm: WaterfallViewModel, onNavigateToPlayer: (List<LocalMed
                     ToolButton(Icons.Rounded.Checklist, "多选", enabled = items.isNotEmpty()) { vm.toggleLocalSelectMode() }
                 }
             }
+            if (!selecting && !searching) {
+                DownloadShortcut(vm, onDownloads)
+                LazyRow(contentPadding = PaddingValues(horizontal = pageGutter), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item { FilterChipPill("全部视频", vm.localFolder == null) { vm.filterFolder(null) } }
+                    item { FilterChipPill(vm.localFolder?.let(::folderName) ?: "文件夹", vm.localFolder != null) { folders = true } }
+                    item { FilterChipPill("收藏", false, onLibrary) }
+                    item { FilterChipPill("查找重复", false, onDuplicates) }
+                }
+                if (vm.unavailableFolders.isNotEmpty()) TextButton(onClick = { folders = true }) { Text("有文件夹无法访问，请重新授权", color = Amber) }
+            }
             if (!hasAccess && !selecting && items.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
                     Text("授权后可读取下载目录中的其他视频", style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f))
@@ -136,7 +152,7 @@ fun LocalVideosScreen(vm: WaterfallViewModel, onNavigateToPlayer: (List<LocalMed
                     vm.localLoading && items.isEmpty() -> GridLoading()
                     items.isEmpty() && vm.localSearchQuery.isNotBlank() -> EmptyPanel(Icons.Rounded.SearchOff, "没有匹配的视频", "试试其他标题或文件名", "清空搜索", ::closeSearch)
                     items.isEmpty() -> EmptyPanel(Icons.Rounded.VideoLibrary, if (vm.localError.isEmpty()) "还没有本地视频" else "无法读取视频",
-                        vm.localError.ifBlank { "从发现页下载的视频会保存在 Movies/TwDownloader" },
+                        vm.localError.ifBlank { "可添加已有视频的文件夹，或从发现页下载视频。" },
                         if (hasAccess) "重新扫描" else if (denied) "打开权限设置" else "授权读取视频", ::accessVideos)
                     else -> LazyVerticalGrid(videoColumns(), state = grid, contentPadding = gridPadding,
                         horizontalArrangement = gridGap, verticalArrangement = gridGap, modifier = Modifier.fillMaxSize()) {

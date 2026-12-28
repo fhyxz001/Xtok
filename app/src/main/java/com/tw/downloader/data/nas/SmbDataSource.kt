@@ -43,7 +43,7 @@ class SmbDataSource(private val conn: NasConnection) : BaseDataSource(false) {
             try {
                 NasSmbPool.get(conn).openFile(relPath)
             } catch (second: Exception) {
-                throw IOException("SMB 打开文件失败：${second.message}", second)
+                throw IOException("SMB 打开文件失败", second)
             }
         }
         smbFile = file
@@ -85,7 +85,7 @@ class SmbDataSource(private val conn: NasConnection) : BaseDataSource(false) {
             val fetched = try {
                 file.read(readBuffer, position, 0, fetchSize)
             } catch (e: Exception) {
-                throw IOException("SMB 读取失败：${e.message}", e)
+                throw IOException("SMB 读取失败", e)
             }
             if (fetched <= 0) return C.RESULT_END_OF_INPUT
             bufferPos = 0

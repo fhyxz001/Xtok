@@ -13,27 +13,28 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import coil.imageLoader
 import com.tw.downloader.TwApp
 import com.tw.downloader.data.download.DownloadStore
-import com.tw.downloader.data.network.readResponse
 import com.tw.downloader.data.local.HistorySnapshot
 import com.tw.downloader.data.model.*
+import com.tw.downloader.data.network.readResponse
 import com.tw.downloader.data.player.VideoCacheManager
 import com.tw.downloader.data.repository.LocalMediaRepository
-import com.tw.downloader.data.repository.MediaRepository
 import com.tw.downloader.data.repository.deleteVideos
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -42,7 +43,21 @@ import okhttp3.Request
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
-    val repo = MediaRepository(app)
+    private val tw = app as TwApp
+    val repo = tw.repo
+    internal val recommendations = tw.recommendations
+    internal val folders = tw.folders
+    internal val library = tw.library
+    internal val catalog = tw.catalog
+    internal val center = tw.downloadCenter
+    internal val downloads = center.queue
+    internal var collecting by mutableStateOf<VideoEntry?>(null)
+    var localFolder by mutableStateOf<String?>(null)
+        private set
+    var unavailableFolders by mutableStateOf(emptySet<String>())
+        private set
+    internal var completedDownloads by mutableStateOf(emptyList<HistoryRecord>())
+        private set
     private val historyDb = repo.historyDb
     private val localRepo = LocalMediaRepository(app, historyDb)
 
@@ -56,9 +71,12 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     private val feed: FeedPager = FeedPager(
         scope = viewModelScope,
         fetch = { query, page ->
-            repo.fetchMedia(query.range, page, query.perPage, query.category, query.sort)
+            val privateAtStart = playbackHistory.incognito
+            repo.fetchMedia(query.range, page, query.perPage, query.category, query.sort).also { result ->
+                if (!privateAtStart && !playbackHistory.incognito) index(result.items)
+            }
         },
-        onRefreshed = { prefetchVideoHeads(visibleItems.take(2).map { it.url }) },
+        visibleCount = { if (searchQuery.isBlank()) visibleItems.size else items.size },
         onRefreshFailed = { showToast("刷新失败，保留原列表：$it") },
     )
     val items: List<MediaItem> by derivedStateOf { feed.items.map(history::enrich) }
@@ -74,9 +92,20 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     var currentRange by mutableStateOf(repo.getSavedRange())
         private set
     internal var filters by mutableStateOf(FeedFilters(sort = repo.getSavedSort(),
-        minDuration = repo.getSavedMinDuration(), onlyUndownloaded = repo.getSavedOnlyUndownloaded()))
+        minDuration = repo.getSavedMinDuration(), onlyUndownloaded = repo.getSavedOnlyUndownloaded(),
+        seenFilter = repo.seenFilter(), seenPeriod = repo.seenPeriod()))
         private set
-    internal val playbackHistory = PlaybackHistory()
+    internal val playbackStore = (app as TwApp).playbackStore
+    internal val playbackHistory = playbackStore.history
+    fun setIncognito(enabled: Boolean) {
+        prefetchJob?.cancel()
+        searchQuery = ""
+        localSearchQuery = ""
+        playbackStore.setIncognito(enabled)
+    }
+
+    suspend fun localSource(id: String, alias: String) = localRepo.downloadedSource(id, alias)
+
     var searchQuery by mutableStateOf("")
         private set
 
@@ -86,13 +115,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     var selectedIds by mutableStateOf(emptySet<String>())
         private set
     private val downloadStore = DownloadStore(app, repo)
-    private val downloads = DownloadQueue(viewModelScope, downloadStore::saveVideo) { item ->
-        val saved = listOf(item.id, item.urlCd).filter { it.isNotBlank() }.associateWith { VideoStatus.DOWNLOADED }
-        history = history.copy(statuses = history.statuses + saved)
-    }
-    val downloading get() = downloads.batchRunning
     fun downloadProgress(id: String) = downloads[id]
-    fun isBatchItem(id: String) = downloads.isBatchItem(id)
     fun isDownloaded(id: String, urlCd: String) =
         history.statuses[id] == VideoStatus.DOWNLOADED || history.statuses[urlCd] == VideoStatus.DOWNLOADED
 
@@ -126,7 +149,10 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     // History & authors state
     internal val likes = (app as TwApp).likeStore.let { store ->
-        VideoLikes(viewModelScope, store::load, store::save, ::showToast)
+        VideoLikes(viewModelScope, store::load, { record, liked ->
+            store.save(record, liked)
+            recommendations.signal(record.video, if (liked) 5 else -5)
+        }, ::showToast)
     }
     val historyStats get() = history.stats
     val follows get() = history.follows
@@ -185,11 +211,23 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Computed filtered/sorted views ──
 
-    val visibleItems by derivedStateOf { filters.applyTo(items, searchQuery) }
+    private val hiddenIds by derivedStateOf { playbackHistory.hiddenIds(filters.seenFilter, filters.seenPeriod) }
+    val visibleItems: List<MediaItem> by derivedStateOf {
+        val filtered = filters.applyTo(items, searchQuery, hiddenIds)
+        when {
+            currentRange != FeedRange.FOR_YOU -> filtered
+            filters.sort == WaterfallSort.DEFAULT -> recommendations.rank(filtered)
+            else -> filtered.filterNot { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
+        }
+    }
+
+    fun refillIfNeeded(filtersChanged: Boolean = false) {
+        if (searchQuery.isBlank() && !selectMode) feed.refill(filtersChanged)
+    }
 
     val visibleLocalItems by derivedStateOf {
         val filtered = localItems.filter {
-            matchesSearch(localSearchQuery, it.tweetAccount, it.title, it.displayName, it.id)
+            (localFolder == null || it.folder == localFolder) && matchesSearch(localSearchQuery, it.tweetAccount, it.title, it.displayName, it.id)
         }
         when (localSort) {
             LocalSort.TIME_DESC -> filtered.sortedByDescending { it.dateModifiedSec }
@@ -202,6 +240,16 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        viewModelScope.launch {
+            var last = downloads.completed
+            snapshotFlow { downloads.completed }.collect { count ->
+                if (count != last) {
+                    last = count
+                    refreshHistoryState()
+                    loadLocalVideos()
+                }
+            }
+        }
         refreshHistoryState()
         loadData()
     }
@@ -267,7 +315,15 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         repo.saveSort(next.sort)
         repo.saveMinDuration(next.minDuration)
         repo.saveOnlyUndownloaded(next.onlyUndownloaded)
-        if (reload) loadData()
+        repo.saveSeenFilter(next.seenFilter, next.seenPeriod)
+        if (reload) loadData() else refillIfNeeded(filtersChanged = true)
+    }
+
+    private fun index(items: List<MediaItem>) {
+        viewModelScope.launch {
+            try { catalog.index(items) } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Search cache must not prevent browsing. */ }
+        }
     }
 
     fun updateSearchQuery(q: String) { searchQuery = q }
@@ -298,6 +354,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 val info = repo.fetchMovieSourceInfo(item.urlCd)
                 if (info.tweetUrl.isNotEmpty() || info.authorUrl.isNotEmpty()) {
                     feed.updateSource(item, info)
+                    if (!playbackHistory.incognito) index(feed.items.filter { it.id == item.id })
                     showToast("已补全原帖与作者链接")
                 } else {
                     showToast("未找到原帖或作者链接")
@@ -352,6 +409,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         historyJob = viewModelScope.launch {
             try {
                 history = withContext(Dispatchers.IO) { historyDb.snapshot(filter) }
+                completedDownloads = withContext(Dispatchers.IO) { historyDb.listHistory(VideoStatus.DOWNLOADED, Int.MAX_VALUE) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -410,6 +468,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 historyDb.restoreIgnored(item.id, item.urlCd)
             }
         }) {
+            recommendations.signal(item.toVideoEntry(), if (nextIgnored) -10 else 10)
             if (nextIgnored) selectedIds = selectedIds - item.id
             showToast(if (nextIgnored) "已忽略（可在「我的」的下载记录中恢复）" else "已恢复显示")
         }
@@ -423,7 +482,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Downloads ──
 
-    private fun withStorageAccess(action: () -> Unit) {
+    internal fun withStorageAccess(action: () -> Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q || ContextCompat.checkSelfPermission(
                 getApplication(), Manifest.permission.WRITE_EXTERNAL_STORAGE,
             ) == PackageManager.PERMISSION_GRANTED
@@ -443,80 +502,56 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         if (granted) action() else showToast("需要存储权限才能保存或删除视频")
     }
 
-    var batchPercent by mutableIntStateOf(0)
-        private set
-
-    private var failedBatch by mutableStateOf(emptyList<MediaItem>())
-    val failedBatchCount get() = failedBatch.size
-    fun dismissBatchFailures() { failedBatch = emptyList() }
-    fun retryBatch() {
-        val remaining = failedBatch.map(history::enrich).filter { !it.downloaded && !it.ignored && it.authorRelation != AuthorRelation.BLOCK }
-        if (remaining.isEmpty()) dismissBatchFailures() else startBatch(remaining)
-    }
-
-    fun stopBatch() = downloads.cancelBatch()
-
     fun downloadSelected() {
-        if (downloading) return
-        startBatch(visibleItems.filter { it.id in selectedIds })
-    }
-
-    private fun startBatch(selected: List<MediaItem>) {
-        withStorageAccess {
-            val started = downloads.start(selected, isBatch = true, onProgress = { finished, total, percent ->
-                batchPercent = percent.coerceIn(0, 100)
-                updateBatchNotification(finished, total, percent)
-            }) { result ->
-                failedBatch = selected.filter { it.id in result.failures }
-                if (result.cancelled) {
-                    cancelNotification(TwApp.NOTIFICATION_DOWNLOAD_BATCH)
-                    showToast("已停止批量下载，已保存 ${result.saved} 个")
-                } else {
-                    val message = if (result.failures.isEmpty()) "下载完成 (${result.saved} 个)"
-                        else "下载完成 (${result.saved} 成功，${result.failures.size} 失败)"
-                    showToast(message)
-                    showCompletionNotification(TwApp.NOTIFICATION_DOWNLOAD_BATCH, message)
-                }
-                refreshHistoryState()
-                loadLocalVideos()
-            }
-            if (started) clearSelection() else showToast("所选视频已下载或正在下载")
-        }
+        downloadVideos(visibleItems.filter { it.id in selectedIds }.map { it.toVideoEntry() })
+        clearSelection()
     }
 
     fun downloadSingle(entry: VideoEntry) {
-        if (entry.id.isBlank() || entry.src.isBlank() || entry.isLocal || entry.isNas) return
-        if (downloads.cancelSingle(entry.id)) return
         if (downloads[entry.id] != null) {
-            showToast("该视频正在批量下载中")
-            return
+            downloads.pause(entry.id)
+            showToast("已暂停，可在下载中心继续")
+        } else downloadVideos(listOf(entry))
+    }
+
+    fun downloadVideos(videos: List<VideoEntry>) {
+        val current = items.associateBy { it.id }
+        val candidates = videos.filter {
+            !it.isLocal && !it.isNas && !isDownloaded(it.id, it.urlCd) && it.id.isNotBlank() &&
+                it.src.isNotBlank() && downloads[it.id] == null
+        }.map { entry ->
+            current[entry.id] ?: MediaItem(
+                id = entry.id, url = entry.src, thumbnail = entry.poster, title = entry.title,
+                duration = entry.durationSec, favorite = entry.favorite, pv = entry.pv,
+                commentCount = entry.commentCount, postedAt = entry.postedAt, tweetUrl = entry.tweetUrl,
+                tweetAccount = entry.tweetAccount, authorUrl = entry.authorUrl, urlCd = entry.urlCd,
+            )
         }
-        if (isDownloaded(entry.id, entry.urlCd)) return
-        val item = items.find { it.id == entry.id } ?: MediaItem(
-            id = entry.id, url = entry.src, thumbnail = entry.poster, title = entry.title,
-            duration = entry.durationSec, favorite = entry.favorite, pv = entry.pv,
-            commentCount = entry.commentCount, postedAt = entry.postedAt, tweetUrl = entry.tweetUrl,
-            tweetAccount = entry.tweetAccount, authorUrl = entry.authorUrl, urlCd = entry.urlCd,
-        )
-        val notifId = TwApp.NOTIFICATION_DOWNLOAD_SINGLE + item.id.hashCode()
-        withStorageAccess {
-            downloads.start(listOf(item), isBatch = false, onProgress = { _, _, percent ->
-                updateSingleNotification(notifId, item.title, percent)
-            }) { result ->
-                if (result.cancelled) {
-                    cancelNotification(notifId)
-                    showToast("已取消下载")
-                } else {
-                    val message = result.failures[item.id]?.let { "下载失败：$it" } ?: "下载完成：${item.title.take(24)}"
-                    showToast(message)
-                    showCompletionNotification(notifId, message)
-                }
-                if (result.saved > 0 || result.cancelled) {
-                    refreshHistoryState()
-                    loadLocalVideos()
-                }
-            }
-        }
+        if (candidates.isEmpty()) return showToast("没有需要下载的在线视频")
+        val folder = folders.destination
+        val learn = recommendations.enabled && !playbackHistory.incognito
+        val start = { downloads.enqueue(candidates, folder, learn); showToast("已加入下载中心") }
+        if (folder.isEmpty()) withStorageAccess(start) else start()
+    }
+
+    fun filterFolder(key: String?) {
+        clearLocalSelection()
+        localFolder = key
+        updateLocalSearch("")
+    }
+
+    fun addFolder(uri: Uri, saveHere: Boolean) {
+        try {
+            folders.add(uri, saveHere)
+            loadLocalVideos()
+        } catch (_: Exception) { showToast("无法保留目录权限，请重新选择可访问的文件夹") }
+    }
+
+    fun removeFolder(key: String) {
+        if (downloads.tasks.any { it.folder == key }) return showToast("该目录还有未完成任务，请先完成或取消下载")
+        if (localFolder == key) filterFolder(null)
+        folders.remove(key)
+        loadLocalVideos()
     }
 
     // ── Local videos ──
@@ -528,7 +563,9 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
             localLoading = true
             localError = ""
             try {
-                val list = localRepo.listLocalVideos()
+                val (list, unavailable) = localRepo.listLocalVideos()
+                unavailableFolders = unavailable
+                if (unavailable.isNotEmpty()) localError = "有目录无法访问，请重新授权"
                 localItems = list
                 val uris = list.mapTo(mutableSetOf()) { it.uri }
                 localSelectedUris = localSelectedUris.intersect(uris)
@@ -600,7 +637,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteLocalItems(targets: List<LocalMediaItem>) {
         if (targets.isEmpty() || deleting) return
-        withStorageAccess {
+        val delete = {
             viewModelScope.launch {
                 deleting = true
                 try {
@@ -626,7 +663,9 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                     permissionResult = null
                 }
             }
+            Unit
         }
+        if (targets.any { it.folder.isEmpty() }) withStorageAccess(delete) else delete()
     }
 
     fun onDeletePermissionLaunched() { pendingDeleteSender = null }
@@ -661,34 +700,40 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Player preferences ──
 
-    fun togglePlayerMuted() {
-        val next = playerPrefs.copy(muted = !playerPrefs.muted)
+    fun updatePlayerPrefs(next: PlayerPrefs) {
+        if (playerPrefs.wifiOnly != next.wifiOnly) prefetchJob?.cancel()
         playerPrefs = next
         repo.savePlayerPrefs(next)
     }
 
-    fun togglePlayerLoop() {
-        val next = playerPrefs.copy(loop = !playerPrefs.loop)
-        playerPrefs = next
-        repo.savePlayerPrefs(next)
-    }
+    fun togglePlayerMuted() = updatePlayerPrefs(playerPrefs.copy(muted = !playerPrefs.muted))
 
-    fun setPlayerRate(rate: Float) {
-        val safe = if (rate in PLAYBACK_SPEEDS) rate else 1f
-        val next = playerPrefs.copy(playbackRate = safe)
-        playerPrefs = next
-        repo.savePlayerPrefs(next)
-    }
+    fun setPlayerRate(rate: Float) = updatePlayerPrefs(
+        playerPrefs.copy(playbackRate = if (rate in PLAYBACK_SPEEDS) rate else 1f),
+    )
 
     // ── Video prefetch & cache ──
 
-    fun prefetchVideoHeads(urls: List<String>) {
-        prefetchJob?.cancel()
-        if (urls.isEmpty()) return
+    fun stopPrefetch() { prefetchJob?.cancel() }
+
+    fun prefetchVideos(videos: List<VideoEntry>, nasFactory: DataSource.Factory? = null) {
+        val previous = prefetchJob
+        previous?.cancel()
+        if (clearingCache || playbackHistory.incognito) return
+        val targets = videos.filterNot { it.isLocal || (!it.isNas && isDownloaded(it.id, it.urlCd)) }
+        if (targets.isEmpty()) return
         val app = getApplication<Application>()
         val client = repo.getPlaybackClient()
+        val wifiOnly = playerPrefs.wifiOnly
         prefetchJob = viewModelScope.launch(Dispatchers.IO) {
-            VideoCacheManager.prefetchHeads(app, client, urls)
+            previous?.join()
+            try {
+                VideoCacheManager.prefetchHeads(app, client, targets, wifiOnly, nasFactory)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Cache and network probes are optional, never fail the player for them.
+            }
         }
     }
 
@@ -819,41 +864,6 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
             notificationManager.notify(id, builder.build())
         } catch (_: SecurityException) {
         }
-    }
-
-    private fun cancelNotification(id: Int) {
-        try {
-            notificationManager.cancel(id)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun updateBatchNotification(current: Int, total: Int, percent: Int) {
-        safeNotify(
-            TwApp.NOTIFICATION_DOWNLOAD_BATCH,
-            NotificationCompat.Builder(getApplication(), TwApp.CHANNEL_DOWNLOAD)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("下载中 ($current/$total)")
-                .setContentText("$percent%")
-                .setProgress(100, percent, false)
-                .setOngoing(true)
-                .setSilent(true)
-                .setOnlyAlertOnce(true),
-        )
-    }
-
-    private fun updateSingleNotification(notifId: Int, title: String, percent: Int) {
-        safeNotify(
-            notifId,
-            NotificationCompat.Builder(getApplication(), TwApp.CHANNEL_DOWNLOAD)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("下载中")
-                .setContentText(title.take(40))
-                .setProgress(100, percent, false)
-                .setOngoing(true)
-                .setSilent(true)
-                .setOnlyAlertOnce(true),
-        )
     }
 
     private fun showCompletionNotification(notifId: Int, text: String) {

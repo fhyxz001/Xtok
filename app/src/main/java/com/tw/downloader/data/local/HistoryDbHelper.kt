@@ -55,6 +55,7 @@ class HistoryDbHelper(context: Context) :
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_videos_status ON videos(status)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_videos_url_cd ON videos(url_cd)")
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS authors (
@@ -248,6 +249,16 @@ class HistoryDbHelper(context: Context) :
         )
     }
 
+    // Query the full index, including downloads completed since the last UI snapshot.
+    internal fun downloadedPath(id: String, alias: String): String? = synchronized(lock) {
+        readableDatabase.rawQuery(
+            """SELECT file_path FROM videos WHERE status = ? AND file_path <> '' AND
+               (id IN (?, ?) OR url_cd IN (?, ?))
+               ORDER BY (id = ?) DESC, updated_at DESC LIMIT 1""",
+            arrayOf(VideoStatus.DOWNLOADED, id, alias.ifBlank { id }, id, alias.ifBlank { id }, id),
+        ).use { if (it.moveToFirst()) it.getString(0) else null }
+    }
+
     fun getAllDownloadedRecordsMap(): Map<String, HistoryRecord> {
         val result = mutableMapOf<String, HistoryRecord>()
         synchronized(lock) {
@@ -371,7 +382,7 @@ class HistoryDbHelper(context: Context) :
 
     companion object {
         private const val DB_NAME = "history.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val PREFS_NAME = "tw_downloader"
         private const val KEY_LEGACY_MIGRATED = "legacy_records_migrated_v1"
         private val VALID_STATUSES = setOf(

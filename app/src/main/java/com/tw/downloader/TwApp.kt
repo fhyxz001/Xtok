@@ -7,7 +7,12 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.request.CachePolicy
+import com.tw.downloader.data.repository.MediaRepository
+import com.tw.downloader.data.repository.FeedIndex
+import com.tw.downloader.data.repository.LibraryStore
+import com.tw.downloader.data.repository.MediaFolders
 import com.tw.downloader.data.local.LikeStore
+import com.tw.downloader.data.local.PlaybackStore
 import com.tw.downloader.data.model.ProxyConfig
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -20,6 +25,15 @@ import java.net.URI
 import java.util.concurrent.TimeUnit
 
 class TwApp : Application(), ImageLoaderFactory {
+    internal val personal by lazy { PersonalSettings(this) }
+    internal val archive by lazy { com.tw.downloader.data.nas.NasArchive(this) }
+    internal val recommendations by lazy { com.tw.downloader.data.repository.Recommendations(this) { playbackStore.history.incognito } }
+    internal val library by lazy { LibraryStore(this) { video, added -> recommendations.signal(video, if (added) 8 else -8) } }
+    internal val catalog by lazy { FeedIndex(this) }
+    internal val repo by lazy { MediaRepository(this) }
+    internal val folders by lazy { MediaFolders(this) }
+    internal val downloadCenter by lazy { DownloadCenter(this) }
+    internal val playbackStore by lazy { PlaybackStore(this) }
     internal val likeStore by lazy { LikeStore(this) }
 
     private val json = Json { ignoreUnknownKeys = true }

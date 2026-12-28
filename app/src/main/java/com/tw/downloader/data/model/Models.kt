@@ -31,6 +31,7 @@ object VideoStatus {
  * Ranking tabs use /api/media; Discover tabs use Next.js SSR HTML pages.
  */
 enum class FeedRange(val code: String, val label: String, val isDiscover: Boolean) {
+    FOR_YOU("personal", "推荐", true),
     DAILY("daily", "日榜", false),
     WEEKLY("weekly", "周榜", false),
     MONTHLY("monthly", "月榜", false),
@@ -106,6 +107,7 @@ enum class LocalSort(val code: String, val label: String) {
     SIZE_ASC("size_asc", "文件最小"),
 }
 
+@Serializable
 data class MediaItem(
     val id: String,
     val url: String,
@@ -158,6 +160,7 @@ data class LocalMediaItem(
     val postedAt: String = "",
     val authorRelation: AuthorRelation = AuthorRelation.NONE,
     val hasDownloadRecord: Boolean = false,
+    val folder: String = "",
 )
 
 data class HistoryRecord(
@@ -225,6 +228,7 @@ data class VideoEntry(
     val isNas: Boolean = false,
     val hasDownloadRecord: Boolean = false,
     val nasSourceKey: String = "",
+    val nasPath: String = "",
 ) {
     // Downloads share the online video's like; unrelated files can have identical names.
     val likeKey: String get() = when {
@@ -234,6 +238,7 @@ data class VideoEntry(
     }
 }
 
+@Serializable
 data class LikeRecord(val video: VideoEntry, val likedAt: Long)
 
 fun MediaItem.toVideoEntry() = VideoEntry(
@@ -250,9 +255,44 @@ fun LocalMediaItem.toVideoEntry(thumb: String = "") = VideoEntry(
 
 val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 
+enum class PlayMode(val label: String) {
+    ONE("单个循环"), ORDERED("顺序播放"), LIST("列表循环"), RANDOM("随机播放");
+
+    fun next(index: Int, size: Int, random: kotlin.random.Random = kotlin.random.Random.Default): Int? {
+        if (index !in 0 until size) return null
+        return when (this) {
+            ONE -> index
+            ORDERED -> (index + 1).takeIf { it < size }
+            LIST -> (index + 1) % size
+            RANDOM -> if (size == 1) index else (index + random.nextInt(1, size)) % size
+        }
+    }
+}
+
+enum class VideoFit(val label: String) {
+    FIT("适应屏幕"), CROP("裁剪填满"), STRETCH("拉伸全屏"), WIDE("16:9"), CLASSIC("4:3")
+}
+
+enum class SeenFilter(val label: String) {
+    ALL("全部显示"), FINISHED("隐藏已看完"), WATCHED("隐藏已看过")
+}
+
+enum class SeenPeriod(val label: String, val days: Int) {
+    SESSION("本次使用", 0), DAY("24 小时", 1), WEEK("7 天", 7), MONTH("30 天", 30), ALWAYS("不限时间", -1)
+}
+
+@Serializable
 data class PlayerPrefs(
     val muted: Boolean = false,
-    val loop: Boolean = true,
+    val mode: PlayMode = PlayMode.ONE,
+    val portraitFit: VideoFit = VideoFit.FIT,
+    val landscapeFit: VideoFit = VideoFit.FIT,
+    val seekGesture: Boolean = true,
+    val brightnessGesture: Boolean = true,
+    val volumeGesture: Boolean = true,
+    val zoomGesture: Boolean = true,
+    val sensitivity: Float = 1f,
+    val wifiOnly: Boolean = false,
     val playbackRate: Float = 1f,
 )
 

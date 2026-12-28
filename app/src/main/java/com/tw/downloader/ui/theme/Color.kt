@@ -1,25 +1,28 @@
 package com.tw.downloader.ui.theme
 
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
 
-// Cool neutrals keep the video in focus. Mint signals actions, coral is reserved for likes and warnings.
-val Background = Color(0xFF0D1015)
-val BackgroundElevated = Color(0xFF14181F)
-val Surface = Color(0xFF1B2029)
-val SurfaceVariant = Color(0xFF272E39)
-val Border = Color(0x16FFFFFF)
-val BorderStrong = Color(0x33FFFFFF)
-val Fill = Color(0x16FFFFFF)
-val FillSubtle = Color(0x0DFFFFFF)
-val Accent = Color(0xFF6CE7CB)
-val OnAccent = Color(0xFF082920)
+private val colors @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme
+val Background @Composable @ReadOnlyComposable get() = colors.background
+val BackgroundElevated @Composable @ReadOnlyComposable get() = colors.surfaceContainerLow
+val Surface @Composable @ReadOnlyComposable get() = colors.surface
+val SurfaceVariant @Composable @ReadOnlyComposable get() = colors.surfaceVariant
+val Border @Composable @ReadOnlyComposable get() = colors.outlineVariant
+val BorderStrong @Composable @ReadOnlyComposable get() = colors.outline
+val Fill @Composable @ReadOnlyComposable get() = colors.onSurface.copy(.09f)
+val FillSubtle @Composable @ReadOnlyComposable get() = colors.onSurface.copy(.05f)
+val Accent @Composable @ReadOnlyComposable get() = colors.primary
+val OnAccent @Composable @ReadOnlyComposable get() = colors.onPrimary
 val Heart = Color(0xFFFF617C)
-val Success = Accent
-val Amber = Color(0xFFFFCD82)
-val Error = Color(0xFFFF8A92)
-val TextPrimary = Color(0xFFF4F6FA)
-val TextSecondary = Color(0xFFB2BBCB)
-val TextTertiary = Color(0xFF929DAF)
+val Success @Composable @ReadOnlyComposable get() = colors.tertiary
+val Amber @Composable @ReadOnlyComposable get() = colors.tertiaryContainer
+val Error @Composable @ReadOnlyComposable get() = colors.error
+val TextPrimary @Composable @ReadOnlyComposable get() = colors.onSurface
+val TextSecondary @Composable @ReadOnlyComposable get() = colors.onSurfaceVariant
+val TextTertiary @Composable @ReadOnlyComposable get() = colors.onSecondaryContainer
 val PureWhite = Color.White
 val PlayerBg = Color.Black
-val BottomBarBg = Color(0xFF12161D)
+val BottomBarBg @Composable @ReadOnlyComposable get() = colors.surfaceContainerLowest

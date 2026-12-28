@@ -150,4 +150,60 @@ class MultiThreadDownloaderTest {
         withTimeout(2000) { started.await(); job.cancelAndJoin() }
         assertTrue(cancelled.get())
     }
+    @Test fun interruptedTransferRestoresEachRangeOnNextInvocation() = runBlocking {
+        val journal = folder.newFile()
+        val received = CompletableDeferred<Unit>()
+        val first = client { request, part ->
+            val range = checkNotNull(part)
+            if (range.startsWith("0-") && range != "0-0") {
+                val length = range.substringAfter('-').toLong() + 1
+                val body = Buffer().write(bytes, 0, 713).asResponseBody(contentLength = length)
+                request.partial(range).newBuilder().body(body).build()
+            } else {
+                if (range.startsWith("713-")) {
+                    received.complete(Unit)
+                    throw IOException("interrupt at byte 713")
+                }
+                request.partial(range)
+            }
+        }
+        val job = launch { MultiThreadDownloader.downloadToFile(first, url, target, journal) }
+        withTimeout(5000) { received.await(); job.cancelAndJoin() }
+        assertTrue(journal.length() > 0)
+        calls.clear()
+        var space = -1L
+        val next = client { request, part -> request.partial(checkNotNull(part)) }
+        MultiThreadDownloader.downloadToFile(next, url, target, journal, { space = it })
+        assertTrue(space < bytes.size)
+        assertTrue(calls.any { it.startsWith("713-") })
+        assertFalse(calls.any { it.startsWith("0-") && it != "0-0" })
+        assertArrayEquals(bytes, target.readBytes())
+    }
+
+    @Test fun staleOrDamagedJournalCannotReuseOldBytes() = runBlocking {
+        val journal = folder.newFile()
+        val original = client { request, part -> request.partial(checkNotNull(part)) }
+        MultiThreadDownloader.downloadToFile(original, url, target, journal)
+        java.util.Arrays.fill(bytes, 17.toByte())
+        val replacement = client { request, part -> request.partial(checkNotNull(part), "new") }
+        MultiThreadDownloader.downloadToFile(replacement, url, target, journal)
+        assertArrayEquals(bytes, target.readBytes())
+        journal.writeText("incomplete")
+        target.writeBytes(ByteArray(bytes.size))
+        MultiThreadDownloader.downloadToFile(replacement, url, target, journal)
+        assertArrayEquals(bytes, target.readBytes())
+    }
+
+    @Test fun unvalidatedRangesFallBackToFullResponseAndDiscardCheckpoint() = runBlocking {
+        val journal = folder.newFile()
+        target.writeBytes(bytes)
+        val client = client { request, part ->
+            if (part == null) request.reply(byteArrayOf(11, 12))
+            else request.partial(part).newBuilder().removeHeader("ETag").build()
+        }
+        MultiThreadDownloader.downloadToFile(client, url, target, journal)
+        assertEquals(listOf("0-0", "full"), calls.toList())
+        assertFalse(journal.exists())
+        assertArrayEquals(byteArrayOf(11, 12), target.readBytes())
+    }
 }

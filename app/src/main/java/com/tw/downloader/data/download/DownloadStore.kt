@@ -5,21 +5,36 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.tw.downloader.data.download.MultiThreadDownloader.DownloadProgress
-import com.tw.downloader.data.model.MediaItem
 import com.tw.downloader.data.model.VideoStatus
+import com.tw.downloader.data.repository.DEFAULT_FOLDER
 import com.tw.downloader.data.repository.MediaRepository
 import com.tw.downloader.utils.FormatUtils
+import java.io.File
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.File
-import kotlin.coroutines.coroutineContext
 
-/** Downloads are private until complete; failed publication rolls back the MediaStore row. */
-internal class DownloadStore(private val context: Context, private val repo: MediaRepository) {
-    suspend fun saveVideo(item: MediaItem, report: suspend (DownloadProgress) -> Unit) {
+/** Keep resumable parts out of the cache. On publish failure remove only the row/document we just created. */
+internal class DownloadStore(
+    private val context: Context, private val repo: MediaRepository,
+    private val onPublished: (DownloadTask, Uri) -> Unit = { _, _ -> },
+) {
+    private val parts = context.noBackupFilesDir.resolve("transfers")
+
+    suspend fun discard(task: DownloadTask) = withContext(Dispatchers.IO) {
+        for (suffix in listOf(".part", ".ranges", ".ranges.tmp")) parts.resolve(task.token + suffix).delete()
+    }
+
+    suspend fun saveVideo(task: DownloadTask, report: suspend (DownloadProgress) -> Unit) = withContext(Dispatchers.IO) {
+        val item = task.item
+        // A crash between committing history and removing the task must not publish a second copy.
+        if (repo.historyDb.downloadedPath(item.id, item.urlCd) != null) return@withContext
+        val temp = parts.resolve(task.token + ".part")
         val extension = item.url.substringBefore('?').substringBefore('#').substringAfterLast('.').lowercase()
             .takeIf { it in setOf("mp4", "mov", "webm", "mkv", "m4v") } ?: "mp4"
         val mime = when (extension) {
@@ -29,17 +44,27 @@ internal class DownloadStore(private val context: Context, private val repo: Med
             else -> "video/mp4"
         }
         val name = "${FormatUtils.sanitizeFileName(item.id)}.$extension"
-        download(item.url, report) { temp ->
-            publish(temp, name, mime, "${Environment.DIRECTORY_MOVIES}/TwDownloader",
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI) { uri ->
-                repo.historyDb.recordVideoStatus(
-                    videoId = item.id, status = VideoStatus.DOWNLOADED, title = item.title,
-                    thumbnail = item.thumbnail, url = item.url, tweetUrl = item.tweetUrl,
-                    tweetAccount = item.tweetAccount, authorUrl = item.authorUrl, urlCd = item.urlCd,
-                    filePath = uri.toString(), duration = item.duration, pv = item.pv,
-                    favorite = item.favorite, postedAt = item.postedAt,
-                )
-            }
+        MultiThreadDownloader.downloadToFile(repo.getDownloadClient(), item.url, temp,
+            checkpoint = parts.resolve(task.token + ".ranges"),
+            reserveSpace = { remaining ->
+                check(StatFs(parts.path).availableBytes > remaining.coerceAtLeast(0L)) { "剩余存储空间不足" }
+            },
+        ) { report(it.copy(percent = it.percent.coerceAtMost(99))) }
+        if (task.folder.isEmpty()) {
+            val destination = context.getExternalFilesDir(null) ?: parts
+            check(StatFs(destination.path).availableBytes >= temp.length()) { "保存目录空间不足" }
+        }
+        val published = publish(temp, name, mime, DEFAULT_FOLDER, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, task.folder) { uri ->
+            repo.historyDb.recordVideoStatus(
+                videoId = item.id, status = VideoStatus.DOWNLOADED, title = item.title,
+                thumbnail = item.thumbnail, url = item.url, tweetUrl = item.tweetUrl,
+                tweetAccount = item.tweetAccount, authorUrl = item.authorUrl, urlCd = item.urlCd,
+                filePath = uri.toString(), duration = item.duration, pv = item.pv,
+                favorite = item.favorite, postedAt = item.postedAt,
+            )
+        }
+        withContext(Dispatchers.Main.immediate + kotlinx.coroutines.NonCancellable) {
+            onPublished(task, published)
         }
     }
 
@@ -76,16 +101,24 @@ internal class DownloadStore(private val context: Context, private val repo: Med
         }
     }
 
+    suspend fun publishNas(temp: File, name: String, folder: String) {
+        val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase())
+            ?: "video/mp4"
+        publish(temp, name, mime, DEFAULT_FOLDER, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, folder)
+    }
+
     private suspend fun publish(
         temp: File,
         name: String,
         mime: String,
         directory: String,
         collection: Uri,
+        folder: String = "",
         record: (Uri) -> Unit = {},
-    ) {
+    ): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
+            if (folder.isNotEmpty()) return@apply
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -102,7 +135,13 @@ internal class DownloadStore(private val context: Context, private val repo: Med
             }
         }
         coroutineContext.ensureActive()
-        val uri = checkNotNull(resolver.insert(collection, values)) { "创建文件失败" }
+        val uri = if (folder.isEmpty()) {
+            checkNotNull(resolver.insert(collection, values)) { "创建文件失败" }
+        } else {
+            val tree = Uri.parse(folder)
+            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            checkNotNull(DocumentsContract.createDocument(resolver, parent, mime, name)) { "无法写入所选文件夹" }
+        }
         try {
             checkNotNull(resolver.openOutputStream(uri)) { "无法打开输出流" }.use { output ->
                 temp.inputStream().use { input ->
@@ -116,13 +155,16 @@ internal class DownloadStore(private val context: Context, private val repo: Med
                 }
             }
             coroutineContext.ensureActive()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (folder.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val ready = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
                 check(resolver.update(uri, ready, null, null) == 1) { "未能保存文件" }
             }
             record(uri)
+            return uri
         } catch (failure: Exception) {
-            runCatching { resolver.delete(uri, null, null) }.onFailure(failure::addSuppressed)
+            runCatching {
+                if (folder.isEmpty()) resolver.delete(uri, null, null) else DocumentsContract.deleteDocument(resolver, uri)
+            }.onFailure(failure::addSuppressed)
             throw failure
         }
     }

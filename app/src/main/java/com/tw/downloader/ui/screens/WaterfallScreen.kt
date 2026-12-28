@@ -36,7 +36,8 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WaterfallScreen(vm: WaterfallViewModel, onNavigateToPlayer: (List<MediaItem>, Int) -> Unit) {
+fun WaterfallScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onDownloads: () -> Unit,
+                    onNavigateToPlayer: (List<MediaItem>, Int) -> Unit) {
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
@@ -58,8 +59,18 @@ fun WaterfallScreen(vm: WaterfallViewModel, onNavigateToPlayer: (List<MediaItem>
     LaunchedEffect(nearEnd, videos.size, vm.loading, vm.hasNext, query, selecting) {
         if (nearEnd && videos.isNotEmpty() && !selecting && query.isBlank()) vm.loadMore()
     }
+    LaunchedEffect(videos.size, selecting, query.isBlank()) { vm.refillIfNeeded() }
+    val heads = remember(videos) { videos.take(4).map { it.toVideoEntry() } }
+    DisposableEffect(vm) { onDispose { vm.stopPrefetch() } }
+    LaunchedEffect(heads, vm.loading, grid.isScrollInProgress, query) {
+        if (grid.isScrollInProgress || vm.loading || query.isNotBlank() || heads.isEmpty()) vm.stopPrefetch()
+        else if (grid.firstVisibleItemIndex == 0) {
+            kotlinx.coroutines.delay(400)
+            vm.prefetchVideos(heads)
+        }
+    }
     val scrollKey = "$range:$filters:$query"
-    var previous by rememberSaveable { mutableStateOf(scrollKey) }
+    var previous by remember { mutableStateOf(scrollKey) }
     LaunchedEffect(scrollKey) {
         if (previous != scrollKey) grid.scrollToItem(0)
         previous = scrollKey
@@ -85,9 +96,10 @@ fun WaterfallScreen(vm: WaterfallViewModel, onNavigateToPlayer: (List<MediaItem>
                 }
                 searching -> SearchHeader(query, "搜已加载的视频、ID 或 @作者", vm::updateSearchQuery, ::closeSearch)
                 else -> PageHeader("发现") {
-                    ToolButton(Icons.Rounded.Search, "搜索已加载的视频") { searching = true }
+                    ToolButton(Icons.Rounded.Search, "全局搜索", action = onSearch)
+                    ToolButton(Icons.Rounded.FilterList, "搜索已加载的视频") { searching = true }
                     ToolButton(Icons.Rounded.Tune, "筛选和排序", if (filtered) Accent else TextPrimary) { filtering = true }
-                    ToolButton(Icons.Rounded.Checklist, "批量下载", enabled = videos.isNotEmpty() && !vm.downloading) { vm.toggleSelectMode() }
+                    ToolButton(Icons.Rounded.Checklist, "批量下载", enabled = videos.isNotEmpty()) { vm.toggleSelectMode() }
                 }
             }
             if (!selecting && !searching) {
@@ -105,21 +117,7 @@ fun WaterfallScreen(vm: WaterfallViewModel, onNavigateToPlayer: (List<MediaItem>
                     items(filters.labels()) { (label, reset) -> FilterChipPill("$label  ×", true) { vm.applyFilters(reset) } }
                 }
             }
-            if (vm.downloading) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Downloading, null, tint = Accent)
-                    Text("批量下载  ${vm.batchPercent}%", style = MaterialTheme.typography.bodyMedium, color = TextPrimary,
-                        modifier = Modifier.weight(1f).padding(start = 8.dp))
-                    TextButton(onClick = { vm.stopBatch() }) { Text("停止", color = Error) }
-                }
-            } else if (vm.failedBatchCount > 0 && !selecting) {
-                Row(Modifier.fillMaxWidth().padding(start = pageGutter, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${vm.failedBatchCount} 个视频下载失败", color = Error, style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f))
-                    TextButton(onClick = vm::retryBatch) { Text("重试") }
-                    ToolButton(Icons.Rounded.Close, "关闭提示", TextTertiary, action = vm::dismissBatchFailures)
-                }
-            }
+            if (!selecting && vm.downloads.tasks.isNotEmpty()) DownloadShortcut(vm, onDownloads)
             PullToRefreshBox(isRefreshing = vm.loading && vm.items.isNotEmpty(), onRefresh = ::refresh,
                 modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
@@ -127,7 +125,7 @@ fun WaterfallScreen(vm: WaterfallViewModel, onNavigateToPlayer: (List<MediaItem>
                     vm.loadError.isNotEmpty() && vm.items.isEmpty() -> EmptyPanel(Icons.Rounded.CloudOff,
                         "暂时无法加载", vm.loadError, "重新加载", ::refresh)
                     videos.isEmpty() -> EmptyPanel(Icons.Rounded.SearchOff, "没有找到视频",
-                        if (filtered || query.isNotBlank()) "当前已加载的 ${vm.items.size} 条视频中没有匹配项" else "试试切换频道或刷新",
+                        if (filtered || query.isNotBlank()) "当前已加载的 ${vm.items.size} 条视频中没有匹配项" else "可在筛选中选择全部显示，或继续加载",
                         if (filtered || searching) "清空条件" else "刷新", {
                             if (filtered || searching) { closeSearch(); vm.applyFilters(FeedFilters()) } else refresh()
                         }) {
@@ -145,7 +143,7 @@ fun WaterfallScreen(vm: WaterfallViewModel, onNavigateToPlayer: (List<MediaItem>
                             val liked = vm.likes.isLiked(video)
                             val play = { onNavigateToPlayer(videos, index) }
                             val like = { vm.likes.toggle(video) }
-                            val select: (() -> Unit)? = if (vm.downloading) null else ({ vm.toggleSelect(item.id) })
+                            val select: (() -> Unit)? = { vm.toggleSelect(item.id) }
                             val more = { menuId = item.id }
                             if (index == 0 && spotlight) {
                                 val status = when {
@@ -197,6 +195,7 @@ private fun Spotlight(video: VideoEntry, range: FeedRange, liked: Boolean, onLik
     Box(Modifier.fillMaxWidth().height((width / 1.73f).coerceIn(176.dp, 288.dp)).clip(RoundedCornerShape(20.dp))
         .combinedClickable(onClickLabel = "播放", onClick = play, onLongClick = select, onLongClickLabel = "多选")) {
         VideoPoster(video.poster, Modifier.matchParentSize())
+        PosterPreview(video)
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(
             0f to Color.Black.copy(.25f), .32f to Color.Transparent, 1f to Color.Black.copy(.92f))))
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -234,7 +233,7 @@ private fun MoreResults(vm: WaterfallViewModel) {
             vm.loadingMore -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
             vm.hasNext -> TextButton(onClick = { vm.loadMore(isManualRetry = true) }) {
                 Text(when {
-                    vm.loadMoreError.isNotEmpty() -> "${vm.loadMoreError} · 重试"
+                    vm.loadMoreError.isNotEmpty() -> "${vm.loadMoreError} · 继续加载"
                     vm.searchQuery.isNotBlank() -> "加载下一页并搜索"
                     else -> "加载更多"
                 }, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -248,9 +247,10 @@ private fun MoreResults(vm: WaterfallViewModel) {
 private fun FeedMenu(vm: WaterfallViewModel, item: MediaItem, dismiss: () -> Unit) {
     val context = LocalContext.current
     ActionSheet(item.title.ifBlank { item.id }, dismiss) {
-        if (!item.downloaded && !vm.isBatchItem(item.id)) ActionRow(Icons.Rounded.Download,
-            if (vm.downloadProgress(item.id) != null) "取消下载" else "下载到本地") { vm.downloadSingle(item.toVideoEntry()); dismiss() }
-        if (!vm.downloading) ActionRow(Icons.Rounded.Checklist, "批量选择") { vm.toggleSelect(item.id); dismiss() }
+        SaveActions(vm, item.toVideoEntry(), dismiss)
+        if (!item.downloaded) ActionRow(Icons.Rounded.Download,
+            if (vm.downloadProgress(item.id) != null) "暂停下载" else "下载到本地") { vm.downloadSingle(item.toVideoEntry()); dismiss() }
+        ActionRow(Icons.Rounded.Checklist, "批量选择") { vm.toggleSelect(item.id); dismiss() }
         if (item.tweetAccount.isNotBlank()) {
             ActionRow(Icons.Rounded.PersonSearch, "只看 @${item.tweetAccount}") {
                 vm.applyFilters(vm.filters.copy(author = item.tweetAccount.trimStart('@'))); dismiss()
@@ -279,6 +279,9 @@ private fun FeedFilters.labels() = buildList {
     if (sort != WaterfallSort.DEFAULT) add(sort.label to copy(sort = WaterfallSort.DEFAULT))
     if (minDuration > 0) add("≥ ${minDuration}秒" to copy(minDuration = 0))
     if (author.isNotEmpty()) add("@$author" to copy(author = ""))
+    if (seenFilter != SeenFilter.WATCHED || seenPeriod != SeenPeriod.WEEK) {
+        add(seenFilter.label to copy(seenFilter = SeenFilter.WATCHED, seenPeriod = SeenPeriod.WEEK))
+    }
     if (onlyUndownloaded) add("未下载" to copy(onlyUndownloaded = false))
     if (onlyFollowed) add("已关注" to copy(onlyFollowed = false))
     if (showHidden) add("含隐藏" to copy(showHidden = false))
@@ -307,6 +310,16 @@ private fun FilterSheet(initial: FeedFilters, range: FeedRange, onDismiss: () ->
             group("最短时长") {
                 listOf(0, 10, 30, 60).forEach { seconds ->
                     FilterChipPill(if (seconds == 0) "不限" else "$seconds 秒", seconds == draft.minDuration) { draft = draft.copy(minDuration = seconds) }
+                }
+            }
+            group("观看状态 · 实际播放满 2 秒计为看过，进度达 90% 计为看完") {
+                SeenFilter.entries.forEach { filter ->
+                    FilterChipPill(filter.label, draft.seenFilter == filter) { draft = draft.copy(seenFilter = filter) }
+                }
+            }
+            if (draft.seenFilter != SeenFilter.ALL) group("去重周期") {
+                SeenPeriod.entries.forEach { period ->
+                    FilterChipPill(period.label, draft.seenPeriod == period) { draft = draft.copy(seenPeriod = period) }
                 }
             }
             group("显示范围") {

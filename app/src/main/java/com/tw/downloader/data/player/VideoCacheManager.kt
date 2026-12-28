@@ -1,129 +1,118 @@
 package com.tw.downloader.data.player
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
+import android.os.PowerManager
+import android.os.StatFs
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
+import com.tw.downloader.data.model.VideoEntry
+import com.tw.downloader.data.repository.MediaRepository
+import kotlinx.coroutines.*
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.coroutineContext
 
-/**
- * Disk cache for video heads & playback data so swiping to a pre-fetched video starts instantly.
- */
 @UnstableApi
 object VideoCacheManager {
-
-    private const val CACHE_MAX_BYTES = 1024L * 1024 * 1024 // 1GB LRU (single clips can be 50-180MB)
-    private const val PREFETCH_HEAD_BYTES = 3L * 1024 * 1024 // moov (~1MB) + initial mdat
-    private const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-        "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
-
-    @Volatile
-    private var instance: SimpleCache? = null
-
-    @Volatile
-    private var prefetchClient: OkHttpClient? = null
+    @Volatile private var instance: SimpleCache? = null
+    @Volatile private var prefetchClient: OkHttpClient? = null
 
     fun getCache(context: Context): SimpleCache {
         instance?.let { return it }
         return synchronized(this) {
             instance ?: SimpleCache(
                 File(context.applicationContext.cacheDir, "video_cache"),
-                LeastRecentlyUsedCacheEvictor(CACHE_MAX_BYTES),
+                LeastRecentlyUsedCacheEvictor(PrefetchPlan.cacheLimit(StatFs(context.cacheDir.path).availableBytes)),
                 StandaloneDatabaseProvider(context.applicationContext),
             ).also { instance = it }
         }
     }
 
-    fun createCacheDataSourceFactory(
-        context: Context,
-        playbackClient: OkHttpClient,
-    ): CacheDataSource.Factory {
-        val upstream = OkHttpDataSource.Factory(playbackClient).setUserAgent(DESKTOP_UA)
+    fun playbackFactory(context: Context, client: OkHttpClient, privateMode: Boolean): DataSource.Factory {
+        val upstream = OkHttpDataSource.Factory(client).setUserAgent(MediaRepository.DESKTOP_UA)
+        if (privateMode) return upstream
         return CacheDataSource.Factory()
             .setCache(getCache(context))
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
-    /**
-     * Prefetch first few MB of the given video URLs concurrently.
-     * Uses an isolated connection pool + dispatcher so prefetch never starves active playback.
-     */
+    private fun plan(context: Context, wifiOnly: Boolean, nas: Boolean): PrefetchPlan {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return PrefetchPlan.OFF
+        val battery = context.getSystemService(BatteryManager::class.java)
+        return PrefetchPlan.choose(
+            wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+            metered = cm.isActiveNetworkMetered,
+            downKbps = caps.linkDownstreamBandwidthKbps,
+            restricted = cm.restrictBackgroundStatus != ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+            lowPower = context.getSystemService(PowerManager::class.java).isPowerSaveMode ||
+                (!battery.isCharging && battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) in 0..20),
+            wifiOnly = wifiOnly, nas = nas, freeBytes = StatFs(context.cacheDir.path).availableBytes,
+        )
+    }
+
+    // Never cancel the foreground player's dispatcher or compete for its connection pool.
+    private fun isolated(client: OkHttpClient): OkHttpClient {
+        prefetchClient?.takeIf { it.proxy == client.proxy }?.let { return it }
+        return client.newBuilder()
+            .connectionPool(ConnectionPool(4, 2, TimeUnit.MINUTES))
+            .dispatcher(Dispatcher())
+            .connectTimeout(5, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS)
+            .build().also { prefetchClient = it }
+    }
+
     suspend fun prefetchHeads(
-        context: Context,
-        playbackClient: OkHttpClient,
-        urls: List<String>,
+        context: Context, client: OkHttpClient, videos: List<VideoEntry>, wifiOnly: Boolean,
+        nasFactory: DataSource.Factory?,
     ) = withContext(Dispatchers.IO) {
-        val targets = urls.filter { it.startsWith("http") }.distinct().take(3)
-        if (targets.isEmpty()) return@withContext
-
-        val base = prefetchClient
-        val client = if (base != null && base.proxy == playbackClient.proxy) {
-            base
-        } else {
-            playbackClient.newBuilder()
-                .connectionPool(ConnectionPool(4, 2, TimeUnit.MINUTES))
-                .dispatcher(Dispatcher().apply {
-                    maxRequests = 3
-                    maxRequestsPerHost = 3
-                })
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .build()
-                .also { prefetchClient = it }
-        }
-
+        val nas = nasFactory != null
+        val policy = plan(context, wifiOnly, nas)
+        if (policy == PrefetchPlan.OFF) return@withContext
+        val targets = videos.filter { !it.isLocal && it.isNas == nas && (nas || it.src.startsWith("http")) }
+            .distinctBy { it.src }.take(policy.count)
         val cache = getCache(context)
-        val factory = createCacheDataSourceFactory(context, client)
-
-        coroutineScope {
-            targets.map { url ->
+        val factory = nasFactory ?: playbackFactory(context, isolated(client), false)
+        // At most two simultaneous readers, even on a fast network. NAS uses its own authenticated factory.
+        targets.chunked(2).forEach { batch ->
+            if (policy != plan(context, wifiOnly, nas)) return@withContext
+            batch.map { video ->
                 async {
-                    // Skip URLs whose first 2.5MB are already contiguous in cache.
-                    if (cache.getCachedBytes(url, 0, PREFETCH_HEAD_BYTES - 512 * 1024) >=
-                        PREFETCH_HEAD_BYTES - 512 * 1024
-                    ) return@async
-
-                    val spec = DataSpec.Builder()
-                        .setUri(url)
-                        .setPosition(0)
-                        .setLength(PREFETCH_HEAD_BYTES)
-                        .build()
-                    val dataSource = factory.createDataSource()
+                    val key = if (nas) video.id else video.src
+                    if (cache.isCached(key, 0, policy.bytes)) return@async
+                    val spec = DataSpec.Builder().setUri(video.src).setKey(key).setLength(policy.bytes).build()
+                    val source = factory.createDataSource()
                     try {
-                        try {
-                            dataSource.open(spec)
+                        val job = coroutineContext.job
+                        runInterruptible {
+                            source.open(spec)
                             val buffer = ByteArray(64 * 1024)
-                            var remaining = PREFETCH_HEAD_BYTES
-                            while (remaining > 0) {
-                                coroutineContext.ensureActive()
-                                val n = dataSource.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-                                if (n == C.RESULT_END_OF_INPUT) break
-                                remaining -= n
+                            var left = policy.bytes
+                            while (left > 0) {
+                                job.ensureActive()
+                                val read = source.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                                if (read == C.RESULT_END_OF_INPUT) break
+                                left -= read
                             }
-                        } finally {
-                            try { dataSource.close() } catch (_: Exception) {}
                         }
-                    } catch (ce: kotlinx.coroutines.CancellationException) {
-                        throw ce
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
-                        // Best-effort prefetch; failures are ignored, playback fetches on demand.
+                        // Best effort; the foreground player retries on demand.
+                    } finally {
+                        runCatching { source.close() }
                     }
                 }
             }.awaitAll()

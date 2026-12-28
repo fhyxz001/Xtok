@@ -37,7 +37,7 @@ fun ProxyScreen(
     if (showDeleteDialog != null) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = null },
-            title = { Text("确认删除", color = PureWhite) },
+            title = { Text("确认删除", color = TextPrimary) },
             text = { Text("确定要删除该代理方案吗？", color = TextSecondary) },
             confirmButton = {
                 TextButton(onClick = {
@@ -90,7 +90,7 @@ fun ProxyScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("全局 HTTP 代理", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
+                        Text("全局 HTTP 代理", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                         Spacer(Modifier.height(2.dp))
                         Text("开启后接口请求、封面、视频播放与下载均走选中代理", fontSize = 11.5.sp, color = TextSecondary)
                     }
@@ -179,7 +179,7 @@ fun ProxyScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("代理方案", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = PureWhite)
+                    Text("代理方案", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
@@ -234,7 +234,7 @@ fun ProxyScreen(
                             Spacer(Modifier.width(12.dp))
 
                             Column(Modifier.weight(1f)) {
-                                Text(scheme.name, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = PureWhite)
+                                Text(scheme.name, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
                                 Text("${scheme.host}:${scheme.port}", fontSize = 12.sp, color = TextSecondary)
                             }
 

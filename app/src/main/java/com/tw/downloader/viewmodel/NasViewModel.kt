@@ -16,7 +16,8 @@ import com.tw.downloader.data.nas.NasSessions
 import com.tw.downloader.data.nas.NasSmbPool
 import com.tw.downloader.data.nas.NasStore
 import com.tw.downloader.data.nas.NasThumbnails
-import com.tw.downloader.data.nas.NasUrls
+import com.tw.downloader.data.nas.video
+import com.tw.downloader.data.nas.offlineFile
 import com.tw.downloader.data.nas.cacheKey
 import com.tw.downloader.data.nas.isVideoFileName
 import com.tw.downloader.data.nas.sourceKey
@@ -24,6 +25,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import java.net.ConnectException
@@ -32,6 +34,7 @@ import java.net.UnknownHostException
 
 class NasViewModel(app: Application) : AndroidViewModel(app) {
 
+    internal val media = NasLibrary(app as com.tw.downloader.TwApp, viewModelScope)
     private val store = NasStore(app)
     private var session: NasSession? = null
     private var loadJob: Job? = null
@@ -40,13 +43,17 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
     private val thumbJobs = mutableMapOf<String, Job>()
     private val thumbFailed = mutableSetOf<String>()
 
-    var connections by mutableStateOf(store.loadConnections())
+    var connections by mutableStateOf(emptyList<NasConnection>())
         private set
-
-    var selectedConnectionId by mutableStateOf(
-        store.loadSelectedId().takeIf { id -> connections.any { it.id == id } }
-            ?: connections.firstOrNull()?.id.orEmpty(),
-    )
+    var selectedConnectionId by mutableStateOf("")
+        private set
+    var readingConfig by mutableStateOf(false)
+        private set
+    var configError by mutableStateOf(false)
+        private set
+    var saving by mutableStateOf(false)
+        private set
+    var saveError by mutableStateOf("")
         private set
 
     var currentPath by mutableStateOf("")
@@ -73,12 +80,42 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
     val connection: NasConnection?
         get() = connections.firstOrNull { it.id == selectedConnectionId }
 
+    private val sources by androidx.compose.runtime.derivedStateOf { connections.associateBy { it.sourceKey() } }
+
+    internal fun canPlay(video: VideoEntry): Boolean {
+        if (!video.isNas) return true
+        val source = sources[video.nasSourceKey] ?: return false
+        return !source.needsPassword || media.cached(video)
+    }
+
     val playableEntries: List<NasEntry>
         get() = entries.filter { !it.isDirectory && isVideoFileName(it.name) }
 
     fun thumbKey(entry: NasEntry): String {
         val conn = connection ?: return ""
         return entry.cacheKey(conn)
+    }
+
+    init { loadConnections() }
+
+    fun loadConnections() {
+        if (readingConfig) return
+        readingConfig = true
+        configError = false
+        viewModelScope.launch {
+            try {
+                connections = withContext(Dispatchers.IO) { store.loadConnections() }
+                selectedConnectionId = store.loadSelectedId().takeIf { id -> connections.any { it.id == id } }
+                    ?: connections.firstOrNull()?.id.orEmpty()
+                if (loadedOnce && selectedConnectionId.isNotEmpty()) loadCurrent()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                configError = true
+            } finally {
+                readingConfig = false
+            }
+        }
     }
 
     fun ensureLoaded() {
@@ -128,6 +165,12 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
             entries = emptyList()
             return
         }
+        if (conn.needsPassword) {
+            loading = false
+            error = "请编辑此连接并重新输入密码"
+            entries = emptyList()
+            return
+        }
         // Session ownership stays on Main. Each transport handles its own IO and reconnect policy.
         loadJob = viewModelScope.launch {
             loading = true
@@ -149,46 +192,47 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun saveConnection(conn: NasConnection) {
-        val existed = connections.any { it.id == conn.id }
-        connections = if (existed) {
-            connections.map { if (it.id == conn.id) conn else it }
-        } else {
-            connections + conn
-        }
-        store.saveConnections(connections)
-        // SMB compares connection settings on next use. Do not close a newly opened session asynchronously.
-        if (existed && conn.protocol != NasProtocol.SMB) {
-            viewModelScope.launch(Dispatchers.IO) { NasSmbPool.close(conn.id) }
-        }
+    fun resetSaveError() { saveError = "" }
 
-        if (!existed) {
-            selectedConnectionId = conn.id
-            store.saveSelectedId(conn.id)
+    fun updateConnection(id: String, replacement: NasConnection?, onSaved: () -> Unit) {
+        if (saving || readingConfig || configError) return
+        val existed = connections.any { it.id == id }
+        val next = when {
+            replacement == null -> connections.filterNot { it.id == id }
+            existed -> connections.map { if (it.id == id) replacement else it }
+            else -> connections + replacement
         }
-        if (selectedConnectionId == conn.id) {
-            currentPath = ""
-            entries = emptyList()
-            error = ""
-            resetSession()
-            invalidateThumbnails()
-            loadCurrent()
-        }
-    }
-
-    fun deleteConnection(id: String) {
-        connections = connections.filterNot { it.id == id }
-        store.saveConnections(connections)
-        viewModelScope.launch(Dispatchers.IO) { NasSmbPool.close(id) }
-        if (selectedConnectionId == id) {
-            selectedConnectionId = connections.firstOrNull()?.id.orEmpty()
-            store.saveSelectedId(selectedConnectionId)
-            currentPath = ""
-            entries = emptyList()
-            error = ""
-            resetSession()
-            invalidateThumbnails()
-            loadCurrent()
+        saving = true
+        saveError = ""
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { store.saveConnections(next, setOf(id)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                saveError = "无法安全保存连接，请解锁设备后重试。也可以关闭保存密码。"
+                return@launch
+            } finally {
+                saving = false
+            }
+            val old = connections.find { it.id == id }
+            if (old != null && old.sourceKey() != replacement?.sourceKey()) {
+                if (media.archive.target?.source == old.sourceKey()) media.archive.configure(null)
+            }
+            connections = next
+            if (replacement?.protocol != NasProtocol.SMB) {
+                viewModelScope.launch(Dispatchers.IO) { NasSmbPool.close(id) }
+            }
+            if (!existed || selectedConnectionId == id) {
+                selectedConnectionId = replacement?.id ?: next.firstOrNull()?.id.orEmpty()
+                store.saveSelectedId(selectedConnectionId)
+                currentPath = ""
+                entries = emptyList()
+                resetSession()
+                invalidateThumbnails()
+                loadCurrent()
+            }
+            onSaved()
         }
     }
 
@@ -196,10 +240,13 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
         if (entry.isDirectory) return
         val conn = connection ?: return
         val key = entry.cacheKey(conn)
+        val offline = key in media[conn].offline
+        if (conn.needsPassword && !offline) return
         if (key in thumbPaths || key in thumbFailed || key in thumbJobs) return
         thumbJobs[key] = viewModelScope.launch {
             try {
-                val meta = NasThumbnails.load(getApplication(), conn, entry)
+                val meta = NasThumbnails.load(getApplication(), conn, entry,
+                    getApplication<Application>().offlineFile(key).takeIf { offline })
                 ensureActive()
                 if (meta?.posterPath != null) thumbPaths = thumbPaths + (key to meta.posterPath)
                 if (meta != null && meta.durationMs > 0) durationsMs = durationsMs + (key to meta.durationMs)
@@ -217,18 +264,7 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
     fun videoEntry(entry: NasEntry): VideoEntry? {
         val conn = connection ?: return null
         val key = entry.cacheKey(conn)
-        return VideoEntry(
-            id = "nas:$key",
-            src = when (conn.protocol) {
-                NasProtocol.WEBDAV -> NasUrls.webdavFileUrl(conn, entry.path)
-                NasProtocol.SMB -> NasUrls.smbUri(conn, entry.path)
-            },
-            poster = thumbPaths[key].orEmpty(),
-            title = entry.name,
-            durationSec = durationsMs[key]?.let { (it / 1000L).coerceAtLeast(1L) },
-            isNas = true,
-            nasSourceKey = conn.sourceKey(),
-        )
+        return entry.video(conn, thumbPaths[key].orEmpty(), durationsMs[key])
     }
 
     private fun resetSession() {
@@ -238,6 +274,7 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun invalidateThumbnails() {
+        loadGeneration++
         thumbJobs.values.toList().forEach { it.cancel() }
         thumbJobs.clear()
         thumbFailed.clear()
@@ -248,11 +285,10 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
     private fun friendlyError(e: Exception): String {
         val message = e.message.orEmpty()
         return when {
-            message.contains("认证", ignoreCase = true) -> message
+            message.contains("认证") || message.contains("LOGON_FAILURE") -> "认证失败，请检查用户名和密码"
             e is SocketTimeoutException || message.contains("timeout", ignoreCase = true) -> "连接超时，请检查主机和端口"
-            e is UnknownHostException -> "找不到主机：${e.message.orEmpty()}"
+            e is UnknownHostException -> "找不到主机，请检查 NAS 地址"
             e is ConnectException -> "无法连接，请检查 NAS 地址和端口"
-            message.isNotBlank() -> message.take(160)
             else -> "读取失败，请重试"
         }
     }

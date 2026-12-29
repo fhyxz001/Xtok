@@ -147,7 +147,6 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
                             Text(highlight(detail.joinToString(" · "), words), maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodySmall, color = TextTertiary)
                         }
-                        ToolButton(Icons.Rounded.BookmarkBorder, "收藏到合集") { vm.collecting = video }
                     }
                 }
             }

@@ -23,7 +23,7 @@ internal class PlaybackStore(context: Context) {
         private set
 
     init {
-        history.incognito = prefs.getBoolean("incognito", false)
+        history.incognito = false
         history.setPersistence(prefs.getBoolean("persist", true))
         CoroutineScope(Dispatchers.Main.immediate).launch {
             if (history.persistent) {

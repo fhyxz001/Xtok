@@ -266,7 +266,6 @@ private fun ColumnScope.ClipRanking(
         val media = vm.withHistory(clip.toMediaItem())
         val video = media.toVideoEntry()
         ActionSheet(media.title, { menu = null }) {
-            SaveActions(vm, video) { menu = null }
             if (!media.downloaded) {
                 ActionRow(
                     Icons.Rounded.Download,

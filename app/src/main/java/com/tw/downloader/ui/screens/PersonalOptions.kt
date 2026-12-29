@@ -65,15 +65,6 @@ internal fun PersonalOptions(vm: WaterfallViewModel) {
         Text("仅用于「推荐」频道，参考喜欢、收藏、下载、看完和快速划过的作者，不上传偏好。",
             Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
         ActionRow(Icons.Rounded.RestartAlt, "清除推荐偏好") { option = Option.RESET }
-        ActionRow(Icons.Rounded.Lock, "应用锁", detail = if (settings.locked) "离开 30 秒后锁定" else "关闭") {
-            (context as? MainActivity)?.changeLock()
-        }
-        val forceSecure = settings.locked && Build.VERSION.SDK_INT < 33
-        ActionRow(Icons.Rounded.Screenshot, "禁止截图和投屏", detail = when {
-            forceSecure -> "随应用锁开启"
-            settings.secure -> "开启"
-            else -> "关闭"
-        }) { if (!forceSecure) settings.preventCapture(!settings.secure) }
         ActionRow(Icons.Rounded.Backup, "数据备份与恢复", detail = if (busy) "处理中…" else "JSON") {
             if (!busy) option = Option.BACKUP
         }

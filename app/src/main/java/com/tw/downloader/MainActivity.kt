@@ -125,20 +125,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        gated = settings.locked
+        gated = false
         openDownloads = savedInstanceState == null && intent.action == DownloadService.OPEN
         enableEdgeToEdge()
         setContent {
             TwTheme(settings.theme) {
                 val light = Background.luminance() > .5f
-                val lock = settings.locked
-                val secure = settings.secure || (lock && Build.VERSION.SDK_INT < 33) || gated
-                DisposableEffect(light, lock, secure) {
+                DisposableEffect(light) {
                     val style = if (light) SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT) else SystemBarStyle.dark(Color.TRANSPARENT)
                     enableEdgeToEdge(style, style)
-                    if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!lock && !secure)
-                    if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(true)
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     onDispose { }
                 }
                 if (gated) {

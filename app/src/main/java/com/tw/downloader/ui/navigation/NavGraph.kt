@@ -3,6 +3,7 @@ package com.tw.downloader.ui.navigation
 import android.Manifest
 import android.app.Activity
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,8 +18,13 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -26,7 +32,9 @@ import com.tw.downloader.ui.components.ActionSheet
 import com.tw.downloader.ui.components.ActionRow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -46,6 +54,8 @@ import com.tw.downloader.ui.components.MainTab
 import com.tw.downloader.ui.components.PreviewHost
 import com.tw.downloader.ui.screens.*
 import com.tw.downloader.ui.theme.Background
+import com.tw.downloader.ui.theme.BackgroundElevated
+import com.tw.downloader.ui.theme.TextPrimary
 import com.tw.downloader.viewmodel.NasViewModel
 import com.tw.downloader.viewmodel.PlaybackQueue
 import com.tw.downloader.viewmodel.WaterfallViewModel
@@ -124,7 +134,7 @@ fun TwNavGraph(navController: NavHostController) {
     fun library() { navController.navigate(Routes.LIBRARY) }
     fun search() { navController.navigate(Routes.SEARCH) }
 
-    vm.collecting?.let { CollectionPicker(vm, it) }
+    vm.collecting = null
     LaunchedEffect(vm.library.error) {
         if (vm.library.error.isNotBlank()) { vm.showToast(vm.library.error); vm.library.error = "" }
     }
@@ -200,25 +210,21 @@ fun TwNavGraph(navController: NavHostController) {
         }
     }
     fun nas() { if (currentRoute != Routes.NAS) navController.navigate(Routes.NAS) }
-    quickActions?.let { quick ->
+    if (quickActions == true) {
         val dismiss = { quickActions = null }
-        ActionSheet(if (quick) "快捷操作" else "我的菜单", dismiss) {
+        ActionSheet("快捷操作", dismiss) {
             val current = if (currentRoute == Routes.HOME) vm.items.find { it.id == vm.home.currentId } else null
-            if (quick && current != null) {
-                ActionRow(Icons.Rounded.BookmarkAdd, "收藏当前视频到合集") { dismiss(); vm.collecting = current.toVideoEntry() }
+            if (current != null) {
                 if (!current.downloaded) ActionRow(Icons.Rounded.Download,
                     if (vm.downloadProgress(current.id) == null) "下载当前视频" else "暂停当前下载") {
                     dismiss(); vm.downloadSingle(current.toVideoEntry())
                 }
             }
-            if (!quick) ActionRow(Icons.Rounded.GridView, "发现与数据源") { dismiss(); switchTab(MainTab.DISCOVER) }
             ActionRow(Icons.Rounded.FileDownload, "下载管理") { dismiss(); downloads() }
-            ActionRow(Icons.Rounded.Star, "我的收藏") { dismiss(); library() }
             ActionRow(Icons.Rounded.Dns, "NAS 视频") { dismiss(); nas() }
-            if (quick && !nasVm.readingConfig && !nasVm.configError) ActionRow(Icons.Rounded.AddToDrive, "添加 NAS 连接") {
+            if (!nasVm.readingConfig && !nasVm.configError) ActionRow(Icons.Rounded.AddToDrive, "添加连接") {
                 dismiss(); editingConnection = null; nasVm.resetSaveError(); navController.navigate(Routes.NAS_EDIT)
             }
-            if (!quick) ActionRow(Icons.Rounded.Settings, "设置") { dismiss(); navController.navigate(Routes.SETTINGS) }
         }
     }
     val showBottomBar = currentRoute in setOf(Routes.HOME, Routes.WATERFALL, Routes.LOCAL, Routes.NAS, Routes.MANAGER) &&
@@ -557,6 +563,68 @@ fun TwNavGraph(navController: NavHostController) {
             ) + fadeOut(tween(180)),
         ) {
             AppBottomBar(currentRoute, onCreate = { quickActions = true }, onSelect = ::switchTab)
+        }
+
+        val drawerOpen = quickActions == false
+        val dismissDrawer = { quickActions = null }
+        BackHandler(enabled = drawerOpen) { dismissDrawer() }
+        AnimatedVisibility(
+            visible = drawerOpen,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(180)),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = dismissDrawer,
+                    ),
+            )
+        }
+        AnimatedVisibility(
+            visible = drawerOpen,
+            modifier = Modifier.align(Alignment.CenterStart),
+            enter = slideInHorizontally(
+                initialOffsetX = { -it },
+                animationSpec = tween(260, easing = AppEaseOut),
+            ),
+            exit = slideOutHorizontally(
+                targetOffsetX = { -it },
+                animationSpec = tween(220),
+            ),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(0.76f)
+                    .widthIn(max = 320.dp)
+                    .background(BackgroundElevated, RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp))
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .padding(vertical = 16.dp),
+            ) {
+                Text(
+                    "我的菜单",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = TextPrimary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                )
+                HorizontalDivider(color = TextPrimary.copy(alpha = 0.08f), modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                ActionRow(Icons.Rounded.GridView, "发现与数据源") { dismissDrawer(); switchTab(MainTab.DISCOVER) }
+                ActionRow(Icons.Rounded.FileDownload, "下载管理") { dismissDrawer(); downloads() }
+                ActionRow(Icons.Rounded.Dns, "NAS 视频") { dismissDrawer(); nas() }
+                Spacer(Modifier.weight(1f))
+                HorizontalDivider(color = TextPrimary.copy(alpha = 0.08f), modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                ActionRow(Icons.Rounded.Settings, "设置") { dismissDrawer(); navController.navigate(Routes.SETTINGS) }
+            }
         }
     }
 }

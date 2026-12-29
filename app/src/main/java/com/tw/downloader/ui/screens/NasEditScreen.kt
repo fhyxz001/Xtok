@@ -41,7 +41,7 @@ fun NasEditScreen(
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var protocol by remember { mutableStateOf(existing?.protocol ?: NasProtocol.WEBDAV) }
     var host by remember { mutableStateOf(existing?.host ?: "") }
-    var port by remember { mutableStateOf((existing?.port ?: 80).toString()) }
+    var port by remember { mutableStateOf((existing?.port ?: 5005).toString()) }
     var useTls by remember { mutableStateOf(existing?.useTls ?: false) }
     var basePath by remember { mutableStateOf(existing?.basePath ?: "") }
     var username by remember { mutableStateOf(existing?.username ?: "") }
@@ -57,9 +57,9 @@ fun NasEditScreen(
         if (next == protocol) return
         val currentPort = port.trim()
         when (next) {
-            NasProtocol.SMB -> if (currentPort.isEmpty() || currentPort in listOf("80", "443", "5244")) port = "445"
-            NasProtocol.OPENLIST -> if (currentPort.isEmpty() || currentPort in listOf("80", "443", "445")) port = if (useTls) "443" else "5244"
-            NasProtocol.WEBDAV -> if (currentPort.isEmpty() || currentPort in listOf("445", "5244")) port = if (useTls) "443" else "80"
+            NasProtocol.SMB -> if (currentPort.isEmpty() || currentPort in listOf("80", "443", "5005", "5244")) port = "445"
+            NasProtocol.OPENLIST -> if (currentPort.isEmpty() || currentPort in listOf("80", "443", "445", "5005")) port = if (useTls) "443" else "5244"
+            NasProtocol.WEBDAV -> if (currentPort.isEmpty() || currentPort in listOf("80", "445", "5244")) port = if (useTls) "443" else "5005"
         }
         protocol = next
         errorMsg = ""
@@ -88,7 +88,7 @@ fun NasEditScreen(
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
         topBar = {
             Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
-                com.tw.downloader.ui.components.SubpageHeader(if (existing != null) "编辑 NAS" else "添加 NAS") { if (!saving) onBack() }
+                com.tw.downloader.ui.components.SubpageHeader(if (existing != null) "编辑连接" else "添加连接") { if (!saving) onBack() }
             }
         },
     ) { padding ->
@@ -136,7 +136,7 @@ fun NasEditScreen(
                 placeholder = when (protocol) {
                     NasProtocol.SMB -> "445"
                     NasProtocol.OPENLIST -> if (useTls) "443" else "5244"
-                    NasProtocol.WEBDAV -> if (useTls) "443" else "80"
+                    NasProtocol.WEBDAV -> if (useTls) "443" else "5005"
                 },
                 keyboardType = KeyboardType.Number,
             )
@@ -151,8 +151,8 @@ fun NasEditScreen(
                         .clickable {
                             useTls = !useTls
                             val p = port.trim()
-                            if (p == "80" || p == "443" || p == "5244") {
-                                port = if (useTls) "443" else if (protocol == NasProtocol.OPENLIST) "5244" else "80"
+                            if (p == "80" || p == "443" || p == "5005" || p == "5244") {
+                                port = if (useTls) "443" else if (protocol == NasProtocol.OPENLIST) "5244" else "5005"
                             }
                         }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -165,8 +165,8 @@ fun NasEditScreen(
                         onCheckedChange = { checked ->
                             useTls = checked
                             val p = port.trim()
-                            if (p == "80" || p == "443" || p == "5244") {
-                                port = if (checked) "443" else if (protocol == NasProtocol.OPENLIST) "5244" else "80"
+                            if (p == "80" || p == "443" || p == "5005" || p == "5244") {
+                                port = if (checked) "443" else if (protocol == NasProtocol.OPENLIST) "5244" else "5005"
                             }
                         },
                         colors = SwitchDefaults.colors(checkedTrackColor = Accent),

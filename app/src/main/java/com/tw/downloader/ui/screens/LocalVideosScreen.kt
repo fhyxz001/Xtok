@@ -104,7 +104,6 @@ fun LocalVideosScreen(vm: WaterfallViewModel, onDownloads: () -> Unit, onLibrary
     }
     menu?.let { item ->
         ActionSheet(item.displayName, { menu = null }) {
-            SaveActions(vm, item.toVideoEntry(vm.localThumbOverrides[item.uri].orEmpty())) { menu = null }
             ActionRow(Icons.Rounded.Image, "更换封面") {
                 menu = null
                 replaceId = item.id
@@ -137,7 +136,6 @@ fun LocalVideosScreen(vm: WaterfallViewModel, onDownloads: () -> Unit, onLibrary
                     item { FilterChipPill("NAS", false, onNas) }
                     item { FilterChipPill("全部视频", vm.localFolder == null) { vm.filterFolder(null) } }
                     item { FilterChipPill(vm.localFolder?.let(::folderName) ?: "文件夹", vm.localFolder != null) { folders = true } }
-                    item { FilterChipPill("收藏", false, onLibrary) }
                     item { FilterChipPill("查找重复", false, onDuplicates) }
                 }
                 if (vm.unavailableFolders.isNotEmpty()) TextButton(onClick = { folders = true }) { Text("有文件夹无法访问，请重新授权", color = Amber) }

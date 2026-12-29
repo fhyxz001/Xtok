@@ -106,7 +106,6 @@ private fun ProfileHeader(vm: WaterfallViewModel, search: () -> Unit, library: (
                     color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
             }
             ToolButton(Icons.Rounded.Search, "全局搜索", action = search)
-            if (compact) ToolButton(Icons.Rounded.Star, "我的收藏", action = library)
             ToolButton(Icons.Rounded.Menu, "打开设置", action = settings)
         }
         if (!compact) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp)) {
@@ -119,7 +118,6 @@ private fun ProfileHeader(vm: WaterfallViewModel, search: () -> Unit, library: (
             }
             stat("关注", vm.follows.size) { select(LibraryTab.AUTHORS) }
             stat("喜欢", vm.likes.records.size) { select(LibraryTab.LIKES) }
-            stat("收藏", favorites, library)
             stat("已下载", vm.historyStats.downloaded) { select(LibraryTab.HISTORY) }
         }
     }
@@ -380,11 +378,6 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
             item {
                 Column(Modifier.background(Surface, posterShape)) {
                     val history = vm.playbackHistory
-                    ActionRow(Icons.Rounded.VisibilityOff, "无痕模式", detail = if (history.incognito) "开启" else "关闭") {
-                        vm.setIncognito(!history.incognito)
-                    }
-                    Text("开启后不新增搜索记录、播放记录、续播进度或已看标记，不预加载或缓存视频。已有记录和主动下载不受影响。",
-                        style = MaterialTheme.typography.bodySmall, color = TextTertiary, modifier = Modifier.padding(horizontal = 20.dp))
                     ActionRow(Icons.Rounded.History, "播放历史", detail = if (history.persistent) "保存在此设备" else "仅本次使用") {
                         if (history.persistent) disablePersistence = true else vm.playbackStore.setPersistence(true)
                     }

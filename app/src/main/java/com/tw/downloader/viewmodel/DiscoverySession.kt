@@ -45,7 +45,7 @@ internal class DiscoverySession(
 
     var source by mutableStateOf(DiscoverySource.PEKTINO)
         private set
-    var accepted by mutableStateOf(false)
+    var accepted by mutableStateOf(true)
         private set
 
     // TwiClip state
@@ -147,7 +147,6 @@ internal class DiscoverySession(
 
     fun close() {
         select(DiscoverySource.PEKTINO)
-        accepted = false
         clipCache.clear()
         idolCache.clear()
         iwaraCache.clear()

@@ -150,7 +150,6 @@ internal fun NasScreen(
             ActionSheet(entry.name, { more = null }) {
                 Text("/${entry.path} · ${FormatUtils.fmtFileSize(entry.size)}", color = TextSecondary,
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp))
-                ActionRow(Icons.Rounded.BookmarkBorder, "收藏到合集") { more = null; vm.videoEntry(entry)?.let(onCollect) }
                 if (media.ready && !media.busy) {
                     ActionRow(Icons.Rounded.OfflinePin, if (cached) "移除离线副本" else "离线缓存") {
                         more = null

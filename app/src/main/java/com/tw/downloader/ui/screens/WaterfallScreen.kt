@@ -258,7 +258,6 @@ private fun MoreResults(vm: WaterfallViewModel) {
 internal fun FeedMenu(vm: WaterfallViewModel, item: MediaItem, idol: Boolean = false, dismiss: () -> Unit) {
     val context = LocalContext.current
     ActionSheet(item.title.ifBlank { item.id }, dismiss) {
-        SaveActions(vm, item.toVideoEntry(), dismiss)
         if (!item.downloaded) ActionRow(Icons.Rounded.Download,
             if (vm.downloadProgress(item.id) != null) "暂停下载" else "下载到本地") { vm.downloadSingle(item.toVideoEntry()); dismiss() }
         if (!idol) ActionRow(Icons.Rounded.Checklist, "批量选择") { vm.toggleSelect(item.id); dismiss() }

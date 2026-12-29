@@ -146,8 +146,6 @@ internal fun BoxScope.ShortVideoControls(
                 if (clip.clipId in vm.discovery.resolvingClipIds) "查询中" else "原帖") { vm.discovery.resolveClipSource(clip, vm::showToast) }
             else if (source != null) RailButton(ImageVector.vectorResource(R.drawable.ic_comment), "查询原帖与评论",
                 if (entry.id in vm.resolvingSourceIds) "查询中" else "原帖") { vm.resolveSource(source) }
-            RailButton(Icons.Rounded.Star, if (starred) "取消收藏" else "收藏", if (starred) "已收藏" else "收藏",
-                if (starred) Gold else PureWhite, onLongClick = { vm.collecting = entry }) { vm.library.toggle(FAVORITES, entry) }
             if (share != null) RailButton(ImageVector.vectorResource(R.drawable.ic_send), "分享视频链接", "分享") {
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, share)
                 runCatching { context.startActivity(Intent.createChooser(intent, "分享视频")) }

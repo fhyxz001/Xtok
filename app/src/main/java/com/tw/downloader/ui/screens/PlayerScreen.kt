@@ -88,6 +88,7 @@ fun PlayerScreen(
     nasConnections: List<NasConnection> = emptyList(),
     offlineUri: suspend (VideoEntry) -> String? = { null },
     shuffled: Boolean = false,
+    idolQueue: Boolean = false,
     onBack: () -> Unit,
     onNeedMore: () -> Unit = {},
 ) {
@@ -125,6 +126,7 @@ fun PlayerScreen(
     var ended by remember { mutableStateOf<String?>(null) }
     var buffering by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var expiredUrl by remember { mutableStateOf<String?>(null) }
     var slow by remember { mutableStateOf(false) }
     var resumeHint by remember { mutableStateOf("") }
     val bursts = remember { mutableStateListOf<HeartBurst>() }
@@ -244,6 +246,9 @@ fun PlayerScreen(
             }
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
+                if (idolQueue && state == Player.STATE_READY && exoPlayer.currentMediaItem?.mediaId == currentVideo.likeKey) {
+                    vm.discovery.idolReady(currentVideo.src, exoPlayer.duration)
+                }
                 ended = if (state == Player.STATE_ENDED) exoPlayer.currentMediaItem?.mediaId else null
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -255,6 +260,10 @@ fun PlayerScreen(
                     generateSequence<Throwable>(failure) { it.cause }.filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
                         .any { it.responseCode == 404 || it.responseCode == 410 }
                 val key = currentVideo.likeKey
+                if (idolQueue && missing && exoPlayer.currentMediaItem?.mediaId == key) {
+                    vm.discovery.idolMissing(currentVideo.src)
+                    expiredUrl = currentVideo.src
+                }
                 if (!privateMode && missing && exoPlayer.currentMediaItem?.mediaId == key) {
                     vm.library.update { it.availability(key, true) }
                 }
@@ -320,6 +329,7 @@ fun PlayerScreen(
     }
     LaunchedEffect(exoPlayer, request) {
         prepared = false
+        expiredUrl = null
         exoPlayer.pause()
         rendered = null
         ended = null
@@ -361,6 +371,12 @@ fun PlayerScreen(
         if (!entry.isLocal && !entry.isNas && page >= videos.size - 4) onNeedMore()
     }
     val nextPage = remember(page, videos.size, mode) { mode.next(page, videos.size) }
+    LaunchedEffect(expiredUrl, visible, panel, page) {
+        if (expiredUrl != entry.src || !visible || panel != null) return@LaunchedEffect
+        snapshotFlow { pager.isScrollInProgress }.first { !it }
+        val next = (page + 1 until videos.size).firstOrNull { videos[it].src !in vm.discovery.unavailable }
+        if (next != null && pager.settledPage == page) pager.scrollToPage(next)
+    }
     LaunchedEffect(entry.src, videos.size, visible, panel, rendered, scrolling, buffering, error, nextPage) {
         vm.stopPrefetch()
         if (!visible || panel != null || scrolling || buffering || rendered != entry.likeKey || error.isNotEmpty() ||

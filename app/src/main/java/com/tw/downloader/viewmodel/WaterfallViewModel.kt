@@ -68,6 +68,8 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Remote feed state ──
     private var history by mutableStateOf(HistorySnapshot())
+    internal val discovery = DiscoverySession(viewModelScope, repo.twiClip::load)
+    internal fun withHistory(item: MediaItem) = history.enrich(item)
     private val feed: FeedPager = FeedPager(
         scope = viewModelScope,
         fetch = { query, page ->
@@ -99,6 +101,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     internal val playbackHistory = playbackStore.history
     fun setIncognito(enabled: Boolean) {
         prefetchJob?.cancel()
+        discovery.close()
         searchQuery = ""
         localSearchQuery = ""
         playbackStore.setIncognito(enabled)
@@ -520,7 +523,8 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
             !it.isLocal && !it.isNas && !isDownloaded(it.id, it.urlCd) && it.id.isNotBlank() &&
                 it.src.isNotBlank() && downloads[it.id] == null
         }.map { entry ->
-            current[entry.id] ?: MediaItem(
+            // A matching tweet in the Pektino feed may point to a different video or rendition.
+            current[entry.id]?.takeIf { it.url == entry.src } ?: MediaItem(
                 id = entry.id, url = entry.src, thumbnail = entry.poster, title = entry.title,
                 duration = entry.durationSec, favorite = entry.favorite, pv = entry.pv,
                 commentCount = entry.commentCount, postedAt = entry.postedAt, tweetUrl = entry.tweetUrl,
@@ -752,6 +756,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 thumbJob?.cancelAndJoin()
                 val app = getApplication<Application>()
                 app.imageLoader.memoryCache?.clear()
+                discovery.close()
                 localThumbOverrides.clear()
                 withContext(Dispatchers.IO) {
                     VideoCacheManager.clearCache(app)

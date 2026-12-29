@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tw.downloader.data.model.*
+import com.tw.downloader.data.repository.DiscoverySource
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
@@ -37,8 +38,13 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WaterfallScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onDownloads: () -> Unit,
+                    onIdolPlayer: (List<MediaItem>, Int) -> Unit,
                     onNavigateToPlayer: (List<MediaItem>, Int) -> Unit) {
     val grid = rememberLazyGridState()
+    if (vm.discovery.source != DiscoverySource.PEKTINO) {
+        AlternativeSources(vm, onDownloads, onIdolPlayer)
+        return
+    }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     var searching by rememberSaveable { mutableStateOf(vm.searchQuery.isNotEmpty()) }
@@ -103,6 +109,7 @@ fun WaterfallScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onDownloads: (
                 }
             }
             if (!selecting && !searching) {
+                SourceTabs(vm.discovery)
                 SectionTabs(FeedRange.entries.map { it.label }, range.ordinal) { index ->
                     val next = FeedRange.entries[index]
                     if (range == next) {
@@ -244,21 +251,27 @@ private fun MoreResults(vm: WaterfallViewModel) {
 }
 
 @Composable
-private fun FeedMenu(vm: WaterfallViewModel, item: MediaItem, dismiss: () -> Unit) {
+internal fun FeedMenu(vm: WaterfallViewModel, item: MediaItem, idol: Boolean = false, dismiss: () -> Unit) {
     val context = LocalContext.current
     ActionSheet(item.title.ifBlank { item.id }, dismiss) {
         SaveActions(vm, item.toVideoEntry(), dismiss)
         if (!item.downloaded) ActionRow(Icons.Rounded.Download,
             if (vm.downloadProgress(item.id) != null) "暂停下载" else "下载到本地") { vm.downloadSingle(item.toVideoEntry()); dismiss() }
-        ActionRow(Icons.Rounded.Checklist, "批量选择") { vm.toggleSelect(item.id); dismiss() }
+        if (!idol) ActionRow(Icons.Rounded.Checklist, "批量选择") { vm.toggleSelect(item.id); dismiss() }
         if (item.tweetAccount.isNotBlank()) {
-            ActionRow(Icons.Rounded.PersonSearch, "只看 @${item.tweetAccount}") {
+            if (!idol) ActionRow(Icons.Rounded.PersonSearch, "只看 @${item.tweetAccount}") {
                 vm.applyFilters(vm.filters.copy(author = item.tweetAccount.trimStart('@'))); dismiss()
             }
             val followed = item.authorRelation == AuthorRelation.FOLLOW
             ActionRow(Icons.Rounded.PersonAdd, if (followed) "取消关注" else "关注作者") {
                 vm.setAuthorRelation(item.tweetAccount, if (followed) AuthorRelation.NONE else AuthorRelation.FOLLOW); dismiss()
             }
+            if (idol) ActionRow(Icons.Rounded.Block, "屏蔽作者") {
+                vm.setAuthorRelation(item.tweetAccount, AuthorRelation.BLOCK); dismiss()
+            }
+        }
+        if (idol) ActionRow(Icons.Rounded.Flag, "举报或申请移除") {
+            openExternalUrl(context, DiscoverySource.TWI_IDOL.terms); dismiss()
         }
         if (FormatUtils.safeHttpUrl(item.tweetUrl) != null) ActionRow(Icons.AutoMirrored.Rounded.OpenInNew, "打开原帖") {
             openExternalUrl(context, item.tweetUrl); dismiss()

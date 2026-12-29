@@ -13,6 +13,7 @@ internal sealed class PlaybackQueue(val start: Int, val shuffled: Boolean = fals
         val videos = if (shuffle) items.distinctBy { it.likeKey }.shuffled() else items
     }
     class Saved(val videos: List<VideoEntry>, start: Int, shuffled: Boolean = false) : PlaybackQueue(start, shuffled)
+    class Idol(val videos: List<VideoEntry>, start: Int) : PlaybackQueue(start)
     class Feed(val ids: List<String>, start: Int) : PlaybackQueue(start) {
         // Sorting a new page by duration or popularity must not move the video under the user's finger.
         fun extend(visible: List<MediaItem>): Feed {

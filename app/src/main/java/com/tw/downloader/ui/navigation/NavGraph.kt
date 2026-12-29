@@ -217,6 +217,9 @@ fun TwNavGraph(navController: NavHostController) {
                 ) {
                     WaterfallScreen(
                         vm = vm, onSearch = ::search, onDownloads = ::downloads,
+                        onIdolPlayer = { items, index ->
+                            openPlayer(PlaybackQueue.Idol(items.map { it.toVideoEntry() }, index))
+                        },
                         onNavigateToPlayer = { visibleList, index ->
                             openPlayer(PlaybackQueue.Feed(visibleList.map { it.id }, index))
                         },
@@ -349,6 +352,7 @@ fun TwNavGraph(navController: NavHostController) {
                         onDispose { if (queue === latestSession) queue = null }
                     }
                     val playerVideos = when (session) {
+                        is PlaybackQueue.Idol -> session.videos
                         is PlaybackQueue.Nas -> session.videos
                         is PlaybackQueue.Local -> {
                             val local = remember(vm.localItems) { vm.localItems.associateBy { it.uri } }
@@ -379,6 +383,7 @@ fun TwNavGraph(navController: NavHostController) {
                         nasConnections = nasVm.connections,
                         offlineUri = nasVm.media::offlineUri,
                         shuffled = session.shuffled,
+                        idolQueue = session is PlaybackQueue.Idol,
                         onBack = { if (navController.currentDestination?.route == Routes.PLAYER) navController.popBackStack() },
                         onNeedMore = { if (session is PlaybackQueue.Feed) vm.loadMore() },
                     )

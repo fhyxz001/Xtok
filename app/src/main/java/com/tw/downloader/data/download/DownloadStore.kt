@@ -69,7 +69,7 @@ internal class DownloadStore(
     }
 
     suspend fun saveUpdate(url: String, version: String, report: suspend (DownloadProgress) -> Unit): String {
-        val name = "X下载器-${FormatUtils.sanitizeFileName(version)}.apk"
+        val name = "Xtok-${FormatUtils.sanitizeFileName(version)}.apk"
         download(url, report, suffix = ".apk") { temp ->
             val apk = context.packageManager.getPackageArchiveInfo(temp.absolutePath, 0)
             check(apk?.packageName == context.packageName) { "更新包损坏或与当前应用不匹配" }

@@ -58,8 +58,11 @@ internal fun BoxScope.ShortVideoControls(
     val saved = remote && vm.isDownloaded(entry.id, entry.urlCd)
     val transfer = if (remote) vm.downloadProgress(entry.id) else null
     val post = FormatUtils.safeHttpUrl(entry.tweetUrl)
-    val share = post ?: entry.src.takeIf { remote && it.startsWith("https://video.twimg.com/") }
-    val source = if (remote && post == null && entry.urlCd.isNotBlank()) vm.items.find { it.id == entry.id } else null
+    val share = post ?: entry.src.takeIf {
+        remote && (it.startsWith("https://video.twimg.com/") || it.startsWith("https://twiclip.app/media/video/"))
+    }
+    val clip = if (remote && post == null) vm.discovery.findClip(entry.id, entry.src) else null
+    val source = if (remote && post == null && clip == null && entry.urlCd.isNotBlank()) vm.items.find { it.id == entry.id } else null
     val short = LocalConfiguration.current.screenHeightDp < 680
     val author = when {
         handle.isNotEmpty() -> "@$handle"
@@ -69,13 +72,13 @@ internal fun BoxScope.ShortVideoControls(
     }
     val muted = vm.playerPrefs.muted
     var expanded by remember(entry.likeKey) { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth().height(245.dp).align(Alignment.BottomCenter).background(
-        Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(.12f), Color.Black.copy(.67f)))))
+    Box(Modifier.fillMaxWidth().height(230.dp).align(Alignment.BottomCenter).background(
+        Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(.1f), Color.Black.copy(.65f)))))
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
-        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 14.dp, end = 76.dp, bottom = 31.dp)) {
+        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 14.dp, end = 68.dp, bottom = 36.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(author, color = PureWhite, style = MaterialTheme.typography.titleMedium.copy(shadow = captionShadow),
-                    fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false).clickable {
                         if (FormatUtils.safeHttpUrl(entry.authorUrl) != null) openExternalUrl(context, entry.authorUrl)
                         else panel(PlayerPanel.MORE)
@@ -84,46 +87,53 @@ internal fun BoxScope.ShortVideoControls(
                 if (age.isNotEmpty()) Text("  ·  $age", color = PureWhite.copy(.82f), style = MaterialTheme.typography.bodySmall)
             }
             if (entry.title.isNotBlank() && entry.title != author) Text(entry.title, color = PureWhite, maxLines = if (expanded) 6 else 2,
-                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge.copy(shadow = captionShadow, lineHeight = 22.sp),
-                modifier = Modifier.clickable { expanded = !expanded }.padding(top = 5.dp))
-            Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = vm::togglePlayerMuted, modifier = Modifier.size(40.dp)) {
+                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(shadow = captionShadow, lineHeight = 20.sp),
+                modifier = Modifier.clickable { expanded = !expanded }.padding(top = 4.dp))
+            Row(Modifier.fillMaxWidth().height(38.dp).padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = vm::togglePlayerMuted, modifier = Modifier.size(34.dp)) {
                     Icon(if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                        if (muted) "取消静音" else "静音", tint = PureWhite, modifier = Modifier.size(21.dp))
+                        if (muted) "取消静音" else "静音", tint = PureWhite.copy(.92f), modifier = Modifier.size(19.dp))
                 }
                 val stats = when {
                     transfer != null -> "下载 ${transfer.percent}%"
                     entry.pv != null -> "${FormatUtils.fmtCount(entry.pv)} 播放"
                     else -> vm.playerPrefs.playbackRate.rateLabel()
                 }
-                Text(stats, color = PureWhite.copy(.9f), style = MaterialTheme.typography.labelMedium.copy(shadow = captionShadow),
+                Text(stats, color = PureWhite.copy(.88f), style = MaterialTheme.typography.labelMedium.copy(shadow = captionShadow),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).clickable { panel(PlayerPanel.SPEED) })
-                if (remote) ToolButton(when {
-                    saved -> Icons.Rounded.DownloadDone
-                    transfer != null -> Icons.Rounded.Pause
-                    else -> Icons.Rounded.FileDownload
-                }, if (saved) "已下载" else if (transfer != null) "暂停下载" else "下载视频", if (saved) Cyan else PureWhite) {
+                if (remote) IconButton(onClick = {
                     if (saved) vm.showToast("已保存在本地") else vm.downloadSingle(entry)
+                }, modifier = Modifier.size(34.dp)) {
+                    Icon(when {
+                        saved -> Icons.Rounded.DownloadDone
+                        transfer != null -> Icons.Rounded.Pause
+                        else -> Icons.Rounded.FileDownload
+                    }, if (saved) "已下载" else if (transfer != null) "暂停下载" else "下载视频",
+                        tint = if (saved) Cyan else PureWhite.copy(.92f), modifier = Modifier.size(19.dp))
                 }
-                ToolButton(Icons.Rounded.Fullscreen, "横屏观看", PureWhite, action = rotate)
-                ToolButton(Icons.Rounded.MoreHoriz, "更多操作", PureWhite) { panel(PlayerPanel.MORE) }
+                IconButton(onClick = rotate, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Fullscreen, "横屏观看", tint = PureWhite.copy(.92f), modifier = Modifier.size(20.dp))
+                }
+                IconButton(onClick = { panel(PlayerPanel.MORE) }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.MoreHoriz, "更多操作", tint = PureWhite.copy(.92f), modifier = Modifier.size(20.dp))
+                }
             }
         }
-        Column(Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 38.dp).width(60.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (short) 3.dp else 10.dp)) {
+        Column(Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 44.dp).width(54.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (short) 4.dp else 8.dp)) {
             if (handle.isNotEmpty()) {
                 val followed = vm.relation(handle) == AuthorRelation.FOLLOW
-                Box(Modifier.size(56.dp, 62.dp), contentAlignment = Alignment.TopCenter) {
-                    Box(Modifier.size(46.dp).clip(CircleShape).background(Color(0xFF272830))
+                Box(Modifier.size(48.dp, 54.dp), contentAlignment = Alignment.TopCenter) {
+                    Box(Modifier.size(42.dp).clip(CircleShape).background(Color(0xFF272830))
                         .border(1.5.dp, PureWhite, CircleShape).clickable(onClickLabel = "作者主页") {
                             if (FormatUtils.safeHttpUrl(entry.authorUrl) != null) openExternalUrl(context, entry.authorUrl)
                             else panel(PlayerPanel.MORE)
                         }, Alignment.Center) {
-                        Text(handle.take(1).uppercase(), color = PureWhite, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                        Text(handle.take(1).uppercase(), color = PureWhite, fontWeight = FontWeight.Bold, fontSize = 19.sp)
                     }
-                    if (!followed) Box(Modifier.align(Alignment.BottomCenter).size(36.dp, 29.dp)
+                    if (!followed) Box(Modifier.align(Alignment.BottomCenter).size(32.dp, 24.dp)
                         .clickable(role = Role.Button, onClickLabel = "关注 $handle") { vm.setAuthorRelation(handle, AuthorRelation.FOLLOW) }, Alignment.Center) {
-                        Icon(Icons.Rounded.Add, "关注作者", tint = PureWhite, modifier = Modifier.size(21.dp).background(Heart, CircleShape))
+                        Icon(Icons.Rounded.Add, "关注作者", tint = PureWhite, modifier = Modifier.size(19.dp).background(Heart, CircleShape))
                     }
                 }
             }
@@ -132,6 +142,8 @@ internal fun BoxScope.ShortVideoControls(
                 if (liked) Heart else PureWhite, scale, onClick = onLike)
             if (post != null) RailButton(ImageVector.vectorResource(R.drawable.ic_comment), "在原帖查看评论",
                 entry.commentCount?.let(FormatUtils::fmtCount) ?: "原帖") { openExternalUrl(context, post) }
+            else if (clip != null) RailButton(ImageVector.vectorResource(R.drawable.ic_comment), "查询原帖链接",
+                if (clip.clipId in vm.discovery.resolvingClipIds) "查询中" else "原帖") { vm.discovery.resolveClipSource(clip, vm::showToast) }
             else if (source != null) RailButton(ImageVector.vectorResource(R.drawable.ic_comment), "查询原帖与评论",
                 if (entry.id in vm.resolvingSourceIds) "查询中" else "原帖") { vm.resolveSource(source) }
             RailButton(Icons.Rounded.Star, if (starred) "取消收藏" else "收藏", if (starred) "已收藏" else "收藏",
@@ -154,12 +166,12 @@ private fun RailButton(icon: ImageVector, action: String, label: String, color: 
     Column(Modifier.fillMaxWidth().combinedClickable(role = Role.Button, onClickLabel = action, onClick = onClick,
         onLongClick = onLongClick, onLongClickLabel = if (onLongClick == null) null else "收藏到合集"),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(39.dp).graphicsLayer { scaleX = scale; scaleY = scale }, Alignment.Center) {
-            Icon(icon, null, tint = Color.Black.copy(.24f), modifier = Modifier.offset(y = 1.dp).size(37.dp))
-            Icon(icon, action, tint = color, modifier = Modifier.size(36.dp))
+        Box(Modifier.size(34.dp).graphicsLayer { scaleX = scale; scaleY = scale }, Alignment.Center) {
+            Icon(icon, null, tint = Color.Black.copy(.24f), modifier = Modifier.offset(y = 1.dp).size(31.dp))
+            Icon(icon, action, tint = color, modifier = Modifier.size(30.dp))
         }
         Text(label, color = PureWhite, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.labelMedium.copy(shadow = captionShadow, fontWeight = FontWeight.SemiBold))
+            style = MaterialTheme.typography.labelSmall.copy(shadow = captionShadow, fontWeight = FontWeight.SemiBold))
     }
 }
 
@@ -172,12 +184,12 @@ private fun RecordDisc(entry: VideoEntry, playing: Boolean, open: () -> Unit) {
             spin.snapTo(0f)
         }
     }
-    Box(Modifier.size(50.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "打开播放列表", onClick = open)
+    Box(Modifier.size(42.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "打开播放列表", onClick = open)
         .graphicsLayer { rotationZ = spin.value }.background(Brush.sweepGradient(listOf(Color.Black, Color.DarkGray,
             Color.Black, Color.DarkGray, Color.Black))).border(1.dp, PureWhite.copy(.18f), CircleShape), Alignment.Center) {
-        Box(Modifier.size(40.dp).border(1.dp, PureWhite.copy(.18f), CircleShape))
-        if (entry.poster.isNotBlank()) VideoPoster(entry.poster, Modifier.size(30.dp).clip(CircleShape))
-        else Icon(Icons.Rounded.MusicNote, "播放列表", tint = PureWhite)
+        Box(Modifier.size(34.dp).border(1.dp, PureWhite.copy(.18f), CircleShape))
+        if (entry.poster.isNotBlank()) VideoPoster(entry.poster, Modifier.size(26.dp).clip(CircleShape))
+        else Icon(Icons.Rounded.MusicNote, "播放列表", tint = PureWhite, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -202,7 +214,7 @@ private fun PortraitSeekBar(player: Player, entry: VideoEntry, modifier: Modifie
     Column(modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (scrub != null) Text("${FormatUtils.fmtDurationMs((duration * fraction).toLong())}  /  ${FormatUtils.fmtDurationMs(duration)}",
             color = PureWhite, modifier = Modifier.background(Color.Black.copy(.75f), CircleShape).padding(horizontal = 14.dp, vertical = 6.dp))
-        Slider(fraction, { scrub = it }, enabled = seekable && duration > 0, modifier = Modifier.fillMaxWidth().height(30.dp),
+        Slider(fraction, { scrub = it }, enabled = seekable && duration > 0, modifier = Modifier.fillMaxWidth().height(28.dp),
             onValueChangeFinished = { scrub?.let { position = (it * duration).toLong(); player.seekTo(position) }; scrub = null },
             thumb = { Box(Modifier.size(if (scrub == null) 5.dp else 14.dp).background(PureWhite, CircleShape)) },
             track = {

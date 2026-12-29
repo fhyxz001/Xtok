@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "TwDownloader"
+rootProject.name = "Xtok"
 include(":app")

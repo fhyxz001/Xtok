@@ -100,7 +100,7 @@ internal fun PersonalOptions(vm: WaterfallViewModel) {
                 Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
             Text("不包含视频文件、NAS 连接、密码、代理、应用锁或推荐偏好。仅恢复能匹配本机已有连接的 NAS 条目。",
                 Modifier.padding(20.dp), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
-            ActionRow(Icons.Rounded.UploadFile, "导出备份") { close(); export.launch("TwDownloader-backup.json") }
+            ActionRow(Icons.Rounded.UploadFile, "导出备份") { close(); export.launch("Xtok-backup.json") }
             ActionRow(Icons.Rounded.Restore, "选择备份恢复") { close(); restore.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }
         }
         null -> Unit

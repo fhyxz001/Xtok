@@ -13,7 +13,13 @@ internal sealed class PlaybackQueue(val start: Int, val shuffled: Boolean = fals
         val videos = if (shuffle) items.distinctBy { it.likeKey }.shuffled() else items
     }
     class Saved(val videos: List<VideoEntry>, start: Int, shuffled: Boolean = false) : PlaybackQueue(start, shuffled)
-    class Idol(val videos: List<VideoEntry>, start: Int) : PlaybackQueue(start)
+    class Discovery(val videos: List<VideoEntry>, start: Int) : PlaybackQueue(start) {
+        fun extend(candidates: List<VideoEntry>): Discovery {
+            val known = videos.mapTo(HashSet()) { it.likeKey }
+            val extra = candidates.filter { known.add(it.likeKey) }
+            return if (extra.isEmpty()) this else Discovery(videos + extra, start)
+        }
+    }
     class Feed(val ids: List<String>, start: Int) : PlaybackQueue(start) {
         // Sorting a new page by duration or popularity must not move the video under the user's finger.
         fun extend(visible: List<MediaItem>): Feed {

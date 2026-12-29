@@ -13,112 +13,182 @@ import java.io.IOException
 class DiscoverySourcesTest {
     private fun fixture(name: String) = checkNotNull(javaClass.getResource("/sources/$name.json")).readText()
 
-    @Test fun mapsBoardsToRealParametersNotPageNumbersOrAnAllTimeIdolRanking() {
-        assertEquals("https://twiclip.app/api/clips?board=7d&sort=rank&offset=40", ClipBoard.WEEK.apiUrl(40))
-        assertEquals(listOf("1d", "7d", "30d", "all"), ClipBoard.entries.map { it.code })
-        assertTrue(IdolBoard.WEEK.url.endsWith("metric=likes&range=1w"))
-        assertTrue(IdolBoard.MONTH.url.endsWith("metric=likes&range=1m"))
-        assertTrue(IdolBoard.YEAR.url.endsWith("metric=likes&range=1y"))
-        assertTrue(IdolBoard.DOWNLOADS.url.endsWith("metric=downloads&range=1m"))
+    @Test fun removesCosXiveAndMapsRealBoardsAndParameters() {
+        assertEquals(listOf(DiscoverySource.PEKTINO, DiscoverySource.TWI_IDOL, DiscoverySource.TWI_CLIP), DiscoverySource.entries)
+        assertEquals(
+            "https://twiclip.app/api/clips?board=7d&sort=likes&offset=40&likes=0",
+            ClipBoard.WEEK.apiUrl(40, ClipSort.LIKES),
+        )
+        // heat & newest always use rank sort
+        assertEquals(
+            "https://twiclip.app/api/clips?board=heat&sort=rank&offset=0&likes=0",
+            ClipBoard.HEAT.apiUrl(0, ClipSort.LIKES),
+        )
+        assertEquals(
+            "https://twiclip.app/api/clips?board=newest&sort=rank&offset=20&likes=0",
+            ClipBoard.NEWEST.apiUrl(20, ClipSort.DURATION),
+        )
+        assertEquals(listOf("heat", "1d", "7d", "30d", "newest", "all"), ClipBoard.entries.map { it.code })
+
+        assertTrue(IdolBoard.DAY.apiUrl(30).contains("metric=downloads"))
+        assertTrue(IdolBoard.DAY.apiUrl(30).contains("range=24h"))
+        assertTrue(IdolBoard.WEEK_LIKES.apiUrl(30, cursor = "30").contains("metric=likes"))
+        assertTrue(IdolBoard.WEEK_LIKES.apiUrl(30, cursor = "30").contains("cursor=30"))
+        assertTrue(IdolBoard.LATEST.apiUrl(30).startsWith("https://www.twiidol.com/api/history?"))
+        assertTrue(IdolBoard.RANDOM.apiUrl(30, seed = "42").contains("random=1&seed=42"))
     }
 
-    @Test fun clipRanksAndLinksUseOriginalRankEvenAfterDeduplication() {
+    @Test fun clipRanksPlaybackUrlsAndSafeIdsAreConsistent() {
         val page = parseClipPage(fixture("twiclip"), ClipBoard.WEEK, 40)
         assertNull(page.nextOffset)
         assertEquals(listOf(41, 43, 44, 45), page.items.map { it.rank })
         val (first, second, third, fourth) = page.items
         assertEquals("1900000000000000001", first.id)
-        assertEquals("https://twiclip.app/?view=7d&clip=twixive-${first.id}&position=41", first.detailUrl)
-        assertEquals("https://twiclip.app/media/cover/twixive-${first.id}", first.thumbnail)
-        assertEquals("example_one", first.author)
+        assertEquals("twixive-1900000000000000001", first.clipId)
+        assertEquals("https://twiclip.app/media/video/twixive-1900000000000000001", first.videoUrl)
+        assertEquals("https://twiclip.app/media/cover/twixive-1900000000000000001", first.thumbnail)
+        assertEquals("https://x.com/example_one", first.authorUrl)
+        assertEquals("", first.tweetUrl) // twixive ID is mediaId, resolved lazily via /tweet/
         assertEquals(4551L, first.duration)
         assertEquals(221L, first.views)
         assertFalse(first.estimated)
+
         assertTrue(second.estimated)
         assertEquals(3400L, second.likes)
         assertNull(second.duration)
         assertNull(second.views)
-        assertEquals("twiclip:pektino-aB3_9Z", third.id)
+
+        assertEquals("twiclip_pektino-aB3_9Z", third.id)
+        assertFalse(third.id.contains(':'))
+        assertEquals("aB3_9Z", third.urlCd)
         assertEquals("", third.tweetUrl)
-        assertEquals("https://x.com/i/web/status/1900000000000000003", fourth.tweetUrl)
+
+        assertEquals("https://x.com/example/status/1900000000000000003", fourth.tweetUrl)
+        assertEquals("example", fourth.author)
+        assertEquals("https://x.com/example", fourth.authorUrl)
+        val playable = fourth.toMediaItem()
+        assertEquals(fourth.videoUrl, playable.url)
+        assertEquals(fourth.thumbnail, playable.thumbnail)
     }
 
-    @Test fun offsetCountsRawRowsAndStopsAtTotal() {
-        val rows = (1..40).joinToString { """{"id":"x-123-$it"}""" }
+    @Test fun offsetCountsRawRowsAndRespectsNewestPageSize() {
+        val rows = (1..40).joinToString { """{"id":"x-1000000000000000001-$it"}""" }
         val page = parseClipPage("""{"items":[$rows],"total":81}""", ClipBoard.DAY, 40)
-        assertEquals(1, page.items.size)
+        assertEquals(40, page.items.size)
         assertEquals(80, page.nextOffset)
         assertNull(parseClipPage("""{"items":[$rows],"total":80}""", ClipBoard.DAY, 40).nextOffset)
+
+        val newestRows = (1..20).joinToString { """{"id":"clip-item-$it"}""" }
+        assertEquals(20, parseClipPage("""{"items":[$newestRows],"total":50}""", ClipBoard.NEWEST, 0).nextOffset)
     }
 
-    @Test fun skipsMalformedRowsAndNeverUsesUpstreamAsPlaybackUrl() {
-        val raw = """{"items":[{},null,{"id":"../media"},{"id":"abc","author":"a/b","likes":"≈1,234",
-            "duration_seconds":"—","caption":"X · 1900000000000000004","page":"https://ads.invalid/example/status/1"}]}"""
+    @Test fun skipsMalformedRowsAndRejectsUntrustedPages() {
+        val raw = """{"items":[{},null,{"id":"../media"},{"id":"valid_clip","author":"a/b","likes":"≈1,234",
+            "duration_seconds":"—","caption":"@someone","page":"https://twihub.link/posts/valid_clip"}]}"""
         val row = parseClipPage(raw, ClipBoard.ALL, 0).items.single()
-        assertEquals("1900000000000000004", row.id)
+        assertEquals("twiclip_valid_clip", row.id)
         assertEquals(1234L, row.likes)
         assertTrue(row.estimated)
         assertTrue(row.author.isBlank())
+        assertTrue(row.tweetUrl.isBlank()) // twihub.link must never leak as tweetUrl
         assertNull(row.duration)
-        assertTrue(row.detailUrl.startsWith("https://twiclip.app/"))
         assertThrows(IOException::class.java) { parseClipPage("{}", ClipBoard.DAY, 0) }
     }
 
-    @Test fun idolArticlesUseTweetIdentityKeepOrderAndNeverInventMetrics() {
-        val rows = parseIdolArticles(fixture("twiidol-articles"))
-        assertEquals(2, rows.size)
-        val first = rows.first()
+    @Test fun idolRankingParserUsesTweetIdentityDedupsAndNeverSpoofsMetrics() {
+        val page = parseIdolPage(fixture("twiidol-ranking"))
+        assertEquals("30", page.nextCursor)
+        assertEquals(2, page.items.size)
+        val first = page.items.first()
         assertEquals("1900000000000000001", first.id)
-        assertTrue(first.url.endsWith(".mp4?tag=1"))
+        assertTrue(first.url.startsWith("https://video.twimg.com/") && first.url.contains(".mp4"))
+        assertEquals("Example Idol One", first.title)
         assertEquals("example_one", first.tweetAccount)
-        assertTrue(first.thumbnail.startsWith("https://pbs.twimg.com/"))
+        assertEquals("https://x.com/example_one", first.authorUrl)
+        assertEquals("https://x.com/i/web/status/1900000000000000001", first.tweetUrl)
+        assertEquals("", first.postedAt) // updatedAt must NOT spoof postedAt
         assertNull(first.duration)
         assertNull(first.pv)
         assertNull(first.favorite)
-        assertEquals("", rows.last().authorUrl)
-        assertTrue(parseIdolArticles("[]").isEmpty())
+
+        val second = page.items.last()
+        assertEquals("@example_two", second.title)
+        assertEquals("2026-12-21T05:50:03.905Z", second.postedAt)
+
+        assertTrue(parseIdolPage("""{"ok":true,"items":[],"nextCursor":null}""").items.isEmpty())
     }
 
-    @Test fun rejectsAdsUnsafeUrlsAndUntrustedAuthorsOrCovers() {
-        val video = "https://video.twimg.com/media/1.mp4"
-        val post = "https://x.com/i/web/status/1"
-        fun article(url: String, tweet: String = post) = parseIdolArticles("""[{"video":"$url","tweet":"$tweet",
-          "image":"https://pbs.twimg.com.invalid/image", "author":"https://fake.invalid/zh-cn/idol/bad"}]""")
-        listOf("https://video.twimg.com.invalid/1.mp4", "http://video.twimg.com/1.mp4", "file:///1.mp4",
-            "https://evil@video.twimg.com/1.mp4", "https://video.twimg.com:8443/1.mp4",
-            "https://video.twimg.com/path?url=1.mp4").forEach { assertTrue(article(it).isEmpty()) }
-        assertTrue(article(video, "https://ads.invalid/i/web/status/1").isEmpty())
-        assertTrue(article(video).single().thumbnail.isEmpty())
-        assertTrue(article(video).single().tweetAccount.isEmpty())
+    @Test fun idolParserRejectsUntrustedMediaUrlsAndAcceptsEpochTs() {
+        val raw = """{"ok":true,"items":[
+            {"tweetId":"1900000000000000010","bestVideoUrl":"https://video.twimg.com.invalid/1.mp4"},
+            {"tweetId":"1900000000000000011","bestVideoUrl":"http://video.twimg.com/1.mp4"},
+            {"tweetId":"1900000000000000012","bestVideoUrl":"https://video.twimg.com/media/ok.mp4","ts":1798497601483,"userName":"ok_user"}
+        ],"nextCursor":null}"""
+        val items = parseIdolPage(raw).items
+        assertEquals(1, items.size)
+        assertEquals("1900000000000000012", items.single().id)
+        assertTrue(items.single().postedAt.startsWith("2026-"))
     }
 
     @Test fun stopsOnAccessRestrictionsWithoutRetryOrRedirect() = runTest {
         for (code in listOf(403, 429, 302, 200)) {
-            var calls = 0
-            val transport = OkHttpClient.Builder().addInterceptor { chain ->
-                calls++
+            var clipCalls = 0
+            val clipTransport = OkHttpClient.Builder().addInterceptor { chain ->
+                clipCalls++
                 Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code)
                     .message("restricted").header("Location", "https://ads.invalid/")
                     .body("<html>challenge</html>".toResponseBody("text/html".toMediaType())).build()
             }.build()
             var now = 0L
-            val client = TwiClipClient({ transport }, { now })
-            assertTrue(runCatching { client.load(ClipBoard.DAY, 0) }.exceptionOrNull() is IOException)
+            val clipClient = TwiClipClient({ clipTransport }, { now })
+            assertTrue(runCatching { clipClient.load(ClipBoard.DAY, 0) }.exceptionOrNull() is IOException)
             now += 60_000
-            assertTrue(runCatching { client.load(ClipBoard.WEEK, 40) }.exceptionOrNull() is IOException)
-            assertEquals(1, calls)
+            assertTrue(runCatching { clipClient.load(ClipBoard.WEEK, 40) }.exceptionOrNull() is IOException)
+            assertEquals(1, clipCalls)
+
+            var idolCalls = 0
+            val idolTransport = OkHttpClient.Builder().addInterceptor { chain ->
+                idolCalls++
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code)
+                    .message("restricted").header("Location", "https://ads.invalid/")
+                    .body("<html>challenge</html>".toResponseBody("text/html".toMediaType())).build()
+            }.build()
+            var idolNow = 0L
+            val idolClient = TwiIdolClient({ idolTransport }, { idolNow })
+            assertTrue(runCatching { idolClient.load(IdolBoard.WEEK) }.exceptionOrNull() is IOException)
+            idolNow += 60_000
+            assertTrue(runCatching { idolClient.load(IdolBoard.MONTH) }.exceptionOrNull() is IOException)
+            assertEquals(1, idolCalls)
         }
     }
 
-    @Test fun successfulHttpResponseUsesExplicitBoardAndOffset() = runTest {
-        val transport = OkHttpClient.Builder().addInterceptor { chain ->
-            assertEquals(ClipBoard.WEEK.apiUrl(40), chain.request().url.toString())
-            assertEquals("application/json", chain.request().header("Accept"))
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
-                .message("OK").body(fixture("twiclip").toResponseBody("application/json".toMediaType())).build()
+    @Test fun successfulHttpResponsesAndLazyTweetResolution() = runTest {
+        val clipTransport = OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url.toString()
+            if (url.contains("/tweet/")) {
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(302)
+                    .message("Found").header("Location", "https://x.com/example_one/status/1900000000000000999")
+                    .body("".toResponseBody("text/html".toMediaType())).build()
+            } else {
+                assertEquals(ClipBoard.WEEK.apiUrl(40, ClipSort.LIKES), url)
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
+                    .message("OK").body(fixture("twiclip").toResponseBody("application/json".toMediaType())).build()
+            }
         }.build()
-        val page = TwiClipClient({ transport }).load(ClipBoard.WEEK, 40)
-        assertEquals(4, page.items.size)
-        assertEquals(41, page.items.first().rank)
+        val clipClient = TwiClipClient({ clipTransport })
+        val clipPage = clipClient.load(ClipBoard.WEEK, 40, ClipSort.LIKES)
+        assertEquals(4, clipPage.items.size)
+        val links = clipClient.resolveTweet("twixive-1900000000000000001")
+        assertEquals("https://x.com/example_one/status/1900000000000000999", links.tweetUrl)
+        assertEquals("example_one", links.tweetAccount)
+
+        val idolTransport = OkHttpClient.Builder().addInterceptor { chain ->
+            assertEquals(IdolBoard.WEEK.apiUrl(30), chain.request().url.toString())
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
+                .message("OK").body(fixture("twiidol-ranking").toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val idolPage = TwiIdolClient({ idolTransport }).load(IdolBoard.WEEK)
+        assertEquals(2, idolPage.items.size)
+        assertEquals("30", idolPage.nextCursor)
     }
 }

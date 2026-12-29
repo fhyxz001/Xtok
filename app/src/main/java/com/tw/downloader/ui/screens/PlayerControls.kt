@@ -182,7 +182,8 @@ internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode
                        onCapture: () -> Unit, onDelete: () -> Unit, onSkip: () -> Unit) {
     val context = LocalContext.current
     val item = if (entry.isLocal || entry.isNas) null else vm.items.find { it.id == entry.id && it.url == entry.src }
-        ?: vm.discovery.idols.find { it.id == entry.id && it.url == entry.src }?.let(vm::withHistory)
+        ?: vm.discovery.findMediaItem(entry.id, entry.src)?.let(vm::withHistory)
+    val clip = if (entry.isLocal || entry.isNas) null else vm.discovery.findClip(entry.id, entry.src)
     ActionSheet(entry.title.ifBlank { entry.id }, onClose) {
         if (item != null && !item.downloaded) ActionRow(Icons.Rounded.VisibilityOff, if (item.ignored) "恢复显示" else "不感兴趣") {
             vm.toggleIgnore(item); onClose(); if (!item.ignored) onSkip()
@@ -213,6 +214,9 @@ internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode
         }
         if (FormatUtils.safeHttpUrl(entry.tweetUrl) != null) ActionRow(Icons.AutoMirrored.Rounded.OpenInNew, "打开原帖") {
             openExternalUrl(context, entry.tweetUrl); onClose()
+        } else if (clip != null) ActionRow(Icons.Rounded.Link,
+            if (clip.clipId in vm.discovery.resolvingClipIds) "正在查询原帖…" else "查询 X 原帖链接") {
+            vm.discovery.resolveClipSource(clip, vm::showToast)
         } else if (item != null && item.urlCd.isNotEmpty()) ActionRow(Icons.Rounded.Link,
             if (entry.id in vm.resolvingSourceIds) "正在查询来源…" else "查询来源") { vm.resolveSource(item) }
         if (entry.isLocal) {

@@ -254,7 +254,7 @@ internal fun PlayerScreen(
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
                 if (idolQueue && state == Player.STATE_READY && exoPlayer.currentMediaItem?.mediaId == currentVideo.likeKey) {
-                    vm.discovery.idolReady(currentVideo.src, exoPlayer.duration)
+                    vm.discovery.itemReady(currentVideo.src, exoPlayer.duration)
                 }
                 ended = if (state == Player.STATE_ENDED) exoPlayer.currentMediaItem?.mediaId else null
             }
@@ -268,7 +268,7 @@ internal fun PlayerScreen(
                         .any { it.responseCode == 404 || it.responseCode == 410 }
                 val key = currentVideo.likeKey
                 if (idolQueue && missing && exoPlayer.currentMediaItem?.mediaId == key) {
-                    vm.discovery.idolMissing(currentVideo.src)
+                    vm.discovery.itemMissing(currentVideo.src)
                     expiredUrl = currentVideo.src
                 }
                 if (!privateMode && missing && exoPlayer.currentMediaItem?.mediaId == key) {

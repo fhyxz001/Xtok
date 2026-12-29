@@ -71,16 +71,16 @@ jobs:
         if: github.event_name == 'push'
         run: |
           mv app/build/outputs/apk/release/app-release.apk \
-             app/build/outputs/apk/release/X下载器-${{ steps.version.outputs.name }}.apk
+             app/build/outputs/apk/release/Xtok-${{ steps.version.outputs.name }}.apk
 
       - name: Create GitHub Release
         if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          name: X下载器 ${{ steps.version.outputs.name }}
+          name: Xtok ${{ steps.version.outputs.name }}
           body: |
-            ## X下载器 ${{ steps.version.outputs.name }}
+            ## Xtok ${{ steps.version.outputs.name }}
 
             **版本号**: ${{ steps.version.outputs.name }} (build ${{ steps.version.outputs.code }})
 
@@ -93,6 +93,6 @@ jobs:
             ---
             *构建自 `${{ github.sha }}`*
           files: |
-            app/build/outputs/apk/release/X下载器-${{ steps.version.outputs.name }}.apk
+            app/build/outputs/apk/release/Xtok-${{ steps.version.outputs.name }}.apk
           draft: false
           prerelease: false

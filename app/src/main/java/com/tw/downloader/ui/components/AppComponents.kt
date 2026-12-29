@@ -160,7 +160,8 @@ fun SelectionBar(count: Int, all: Boolean, action: String, onCancel: () -> Unit,
         TextButton(onClick = onAll) { Text(if (all) "取消全选" else "全选") }
         Spacer(Modifier.width(6.dp))
         Button(onClick = onAction, enabled = enabled, colors = ButtonDefaults.buttonColors(
-            containerColor = if (destructive) Error else Accent, contentColor = Background,
+            containerColor = if (destructive) Error else Accent,
+            contentColor = if (destructive) MaterialTheme.colorScheme.onError else OnAccent,
         )) { Text(action) }
     }
 }

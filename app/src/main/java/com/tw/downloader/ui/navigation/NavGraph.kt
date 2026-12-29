@@ -32,10 +32,12 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
+import com.tw.downloader.data.model.AuthorRelation
 import com.tw.downloader.data.model.LocalMediaItem
 import com.tw.downloader.data.model.ProxyScheme
 import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.model.toVideoEntry
+import com.tw.downloader.data.repository.DiscoverySource
 import com.tw.downloader.data.nas.NasConnection
 import com.tw.downloader.data.nas.sourceKey
 import com.tw.downloader.ui.components.AppBottomBar
@@ -271,7 +273,7 @@ fun TwNavGraph(navController: NavHostController) {
                     WaterfallScreen(
                         vm = vm, onSearch = ::search, onDownloads = ::downloads,
                         onIdolPlayer = { items, index ->
-                            openPlayer(PlaybackQueue.Idol(items.map { it.toVideoEntry() }, index))
+                            openPlayer(PlaybackQueue.Discovery(items.map { it.toVideoEntry() }, index))
                         },
                         onNavigateToPlayer = { visibleList, index ->
                             openPlayer(PlaybackQueue.Feed(visibleList.map { it.id }, index))
@@ -405,7 +407,28 @@ fun TwNavGraph(navController: NavHostController) {
                         onDispose { if (queue === latestSession) queue = null }
                     }
                     val playerVideos = when (session) {
-                        is PlaybackQueue.Idol -> session.videos
+                        is PlaybackQueue.Discovery -> {
+                            val activeSource = vm.discovery.source
+                            LaunchedEffect(session, vm.discovery.idols, vm.discovery.clips) {
+                                if (queue === session) {
+                                    val latest = when (activeSource) {
+                                        DiscoverySource.TWI_IDOL -> vm.discovery.idols
+                                            .map(vm::withHistory)
+                                            .filterNot { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
+                                            .map { it.toVideoEntry() }
+                                        DiscoverySource.TWI_CLIP -> vm.discovery.clips?.items.orEmpty()
+                                            .map { vm.withHistory(it.toMediaItem()) }
+                                            .filterNot { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
+                                            .map { it.toVideoEntry() }
+                                        DiscoverySource.PEKTINO -> emptyList()
+                                    }
+                                    if (latest.isNotEmpty()) queue = session.extend(latest)
+                                }
+                            }
+                            remember(session, vm.discovery.idols, vm.discovery.clips) {
+                                session.videos.map(vm.discovery::enrichEntry)
+                            }
+                        }
                         is PlaybackQueue.Nas -> session.videos
                         is PlaybackQueue.Local -> {
                             val local = remember(vm.localItems) { vm.localItems.associateBy { it.uri } }
@@ -436,9 +459,19 @@ fun TwNavGraph(navController: NavHostController) {
                         nasConnections = nasVm.connections,
                         offlineUri = nasVm.media::offlineUri,
                         shuffled = session.shuffled,
-                        idolQueue = session is PlaybackQueue.Idol,
+                        idolQueue = session is PlaybackQueue.Discovery,
                         onBack = { if (navController.currentDestination?.route == Routes.PLAYER) navController.popBackStack() },
-                        onNeedMore = { if (session is PlaybackQueue.Feed) vm.loadMore() },
+                        onNeedMore = {
+                            when (session) {
+                                is PlaybackQueue.Feed -> vm.loadMore()
+                                is PlaybackQueue.Discovery -> when (vm.discovery.source) {
+                                    DiscoverySource.TWI_IDOL -> if (!vm.discovery.idolBoard.isRandom) vm.discovery.loadIdols()
+                                    DiscoverySource.TWI_CLIP -> vm.discovery.loadClips()
+                                    DiscoverySource.PEKTINO -> Unit
+                                }
+                                else -> Unit
+                            }
+                        },
                     )
                 }
 

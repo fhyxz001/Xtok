@@ -53,7 +53,7 @@ internal fun HomeScreen(vm: WaterfallViewModel, active: Boolean, onMenu: () -> U
         if (index != 0) vm.changeRange(if (index == 2) FeedRange.FOR_YOU else FeedRange.DAILY)
     }
     val header: @Composable () -> Unit = {
-        HomeHeader(channel, if (channel == 1) vm.currentRange.label else "热门", ::switch, onMenu, onSearch)
+        HomeHeader(channel, "热门", ::switch, onMenu, onSearch)
     }
     val loaded = vm.items
     val ranked = vm.visibleItems
@@ -105,15 +105,15 @@ private fun HomeHeader(active: Int, hot: String, choose: (Int) -> Unit, menu: ()
         Row(Modifier.weight(1f).selectableGroup(), horizontalArrangement = Arrangement.Center) {
             listOf("关注", hot, "推荐").forEachIndexed { index, label ->
                 val selected = active == index
-                Column(Modifier.selectable(selected, role = Role.Tab) { choose(index) }.widthIn(min = 52.dp)
+                Column(Modifier.selectable(selected, role = Role.Tab) { choose(index) }.widthIn(min = 56.dp)
                     .heightIn(min = 48.dp).padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center) {
                     Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = if (selected) 19.sp else 16.sp, maxLines = 1,
+                        fontSize = if (selected) 18.sp else 16.sp, maxLines = 1,
                         style = MaterialTheme.typography.titleMedium.copy(shadow = Shadow(Color.Black.copy(.5f), blurRadius = 6f)),
                         color = PureWhite.copy(if (selected) 1f else .74f))
                     Spacer(Modifier.height(4.dp))
-                    Box(Modifier.width(22.dp).height(3.dp).background(if (selected) PureWhite else Color.Transparent, CircleShape))
+                    Box(Modifier.width(20.dp).height(2.5.dp).background(if (selected) PureWhite else Color.Transparent, CircleShape))
                 }
             }
         }

@@ -4,6 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.tw.downloader.data.model.MediaItem
+import com.tw.downloader.data.model.SourceLinks
+import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.repository.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -13,24 +15,32 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.IOException
 
-/** A consent and results session, never persisted or mixed with the Pektino cursor. */
+/** A consent and results session for TwiIdol & TwiClip, never persisted or mixed with Pektino's cursor. */
 internal class DiscoverySession(
     private val scope: CoroutineScope,
-    private val fetch: suspend (ClipBoard, Int) -> ClipPage,
+    private val fetchClips: suspend (ClipBoard, Int, ClipSort) -> ClipPage,
+    private val fetchIdols: suspend (IdolBoard, Int, String?, String?) -> IdolPage,
+    private val resolveClipTweet: suspend (String) -> SourceLinks = { SourceLinks() },
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private data class Cached<T>(val data: T, val created: Long)
     private fun <T> Cached<T>?.fresh() = this?.takeIf { now() - it.created < 15 * 60_000 }?.data
-    private val clipCache = mutableMapOf<ClipBoard, Cached<ClipPage>>()
-    private val idolCache = mutableMapOf<IdolBoard, Cached<List<MediaItem>>>()
-    private var nextIdolRequest = Long.MIN_VALUE
-    private var idolBlockedUntil = Long.MIN_VALUE
-    private var request: Job? = null
+
+    private val clipCache = mutableMapOf<Pair<ClipBoard, ClipSort>, Cached<ClipPage>>()
+    private val idolCache = mutableMapOf<IdolBoard, Cached<IdolPage>>()
+    private var clipJob: Job? = null
+    private var idolJob: Job? = null
+    private var randomSeed = "1"
+
     var source by mutableStateOf(DiscoverySource.PEKTINO)
         private set
     var accepted by mutableStateOf(false)
         private set
+
+    // TwiClip state
     var clipBoard by mutableStateOf(ClipBoard.DAY)
+        private set
+    var clipSort by mutableStateOf(ClipSort.RANK)
         private set
     var clips by mutableStateOf<ClipPage?>(null)
         private set
@@ -38,17 +48,30 @@ internal class DiscoverySession(
         private set
     var error by mutableStateOf("")
         private set
+    var resolvingClipIds by mutableStateOf(emptySet<String>())
+        private set
+
+    // TwiIdol state
     var idolBoard by mutableStateOf(IdolBoard.WEEK)
         private set
     var idols by mutableStateOf(emptyList<MediaItem>())
         private set
+    var idolNextCursor by mutableStateOf<String?>(null)
+        private set
+    var idolLoading by mutableStateOf(false)
+        private set
+    var idolError by mutableStateOf("")
+        private set
+
     var unavailable by mutableStateOf(emptySet<String>())
         private set
 
     fun select(next: DiscoverySource) {
         if (source == next) return
-        request?.cancel()
+        clipJob?.cancel()
+        idolJob?.cancel()
         loading = false
+        idolLoading = false
         source = next
         if (accepted) loadCurrent()
     }
@@ -60,9 +83,9 @@ internal class DiscoverySession(
 
     private fun loadCurrent() {
         when (source) {
-            DiscoverySource.TWI_CLIP -> showClips(clipBoard)
+            DiscoverySource.TWI_CLIP -> showClips(clipBoard, clipSort)
             DiscoverySource.TWI_IDOL -> showIdols(idolBoard)
-            else -> Unit
+            DiscoverySource.PEKTINO -> Unit
         }
     }
 
@@ -73,78 +96,201 @@ internal class DiscoverySession(
         idolCache.clear()
         clips = null
         idols = emptyList()
+        idolNextCursor = null
+        error = ""
+        idolError = ""
         unavailable = emptySet()
+        resolvingClipIds = emptySet()
     }
+
+    // ── TwiIdol ──
 
     fun showIdols(board: IdolBoard) {
+        idolJob?.cancel()
+        idolLoading = false
+        idolError = ""
         idolBoard = board
-        idols = idolCache[board].fresh().orEmpty()
+        val cached = if (board.isRandom) null else idolCache[board].fresh()
+        idols = cached?.items.orEmpty()
+        idolNextCursor = cached?.nextCursor
+        if (cached == null) loadIdols(refresh = true)
     }
 
-    /** The WebView owns its own network stack; rate-limit starting a new ranking document too. */
-    suspend fun allowIdolPage(): Boolean {
-        if (now() < idolBlockedUntil) return false
-        if (now() < nextIdolRequest) kotlinx.coroutines.delay(nextIdolRequest - now())
-        if (!accepted || source != DiscoverySource.TWI_IDOL || now() < idolBlockedUntil) return false
-        nextIdolRequest = now() + 1_000
-        return true
+    fun loadIdols(refresh: Boolean = false) {
+        if (idolLoading || !accepted || source != DiscoverySource.TWI_IDOL) return
+        val board = idolBoard
+        val resetting = refresh || board.isRandom || idols.isEmpty()
+        val cursor = if (resetting) null else idolNextCursor ?: return
+        if (board.isRandom && resetting) {
+            randomSeed = System.currentTimeMillis().toString()
+        }
+        val seed = if (board.isRandom) randomSeed else null
+        idolLoading = true
+        idolError = ""
+        idolJob = scope.launch {
+            try {
+                val result = fetchIdols(board, 30, cursor, seed)
+                ensureActive()
+                val prior = if (resetting) emptyList() else idols
+                val combined = (prior + result.items).distinctBy { it.id }
+                val next = result.nextCursor?.takeIf { combined.size > prior.size }
+                idols = combined
+                idolNextCursor = next
+                if (!board.isRandom) {
+                    val created = if (resetting) now() else idolCache[board]?.created ?: now()
+                    idolCache[board] = Cached(IdolPage(combined, next), created)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ensureActive()
+                idolError = (e as? IOException)?.message?.takeIf { it.startsWith("TwiIdol") }
+                    ?: "TwiIdol 加载失败，请检查网络/代理或稍后重试"
+            } finally {
+                if (isActive) idolLoading = false
+            }
+        }
     }
 
-    fun pauseIdolRequests() {
-        idolBlockedUntil = now() + 15 * 60_000
-    }
+    // ── TwiClip ──
 
-    fun readIdols(board: IdolBoard, items: List<MediaItem>) {
-        if (!accepted || source != DiscoverySource.TWI_IDOL || idolBoard != board || items.isEmpty()) return
-        idols = items
-        idolCache[board] = Cached(items, now())
-    }
-
-    fun idolMissing(url: String) {
-        if (accepted) unavailable = unavailable + url
-    }
-
-    fun idolReady(url: String, durationMs: Long) {
-        if (url in unavailable) unavailable = unavailable - url
-        if (durationMs <= 0 || idols.none { it.url == url && it.duration == null }) return
-        idols = idols.map { if (it.url == url) it.copy(duration = (durationMs / 1000).coerceAtLeast(1)) else it }
-        idolCache[idolBoard]?.let { idolCache[idolBoard] = it.copy(data = idols) }
-    }
-
-    fun showClips(board: ClipBoard) {
-        request?.cancel()
+    fun showClips(board: ClipBoard, sort: ClipSort = clipSort) {
+        clipJob?.cancel()
         loading = false
         error = ""
         clipBoard = board
-        clips = clipCache[board].fresh()
+        clipSort = board.effectiveSort(sort)
+        val key = board to clipSort
+        clips = clipCache[key].fresh()
         if (clips == null) loadClips()
+    }
+
+    fun changeClipSort(sort: ClipSort) {
+        if (!clipBoard.supportsSort || sort == clipSort) return
+        showClips(clipBoard, sort)
     }
 
     fun loadClips(refresh: Boolean = false) {
         if (loading || !accepted || source != DiscoverySource.TWI_CLIP) return
         val board = clipBoard
+        val sort = board.effectiveSort(clipSort)
+        val key = board to sort
         val previous = if (refresh) null else clips
         val offset = if (previous == null) 0 else previous.nextOffset ?: return
         loading = true
         error = ""
-        request = scope.launch {
+        clipJob = scope.launch {
             try {
-                val result = fetch(board, offset)
+                val result = fetchClips(board, offset, sort)
                 ensureActive()
                 val prior = previous?.items.orEmpty()
                 val combined = (prior + result.items).distinctBy { it.id }
                 val page = ClipPage(combined, result.nextOffset?.takeIf { it > offset && combined.size > prior.size })
                 clips = page
-                val created = if (previous == null) now() else clipCache[board]?.created ?: now()
-                clipCache[board] = Cached(page, created)
+                val created = if (previous == null) now() else clipCache[key]?.created ?: now()
+                clipCache[key] = Cached(page, created)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 ensureActive()
-                error = (e as? IOException)?.message?.takeIf { it.startsWith("TwiClip") } ?: "TwiClip 加载失败，请检查网络或稍后重试"
+                error = (e as? IOException)?.message?.takeIf { it.startsWith("TwiClip") }
+                    ?: "TwiClip 加载失败，请检查网络/代理或稍后重试"
             } finally {
                 if (isActive) loading = false
             }
+        }
+    }
+
+    fun findClip(id: String, url: String): RankedClip? =
+        clips?.items?.find { it.id == id && it.videoUrl == url }
+
+    fun findMediaItem(id: String, url: String): MediaItem? =
+        idols.find { it.id == id && it.url == url }
+            ?: clips?.items?.find { it.id == id && it.videoUrl == url }?.toMediaItem()
+
+    fun enrichEntry(entry: VideoEntry): VideoEntry {
+        val clip = findClip(entry.id, entry.src)
+        if (clip != null) {
+            return entry.copy(
+                tweetUrl = clip.tweetUrl.ifBlank { entry.tweetUrl },
+                tweetAccount = clip.author.ifBlank { entry.tweetAccount },
+                authorUrl = clip.authorUrl.ifBlank { entry.authorUrl },
+                durationSec = clip.duration ?: entry.durationSec,
+            )
+        }
+        val idol = idols.find { it.id == entry.id && it.url == entry.src }
+        if (idol != null) {
+            return entry.copy(durationSec = idol.duration ?: entry.durationSec)
+        }
+        return entry
+    }
+
+    fun resolveClipSource(clip: RankedClip, onDone: (String) -> Unit = {}) {
+        if (clip.clipId.isBlank() || clip.clipId in resolvingClipIds) return
+        resolvingClipIds = resolvingClipIds + clip.clipId
+        scope.launch {
+            try {
+                val links = resolveClipTweet(clip.clipId)
+                if (links.tweetUrl.isNotEmpty()) {
+                    clips = clips?.let { current ->
+                        val updated = current.items.map { row ->
+                            if (row.clipId == clip.clipId) {
+                                row.copy(
+                                    tweetUrl = links.tweetUrl,
+                                    author = row.author.ifBlank { links.tweetAccount },
+                                    authorUrl = row.authorUrl.ifBlank { links.authorUrl },
+                                )
+                            } else row
+                        }
+                        ClipPage(updated, current.nextOffset)
+                    }
+                    val key = clipBoard to clipBoard.effectiveSort(clipSort)
+                    clipCache[key]?.let { cached ->
+                        clipCache[key] = cached.copy(
+                            data = cached.data.copy(items = cached.data.items.map { row ->
+                                if (row.clipId == clip.clipId) {
+                                    row.copy(
+                                        tweetUrl = links.tweetUrl,
+                                        author = row.author.ifBlank { links.tweetAccount },
+                                        authorUrl = row.authorUrl.ifBlank { links.authorUrl },
+                                    )
+                                } else row
+                            }),
+                        )
+                    }
+                    onDone("已补全原帖链接")
+                } else {
+                    onDone("未获取到原帖链接")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onDone("获取原帖失败：${e.message ?: "网络错误"}")
+            } finally {
+                resolvingClipIds = resolvingClipIds - clip.clipId
+            }
+        }
+    }
+
+    // ── Shared playback feedback ──
+
+    fun itemMissing(url: String) {
+        if (accepted) unavailable = unavailable + url
+    }
+
+    fun itemReady(url: String, durationMs: Long) {
+        if (url in unavailable) unavailable = unavailable - url
+        if (durationMs <= 0L) return
+        val seconds = (durationMs / 1000L).coerceAtLeast(1L)
+        if (idols.any { it.url == url && it.duration == null }) {
+            idols = idols.map { if (it.url == url) it.copy(duration = seconds) else it }
+            idolCache[idolBoard]?.let { idolCache[idolBoard] = it.copy(data = it.data.copy(items = idols)) }
+        }
+        clips?.takeIf { page -> page.items.any { it.videoUrl == url && it.duration == null } }?.let { page ->
+            val updated = page.items.map { if (it.videoUrl == url && it.duration == null) it.copy(duration = seconds) else it }
+            clips = page.copy(items = updated)
+            val key = clipBoard to clipBoard.effectiveSort(clipSort)
+            clipCache[key]?.let { clipCache[key] = it.copy(data = it.data.copy(items = updated)) }
         }
     }
 }

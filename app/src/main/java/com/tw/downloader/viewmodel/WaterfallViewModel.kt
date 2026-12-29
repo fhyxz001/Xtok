@@ -29,6 +29,11 @@ import com.tw.downloader.data.network.readResponse
 import com.tw.downloader.data.player.VideoCacheManager
 import com.tw.downloader.data.repository.LocalMediaRepository
 import com.tw.downloader.data.repository.deleteVideos
+import com.tw.downloader.data.update.AppUpdater
+import com.tw.downloader.data.update.MIRROR_CUSTOM
+import com.tw.downloader.data.update.MirrorSelection
+import com.tw.downloader.data.update.ReleaseInfo
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -69,7 +74,12 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     // ── Remote feed state ──
     private var history by mutableStateOf(HistorySnapshot())
     internal val home = HomeTimeline()
-    internal val discovery = DiscoverySession(viewModelScope, repo.twiClip::load)
+    internal val discovery = DiscoverySession(
+        scope = viewModelScope,
+        fetchClips = repo.twiClip::load,
+        fetchIdols = repo.twiIdol::load,
+        resolveClipTweet = repo.twiClip::resolveTweet,
+    )
     internal fun withHistory(item: MediaItem) = history.enrich(item)
     private val feed: FeedPager = FeedPager(
         scope = viewModelScope,
@@ -182,6 +192,8 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     // Settings & update state
+    internal var mirrorSelection by mutableStateOf(AppUpdater.loadSelection(app))
+        private set
     var checkingUpdate by mutableStateOf(false)
         private set
     var updateError by mutableStateOf("")
@@ -190,12 +202,19 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var updateProgress by mutableIntStateOf(0)
         private set
+    var updateMirrorLabel by mutableStateOf("")
+        private set
     var showUpdateDialog by mutableStateOf(false)
         private set
-    var latestVersion by mutableStateOf("")
+    internal var pendingRelease by mutableStateOf<ReleaseInfo?>(null)
         private set
-    var latestApkUrl by mutableStateOf("")
+    var pendingInstallApk by mutableStateOf<File?>(null)
         private set
+    var needsInstallPermission by mutableStateOf(false)
+        private set
+    private var updateJob: Job? = null
+    val currentVersionName: String = runCatching { AppUpdater.currentVersionName(app) }.getOrDefault("")
+    val currentVersionCode: Long = runCatching { AppUpdater.currentVersionCode(app) }.getOrDefault(0L)
 
     // Transient UI toast message
     var toastMessage by mutableStateOf<String?>(null)
@@ -783,9 +802,31 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun selectUpdateMirror(mode: String, customUrl: String = mirrorSelection.customUrl): Boolean {
+        val next = if (mode == MIRROR_CUSTOM) {
+            val normalized = AppUpdater.normalizeCustomMirror(customUrl) ?: return false
+            MirrorSelection(mode = MIRROR_CUSTOM, customUrl = normalized)
+        } else {
+            MirrorSelection(mode = mode, customUrl = mirrorSelection.customUrl)
+        }
+        mirrorSelection = next
+        AppUpdater.saveSelection(getApplication(), next)
+        return true
+    }
+
     fun dismissUpdateDialog() {
         if (updateDownloading) return
         showUpdateDialog = false
+        updateError = ""
+        needsInstallPermission = false
+    }
+
+    fun cancelUpdateDownload() {
+        updateJob?.cancel()
+        updateJob = null
+        updateDownloading = false
+        updateProgress = 0
+        updateMirrorLabel = ""
         updateError = ""
     }
 
@@ -794,36 +835,25 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             checkingUpdate = true
             updateError = ""
+            pendingRelease = null
+            pendingInstallApk = null
+            needsInstallPermission = false
+            updateMirrorLabel = ""
             try {
-                val (version, apkUrl, upToDate) = withContext(Dispatchers.IO) {
-                    val client = repo.buildClient()
-                    val request = Request.Builder()
-                        .url("https://api.github.com/repos/fhyxz001/twAndroid/releases/latest")
-                        .header("Accept", "application/json")
-                        .get()
-                        .build()
-                    client.newCall(request).readResponse { response ->
-                        if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
-                        val body = response.body?.string() ?: throw Exception("空响应")
-                        val release = json.decodeFromString<GitHubRelease>(body)
-                        val apkAsset = release.assets.firstOrNull { it.name.endsWith(".apk") }
-                            ?: throw Exception("未找到 APK 下载文件")
-                        val app = getApplication<Application>()
-                        val currentVersion = app.packageManager
-                            .getPackageInfo(app.packageName, 0).versionName ?: ""
-                        val releaseDate = release.tag_name.removePrefix("v").substringBefore('-')
-                        Triple(release.tag_name, apkAsset.browser_download_url, releaseDate == currentVersion)
-                    }
+                val client = repo.buildClient(timeoutSec = 9L)
+                val result = AppUpdater.checkLatestRelease(getApplication(), client, mirrorSelection)
+                updateMirrorLabel = result.usedMirror
+                if (result.hasUpdate) {
+                    pendingRelease = result.release
+                } else {
+                    pendingRelease = null
+                    showToast("已是最新版本")
                 }
-                latestVersion = version
-                latestApkUrl = if (upToDate) "" else apkUrl
                 showUpdateDialog = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
                 updateError = e.message ?: "检查更新失败"
-                latestVersion = ""
-                latestApkUrl = ""
                 showUpdateDialog = true
             } finally {
                 checkingUpdate = false
@@ -832,28 +862,61 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadUpdate() {
-        if (latestApkUrl.isEmpty() || updateDownloading) return
-        withStorageAccess {
-            viewModelScope.launch {
-                updateDownloading = true
-                updateProgress = 0
-                updateError = ""
-                try {
-                    val name = downloadStore.saveUpdate(latestApkUrl, latestVersion) { progress ->
-                        withContext(Dispatchers.Main) { updateProgress = progress.percent }
-                    }
-                    updateProgress = 100
-                    showUpdateDialog = false
-                    showToast("更新包已下载: $name")
-                    showCompletionNotification(TwApp.NOTIFICATION_DOWNLOAD_SINGLE, "更新包已下载: $name")
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    updateError = error.message ?: "下载失败"
-                } finally {
-                    updateDownloading = false
-                }
+        val release = pendingRelease ?: return
+        if (updateDownloading) return
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            updateDownloading = true
+            updateProgress = 0
+            updateError = ""
+            pendingInstallApk = null
+            needsInstallPermission = false
+            try {
+                val client = repo.buildClient(timeoutSec = 10L)
+                val apkFile = AppUpdater.downloadAndVerifyApk(
+                    context = getApplication(),
+                    client = client,
+                    release = release,
+                    selection = mirrorSelection,
+                    onProgress = { pct, mirror ->
+                        viewModelScope.launch(Dispatchers.Main.immediate) {
+                            if (updateDownloading) {
+                                updateProgress = pct
+                                updateMirrorLabel = mirror
+                            }
+                        }
+                    },
+                )
+                updateProgress = 100
+                pendingInstallApk = apkFile
+                installPendingApk()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                updateError = error.message ?: "下载或校验失败"
+            } finally {
+                updateDownloading = false
+                updateJob = null
             }
+        }
+    }
+
+    fun installPendingApk() {
+        val app = getApplication<Application>()
+        val apk = pendingInstallApk?.takeIf { it.exists() } ?: return
+        if (!AppUpdater.canInstallPackages(app)) {
+            needsInstallPermission = true
+            showToast("请先开启「安装未知应用」权限")
+            runCatching { AppUpdater.openInstallPermissionSettings(app) }
+                .onFailure { updateError = "无法打开系统安装权限设置，请手动开启" }
+            return
+        }
+        needsInstallPermission = false
+        runCatching {
+            AppUpdater.launchInstaller(app, apk)
+            showUpdateDialog = false
+        }.onFailure {
+            updateError = "拉起系统安装器失败：${it.message ?: it.javaClass.simpleName}"
         }
     }
 
@@ -887,15 +950,3 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 }
-
-@Serializable
-private data class GitHubRelease(
-    val tag_name: String = "",
-    val assets: List<GitHubAsset> = emptyList(),
-)
-
-@Serializable
-private data class GitHubAsset(
-    val name: String = "",
-    val browser_download_url: String = "",
-)

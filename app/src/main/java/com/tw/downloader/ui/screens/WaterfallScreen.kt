@@ -101,7 +101,12 @@ fun WaterfallScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onDownloads: (
                     TextButton(onClick = vm::selectUndownloadedVisible) { Text("选中未下载") }
                 }
                 searching -> SearchHeader(query, "搜已加载的视频、ID 或 @作者", vm::updateSearchQuery, ::closeSearch)
-                else -> PageHeader("发现") {
+                else -> Row(
+                    Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = pageGutter, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SourcePickerTitle(vm.discovery)
+                    Spacer(Modifier.weight(1f))
                     ToolButton(Icons.Rounded.Search, "全局搜索", action = onSearch)
                     ToolButton(Icons.Rounded.FilterList, "搜索已加载的视频") { searching = true }
                     ToolButton(Icons.Rounded.Tune, "筛选和排序", if (filtered) Accent else TextPrimary) { filtering = true }
@@ -109,7 +114,6 @@ fun WaterfallScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onDownloads: (
                 }
             }
             if (!selecting && !searching) {
-                SourceTabs(vm.discovery)
                 SectionTabs(FeedRange.entries.map { it.label }, range.ordinal) { index ->
                     val next = FeedRange.entries[index]
                     if (range == next) {

@@ -1,12 +1,12 @@
 package com.tw.downloader.viewmodel
 
 import com.tw.downloader.data.model.MediaItem
+import com.tw.downloader.data.model.SourceLinks
 import com.tw.downloader.data.repository.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -16,65 +16,94 @@ import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DiscoverySessionTest {
-    private fun page(id: String, offset: Int = 0) = ClipPage(listOf(
-        parseClipPage("""{"items":[{"id":"$id"}]}""", ClipBoard.DAY, offset).items.single(),
-    ), offset + 40)
+    private fun clipPage(id: String, offset: Int = 0) = ClipPage(
+        listOf(parseClipPage("""{"items":[{"id":"$id"}]}""", ClipBoard.DAY, offset).items.single()),
+        offset + 40,
+    )
+
+    private fun idolPage(id: String, cursor: String? = null) = IdolPage(
+        listOf(MediaItem(id, "https://video.twimg.com/$id.mp4")),
+        cursor,
+    )
 
     @Test fun noBackgroundRequestsBeforeConfirmationOrAfterClosing() = runTest {
-        var calls = 0
-        val session = DiscoverySession(this, { _, _ -> calls++; page("one") })
+        var clipCalls = 0
+        var idolCalls = 0
+        val session = DiscoverySession(
+            this,
+            fetchClips = { _, _, _ -> clipCalls++; clipPage("one-item") },
+            fetchIdols = { _, _, _, _ -> idolCalls++; idolPage("1900000000000000001") },
+        )
         session.select(DiscoverySource.TWI_CLIP)
         session.loadClips()
         advanceUntilIdle()
-        assertEquals(0, calls)
+        assertEquals(0, clipCalls)
+        assertEquals(0, idolCalls)
+
         session.accept()
         advanceUntilIdle()
-        assertEquals(1, calls)
+        assertEquals(1, clipCalls)
+
+        session.select(DiscoverySource.TWI_IDOL)
+        advanceUntilIdle()
+        assertEquals(1, idolCalls)
+
         session.close()
         assertFalse(session.accepted)
         assertEquals(DiscoverySource.PEKTINO, session.source)
         assertNull(session.clips)
-        session.select(DiscoverySource.COS_XIVE)
-        session.accept()
-        advanceUntilIdle()
-        assertEquals(1, calls)
+        assertTrue(session.idols.isEmpty())
     }
 
-    @Test fun switchingBoardsCancelsStaleResultsAndKeepsCachesSeparate() = runTest {
-        val requests = mutableListOf<ClipBoard>()
+    @Test fun switchingClipBoardsAndSortsCancelsStaleResultsAndCachesSeparately() = runTest {
+        val requests = mutableListOf<Pair<ClipBoard, ClipSort>>()
         var now = 0L
-        val session = DiscoverySession(this, { board, _ ->
-            requests += board
-            if (board == ClipBoard.DAY) withContext(NonCancellable) { delay(50) }
-            page(board.code)
-        }, { now })
+        val session = DiscoverySession(
+            this,
+            fetchClips = { board, _, sort ->
+                requests += board to sort
+                if (board == ClipBoard.DAY) withContext(NonCancellable) { delay(50) }
+                clipPage("clip-${board.code}-${sort.code}")
+            },
+            fetchIdols = { _, _, _, _ -> error("no idol requests") },
+            now = { now },
+        )
         session.select(DiscoverySource.TWI_CLIP)
         session.accept()
         runCurrent()
         session.showClips(ClipBoard.WEEK)
         advanceUntilIdle()
         assertFalse(session.loading)
-        assertEquals("twiclip:7d", session.clips!!.items.single().id)
-        session.showClips(ClipBoard.MONTH)
+        assertEquals("twiclip_clip-7d-rank", session.clips!!.items.single().id)
+
+        session.changeClipSort(ClipSort.LIKES)
         advanceUntilIdle()
-        session.showClips(ClipBoard.WEEK)
+        assertEquals("twiclip_clip-7d-likes", session.clips!!.items.single().id)
+
+        session.showClips(ClipBoard.MONTH, ClipSort.LIKES)
         advanceUntilIdle()
-        assertEquals(3, requests.size)
-        assertEquals("twiclip:7d", session.clips!!.items.single().id)
+        session.showClips(ClipBoard.WEEK, ClipSort.LIKES)
+        advanceUntilIdle()
+        assertEquals(4, requests.size)
+
         now += 16 * 60_000
         session.select(DiscoverySource.PEKTINO)
         session.select(DiscoverySource.TWI_CLIP)
         advanceUntilIdle()
-        assertEquals(4, requests.size)
+        assertEquals(5, requests.size)
     }
 
-    @Test fun keepsPreviousPageOnFailureRetriesSameOffsetAndStopsOnAllDuplicates() = runTest {
+    @Test fun keepsPreviousClipPageOnFailureRetriesSameOffsetAndStopsOnDuplicates() = runTest {
         val offsets = mutableListOf<Int>()
-        val session = DiscoverySession(this, { _, offset ->
-            offsets += offset
-            if (offsets.size == 2) throw IOException("network")
-            page(if (offset == 0) "twixive-42" else "x-42-0", offset)
-        })
+        val session = DiscoverySession(
+            this,
+            fetchClips = { _, offset, _ ->
+                offsets += offset
+                if (offsets.size == 2) throw IOException("network")
+                clipPage(if (offset == 0) "twixive-1900000000000000042" else "x-1900000000000000042-1", offset)
+            },
+            fetchIdols = { _, _, _, _ -> error("no idol requests") },
+        )
         session.select(DiscoverySource.TWI_CLIP)
         session.accept()
         advanceUntilIdle()
@@ -82,7 +111,8 @@ class DiscoverySessionTest {
         session.loadClips()
         advanceUntilIdle()
         assertTrue(session.error.isNotEmpty())
-        assertEquals("42", session.clips!!.items.single().id)
+        assertEquals("1900000000000000042", session.clips!!.items.single().id)
+
         session.loadClips()
         advanceUntilIdle()
         assertEquals(listOf(0, 40, 40), offsets)
@@ -91,40 +121,73 @@ class DiscoverySessionTest {
         assertTrue(session.error.isEmpty())
     }
 
-    @Test fun lateDomReadsDoNotOverwriteOtherBoardsAndReadyDurationsAreCached() = runTest {
-        val session = DiscoverySession(this, { _, _ -> error("no clip requests") })
+    @Test fun idolPaginationCacheRandomBypassAndPlaybackCallbacks() = runTest {
+        val calls = mutableListOf<Triple<IdolBoard, String?, String?>>()
+        var now = 0L
+        val session = DiscoverySession(
+            this,
+            fetchClips = { _, _, _ -> error("no clip requests") },
+            fetchIdols = { board, _, cursor, seed ->
+                calls += Triple(board, cursor, seed)
+                when {
+                    board == IdolBoard.RANDOM -> idolPage("1900000000000000099")
+                    cursor == null -> idolPage("1900000000000000001", "30")
+                    else -> idolPage("1900000000000000002", null)
+                }
+            },
+            now = { now },
+        )
         session.select(DiscoverySource.TWI_IDOL)
         session.accept()
-        val item = MediaItem("123", "https://video.twimg.com/example.mp4")
-        session.readIdols(IdolBoard.WEEK, listOf(item))
-        session.idolMissing(item.url)
-        assertTrue(item.url in session.unavailable)
-        session.idolReady(item.url, 12_310)
+        advanceUntilIdle()
+        assertEquals(1, session.idols.size)
+        assertEquals("30", session.idolNextCursor)
+
+        session.loadIdols()
+        advanceUntilIdle()
+        assertEquals(2, session.idols.size)
+        assertNull(session.idolNextCursor)
+
+        val firstUrl = session.idols.first().url
+        session.itemMissing(firstUrl)
+        assertTrue(firstUrl in session.unavailable)
+        session.itemReady(firstUrl, 12_310)
         assertTrue(session.unavailable.isEmpty())
+        assertEquals(12L, session.idols.first().duration)
+
         session.showIdols(IdolBoard.MONTH)
-        session.readIdols(IdolBoard.WEEK, listOf(item))
-        assertTrue(session.idols.isEmpty())
+        advanceUntilIdle()
         session.showIdols(IdolBoard.WEEK)
-        assertEquals(12L, session.idols.single().duration)
-        session.close()
-        session.readIdols(IdolBoard.WEEK, listOf(item))
-        assertTrue(session.idols.isEmpty())
+        advanceUntilIdle()
+        assertEquals(3, calls.size) // WEEK served from cache
+        assertEquals(12L, session.idols.first().duration)
+
+        session.showIdols(IdolBoard.RANDOM)
+        advanceUntilIdle()
+        session.showIdols(IdolBoard.RANDOM)
+        advanceUntilIdle()
+        assertEquals(5, calls.size) // RANDOM bypasses cache
     }
 
-    @Test fun idolCooldownPersistsAcrossBoardAndSourceChanges() = runTest {
-        val session = DiscoverySession(this, { _, _ -> error("no clip requests") }, { currentTime })
-        session.select(DiscoverySource.TWI_IDOL)
-        assertFalse(session.allowIdolPage())
+    @Test fun resolvesClipTweetSourceAndUpdatesCache() = runTest {
+        val session = DiscoverySession(
+            this,
+            fetchClips = { _, _, _ -> clipPage("twixive-1900000000000000007") },
+            fetchIdols = { _, _, _, _ -> error("no idol requests") },
+            resolveClipTweet = {
+                SourceLinks("https://x.com/sample/status/1900000000000000777", "sample", "https://x.com/sample")
+            },
+        )
+        session.select(DiscoverySource.TWI_CLIP)
         session.accept()
-        assertTrue(session.allowIdolPage())
-        session.showIdols(IdolBoard.MONTH)
-        assertTrue(session.allowIdolPage())
-        assertEquals(1_000L, currentTime)
-        session.pauseIdolRequests()
-        session.select(DiscoverySource.PEKTINO)
-        session.select(DiscoverySource.TWI_IDOL)
-        assertFalse(session.allowIdolPage())
-        delay(15 * 60_000L)
-        assertTrue(session.allowIdolPage())
+        advanceUntilIdle()
+        val clip = session.clips!!.items.single()
+        assertEquals("", clip.tweetUrl)
+
+        var msg = ""
+        session.resolveClipSource(clip) { msg = it }
+        advanceUntilIdle()
+        assertEquals("已补全原帖链接", msg)
+        assertEquals("https://x.com/sample/status/1900000000000000777", session.clips!!.items.single().tweetUrl)
     }
 }

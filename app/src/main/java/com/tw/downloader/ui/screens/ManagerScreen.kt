@@ -1,6 +1,5 @@
 package com.tw.downloader.ui.screens
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -11,9 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import com.tw.downloader.R
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,6 +37,14 @@ import androidx.compose.ui.unit.sp
 import com.tw.downloader.data.model.*
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.tw.downloader.data.update.AppUpdater
+import com.tw.downloader.data.update.BUILTIN_MIRRORS
+import com.tw.downloader.data.update.MIRROR_AUTO
+import com.tw.downloader.data.update.MIRROR_CUSTOM
+import com.tw.downloader.data.update.MIRROR_DIRECT
+import com.tw.downloader.data.update.ReleaseInfo
 import com.tw.downloader.utils.FormatUtils
 import com.tw.downloader.viewmodel.WaterfallViewModel
 import kotlinx.coroutines.Dispatchers
@@ -78,15 +83,26 @@ private fun ProfileHeader(vm: WaterfallViewModel, search: () -> Unit, library: (
                           select: (LibraryTab) -> Unit) {
     val compact = LocalConfiguration.current.screenHeightDp < 540
     val favorites = vm.library.state.albums.flatMap { it.videos }.distinctBy { it.likeKey }.size
-    Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Cyan.copy(.12f), Background, Heart.copy(.08f))))) {
+    Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Accent.copy(.14f), Background)))) {
         Row(Modifier.fillMaxWidth().padding(start = pageGutter, end = 6.dp, top = if (compact) 0.dp else 18.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.ic_launcher_foreground), null,
-                Modifier.size(if (compact) 40.dp else 68.dp).border(2.dp, TextPrimary, CircleShape)
-                    .clip(CircleShape).background(Color.Black))
+            Box(
+                Modifier.size(if (compact) 40.dp else 64.dp)
+                    .clip(CircleShape)
+                    .background(Accent.copy(.16f))
+                    .border(1.5.dp, BorderStrong, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.Person,
+                    null,
+                    tint = TextPrimary,
+                    modifier = Modifier.size(if (compact) 22.dp else 32.dp),
+                )
+            }
             Column(Modifier.weight(1f).padding(start = 13.dp)) {
                 Text("我的主页", color = TextPrimary, style = MaterialTheme.typography.headlineLarge, maxLines = 1)
-                if (!compact) Text(if (vm.playbackHistory.incognito) "无痕模式" else "X下载器 · 本机资料",
+                if (!compact) Text(if (vm.playbackHistory.incognito) "无痕模式" else "Xtok · 本机资料",
                     color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
             }
             ToolButton(Icons.Rounded.Search, "全局搜索", action = search)
@@ -244,7 +260,83 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
     var speed by remember { mutableStateOf(false) }
     var options by remember { mutableStateOf(false) }
     var disablePersistence by remember { mutableStateOf(false) }
+    var mirrorSheet by remember { mutableStateOf(false) }
+    var customMirrorDialog by remember { mutableStateOf(false) }
+    var customMirrorInput by remember { mutableStateOf(vm.mirrorSelection.customUrl) }
+    var customMirrorError by remember { mutableStateOf("") }
     if (options) PlaybackOptionsSheet(vm, landscape = false) { options = false }
+    if (mirrorSheet) {
+        ActionSheet("选择更新镜像", { mirrorSheet = false }) {
+            val activeMode = vm.mirrorSelection.mode
+            val entries = buildList {
+                add(MIRROR_AUTO to "自动（按内置顺序逐个尝试）")
+                BUILTIN_MIRRORS.forEach { add(it to it) }
+                add(MIRROR_DIRECT to "GitHub 直连（不加前缀）")
+                add(MIRROR_CUSTOM to (vm.mirrorSelection.customUrl.takeIf { it.isNotBlank() }?.let { "自定义（$it）" } ?: "自定义"))
+            }
+            entries.forEach { (mode, label) ->
+                val selected = activeMode == mode
+                ActionRow(
+                    if (selected) Icons.Rounded.Check else Icons.Rounded.Public,
+                    label,
+                    if (selected) Accent else TextPrimary,
+                ) {
+                    mirrorSheet = false
+                    if (mode == MIRROR_CUSTOM) {
+                        customMirrorInput = vm.mirrorSelection.customUrl
+                        customMirrorError = ""
+                        customMirrorDialog = true
+                    } else {
+                        vm.selectUpdateMirror(mode)
+                    }
+                }
+            }
+        }
+    }
+    if (customMirrorDialog) {
+        AlertDialog(
+            onDismissRequest = { customMirrorDialog = false },
+            containerColor = BackgroundElevated,
+            title = { Text("自定义镜像地址", color = TextPrimary) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = customMirrorInput,
+                        onValueChange = {
+                            customMirrorInput = it
+                            customMirrorError = ""
+                        },
+                        singleLine = true,
+                        placeholder = { Text("https://mirror.example.com", color = TextTertiary) },
+                        isError = customMirrorError.isNotEmpty(),
+                        supportingText = if (customMirrorError.isNotEmpty()) {
+                            { Text(customMirrorError, color = Error) }
+                        } else {
+                            { Text("必须以 https:// 开头，保存时自动去除末尾斜杠", color = TextTertiary) }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val normalized = AppUpdater.normalizeCustomMirror(customMirrorInput)
+                    if (normalized == null) {
+                        customMirrorError = "请输入有效的 https:// 镜像地址（不能含账号或参数）"
+                    } else {
+                        vm.selectUpdateMirror(MIRROR_CUSTOM, normalized)
+                        customMirrorDialog = false
+                        vm.showToast("已保存自定义镜像")
+                    }
+                }) { Text("保存", color = Accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { customMirrorDialog = false }) {
+                    Text("取消", color = TextSecondary)
+                }
+            },
+        )
+    }
     if (disablePersistence) AlertDialog(onDismissRequest = { disablePersistence = false },
         title = { Text("改为仅本次使用？") },
         text = { Text("这会清除磁盘上的播放历史、续播进度和已看记录。本次使用仍可查看，重启后不再保留。") },
@@ -259,8 +351,21 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
         text = { Text("清理视频和图片缓存，保留已下载的视频、喜欢记录和自定义封面。") },
         confirmButton = { TextButton(onClick = { vm.clearAppCache(); clear = false }) { Text("清除", color = Error) } },
         dismissButton = { TextButton(onClick = { clear = false }) { Text("取消") } })
-    if (vm.showUpdateDialog) UpdateDialog(vm.checkingUpdate, vm.updateError, vm.updateDownloading, vm.updateProgress,
-        vm.latestVersion, vm.latestApkUrl, vm::dismissUpdateDialog, vm::downloadUpdate)
+    if (vm.showUpdateDialog) UpdateDialog(
+        checkingUpdate = vm.checkingUpdate,
+        updateError = vm.updateError,
+        updateDownloading = vm.updateDownloading,
+        updateProgress = vm.updateProgress,
+        mirrorLabel = vm.updateMirrorLabel,
+        release = vm.pendingRelease,
+        currentVersionLabel = "${vm.currentVersionName} (build ${vm.currentVersionCode})",
+        needsInstallPermission = vm.needsInstallPermission,
+        hasReadyApk = vm.pendingInstallApk?.exists() == true,
+        onDismiss = vm::dismissUpdateDialog,
+        onCancelDownload = vm::cancelUpdateDownload,
+        onDownload = vm::downloadUpdate,
+        onInstall = vm::installPendingApk,
+    )
     Column(Modifier.fillMaxSize().background(Background).safeDrawingPadding()) {
         SubpageHeader("设置", onBack)
         LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
@@ -302,8 +407,38 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
             item {
                 Column(Modifier.background(Surface, posterShape)) {
                     ActionRow(Icons.Rounded.CleaningServices, "清除缓存", detail = cacheSize) { if (!vm.clearingCache) clear = true }
-                    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
-                    ActionRow(Icons.Rounded.SystemUpdate, "检查更新", detail = if (vm.checkingUpdate) "检查中…" else version) { if (!vm.checkingUpdate) vm.checkUpdate() }
+                }
+            }
+            item {
+                Column(Modifier.background(Surface, posterShape).padding(bottom = 6.dp)) {
+                    Text(
+                        "应用更新",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextPrimary,
+                        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
+                    )
+                    Text(
+                        "当前版本：${vm.currentVersionName} (build ${vm.currentVersionCode})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+                    )
+                    ActionRow(
+                        Icons.Rounded.Public,
+                        "更新镜像",
+                        detail = vm.mirrorSelection.displayLabel(),
+                    ) { mirrorSheet = true }
+                    Text(
+                        "优先使用所选镜像，失败时自动按内置顺序回退，最后 GitHub 直连兜底。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextTertiary,
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp),
+                    )
+                    ActionRow(
+                        Icons.Rounded.SystemUpdate,
+                        "检查更新",
+                        detail = if (vm.checkingUpdate) "检查中…" else "手动检查",
+                    ) { if (!vm.checkingUpdate) vm.checkUpdate() }
                 }
             }
         }
@@ -311,80 +446,136 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
 }
 
 @Composable
-fun UpdateDialog(
+internal fun UpdateDialog(
     checkingUpdate: Boolean,
     updateError: String,
     updateDownloading: Boolean,
     updateProgress: Int,
-    latestVersion: String,
-    latestApkUrl: String,
+    mirrorLabel: String,
+    release: ReleaseInfo?,
+    currentVersionLabel: String,
+    needsInstallPermission: Boolean,
+    hasReadyApk: Boolean,
     onDismiss: () -> Unit,
+    onCancelDownload: () -> Unit,
     onDownload: () -> Unit,
+    onInstall: () -> Unit,
 ) {
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!updateDownloading) onDismiss() },
         title = {
             Text(
                 when {
                     checkingUpdate -> "检查更新"
-                    latestApkUrl.isNotEmpty() -> "发现新版本"
-                    updateError.isNotEmpty() -> "检查更新"
+                    updateDownloading -> "正在下载更新"
+                    hasReadyApk && needsInstallPermission -> "需要安装权限"
+                    release != null -> "发现新版本"
+                    updateError.isNotEmpty() -> "更新失败"
                     else -> "已是最新版本"
                 },
                 color = TextPrimary,
             )
         },
         text = {
-            when {
-                checkingUpdate -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = Accent,
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text("正在检查更新...", fontSize = 13.5.sp, color = TextSecondary)
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                when {
+                    checkingUpdate -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = Accent,
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text("正在通过镜像检查更新...", fontSize = 13.5.sp, color = TextSecondary)
+                        }
                     }
-                }
-                updateError.isNotEmpty() -> {
-                    Text(updateError, fontSize = 13.5.sp, color = Error)
-                }
-                updateDownloading -> {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("正在下载 $latestVersion...", fontSize = 13.5.sp, color = TextSecondary)
-                        Spacer(Modifier.height(12.dp))
-                        LinearProgressIndicator(
-                            progress = { updateProgress / 100f },
-                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                            color = Accent,
-                            trackColor = Fill,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text("$updateProgress%", fontSize = 12.sp, color = TextTertiary)
+                    updateDownloading -> {
+                        Column {
+                            Text(
+                                "来源：${mirrorLabel.ifBlank { "自动" }}",
+                                fontSize = 12.5.sp,
+                                color = TextTertiary,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            LinearProgressIndicator(
+                                progress = { updateProgress / 100f },
+                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                                color = Accent,
+                                trackColor = Fill,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                if (updateProgress >= 100) "正在校验安装包..." else "$updateProgress%",
+                                fontSize = 12.sp,
+                                color = TextSecondary,
+                            )
+                        }
                     }
-                }
-                latestApkUrl.isEmpty() -> {
-                    Text("当前已是最新版本 ($latestVersion)", fontSize = 13.5.sp, color = TextSecondary)
-                }
-                else -> {
-                    Column {
-                        Text("新版本: $latestVersion", fontSize = 14.sp, color = TextPrimary)
+                    updateError.isNotEmpty() -> {
+                        Text(updateError, fontSize = 13.sp, color = Error)
+                    }
+                    hasReadyApk && needsInstallPermission -> {
+                        Text(
+                            "安装包已通过大小、SHA-256 与签名校验。请在系统设置中开启「安装未知应用」后返回点击安装。",
+                            fontSize = 13.5.sp,
+                            color = TextSecondary,
+                        )
+                    }
+                    release == null -> {
+                        Text(
+                            "当前已是最新版本：$currentVersionLabel",
+                            fontSize = 13.5.sp,
+                            color = TextSecondary,
+                        )
+                    }
+                    else -> {
+                        val versionText = buildString {
+                            append(release.versionName)
+                            release.buildNumber?.let { append(" (build $it)") }
+                        }
+                        Text("新版本：$versionText", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                        if (release.apk.sizeBytes > 0L) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "大小：${FormatUtils.fmtFileSize(release.apk.sizeBytes)}",
+                                fontSize = 12.5.sp,
+                                color = TextSecondary,
+                            )
+                        }
+                        if (mirrorLabel.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text("查询源：$mirrorLabel", fontSize = 12.sp, color = TextTertiary)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text("更新内容", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = TextSecondary)
                         Spacer(Modifier.height(4.dp))
-                        Text("是否下载更新？", fontSize = 13.5.sp, color = TextSecondary)
+                        Text(release.notes, fontSize = 13.sp, color = TextPrimary)
                     }
                 }
             }
         },
         confirmButton = {
-            if (latestApkUrl.isNotEmpty() && !updateDownloading) {
-                TextButton(onClick = onDownload) { Text(if (updateError.isEmpty()) "下载" else "重试", color = Accent) }
+            when {
+                updateDownloading -> Unit
+                hasReadyApk && needsInstallPermission -> TextButton(onClick = onInstall) {
+                    Text("去授权 / 安装", color = Accent)
+                }
+                release != null -> TextButton(onClick = onDownload) {
+                    Text(if (updateError.isEmpty()) "立即更新" else "重试", color = Accent)
+                }
             }
         },
         dismissButton = {
-            if (!updateDownloading) {
-                TextButton(onClick = onDismiss) {
-                    Text(if (latestApkUrl.isNotEmpty() && updateError.isEmpty()) "取消" else "关闭", color = TextSecondary)
+            when {
+                updateDownloading -> TextButton(onClick = onCancelDownload) {
+                    Text("取消", color = TextSecondary)
+                }
+                release != null && updateError.isEmpty() -> TextButton(onClick = onDismiss) {
+                    Text("稍后", color = TextSecondary)
+                }
+                else -> TextButton(onClick = onDismiss) {
+                    Text("关闭", color = TextSecondary)
                 }
             }
         },

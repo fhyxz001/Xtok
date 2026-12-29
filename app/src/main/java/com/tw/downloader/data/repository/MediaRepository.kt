@@ -47,6 +47,7 @@ class MediaRepository(context: Context) {
     @Volatile
     private var httpClient: OkHttpClient = buildClient(getProxyConfig())
     internal val twiClip = TwiClipClient(client = { httpClient })
+    internal val twiIdol = TwiIdolClient(client = { httpClient })
 
     fun buildClient(proxyConfig: ProxyConfig = getProxyConfig(), timeoutSec: Long = 30L): OkHttpClient =
         buildClient(proxyConfig, timeoutSec, isolateTransport = false)

@@ -39,9 +39,9 @@ import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
 import java.io.File
 
-val posterShape = RoundedCornerShape(14.dp)
+val posterShape = RoundedCornerShape(8.dp)
 val gridPadding = PaddingValues(start = pageGutter, end = pageGutter, top = 8.dp, bottom = 22.dp)
-val gridGap = Arrangement.spacedBy(12.dp)
+val gridGap = Arrangement.spacedBy(8.dp)
 
 @Composable
 fun videoColumns(): GridCells = if (LocalConfiguration.current.screenWidthDp < 540) {
@@ -61,7 +61,7 @@ fun SectionTabs(labels: List<String>, active: Int, onChoose: (Int) -> Unit) {
     LazyRow(Modifier.fillMaxWidth().selectableGroup(), state = state, contentPadding = PaddingValues(horizontal = 6.dp)) {
         items(labels.size) { index ->
             val chosen = index == active
-            val line by animateDpAsState(if (chosen) 22.dp else 0.dp, label = "channel")
+            val line by animateDpAsState(if (chosen) 24.dp else 0.dp, label = "channel")
             Column(Modifier.selectable(chosen, role = Role.Tab) { onChoose(index) }.heightIn(min = 46.dp)
                 .padding(horizontal = 11.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center) {
@@ -69,7 +69,7 @@ fun SectionTabs(labels: List<String>, active: Int, onChoose: (Int) -> Unit) {
                     fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal,
                     color = if (chosen) TextPrimary else TextTertiary)
                 Spacer(Modifier.height(6.dp))
-                Box(Modifier.width(line).height(3.dp).background(Accent, CircleShape))
+                Box(Modifier.width(line).height(3.dp).background(TextPrimary, CircleShape))
             }
         }
     }

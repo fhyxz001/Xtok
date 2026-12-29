@@ -20,6 +20,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import com.tw.downloader.ui.components.ActionSheet
+import com.tw.downloader.ui.components.ActionRow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -46,6 +50,7 @@ import com.tw.downloader.viewmodel.WaterfallViewModel
 import com.tw.downloader.viewmodel.sameSourceAs
 
 object Routes {
+    const val HOME = "home"
     const val WATERFALL = "waterfall"
     const val DOWNLOADS = "downloads"
     const val DUPLICATES = "duplicates"
@@ -173,8 +178,49 @@ fun TwNavGraph(navController: NavHostController) {
     }
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route ?: Routes.WATERFALL
-    val showBottomBar = currentRoute in setOf(Routes.WATERFALL, Routes.LOCAL, Routes.NAS, Routes.MANAGER) &&
+    val currentRoute = navBackStackEntry?.destination?.route ?: Routes.HOME
+    var quickActions by remember { mutableStateOf<Boolean?>(null) }
+    var fullscreen by remember { mutableStateOf(false) }
+    fun switchTab(tab: MainTab) {
+        if (tab.route == currentRoute) {
+            if (tab == MainTab.HOME && !vm.loading) vm.loadData()
+            return
+        }
+        if (currentRoute == Routes.NAS && tab == MainTab.LOCAL && navController.previousBackStackEntry?.destination?.route == Routes.LOCAL) {
+            navController.popBackStack()
+            return
+        }
+        if (tab == MainTab.HOME) vm.updateSearchQuery("")
+        navController.navigate(tab.route) {
+            popUpTo(Routes.HOME) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+    fun nas() { if (currentRoute != Routes.NAS) navController.navigate(Routes.NAS) }
+    quickActions?.let { quick ->
+        val dismiss = { quickActions = null }
+        ActionSheet(if (quick) "快捷操作" else "我的菜单", dismiss) {
+            val current = if (currentRoute == Routes.HOME) vm.items.find { it.id == vm.home.currentId } else null
+            if (quick && current != null) {
+                ActionRow(Icons.Rounded.BookmarkAdd, "收藏当前视频到合集") { dismiss(); vm.collecting = current.toVideoEntry() }
+                if (!current.downloaded) ActionRow(Icons.Rounded.Download,
+                    if (vm.downloadProgress(current.id) == null) "下载当前视频" else "暂停当前下载") {
+                    dismiss(); vm.downloadSingle(current.toVideoEntry())
+                }
+            }
+            if (!quick) ActionRow(Icons.Rounded.GridView, "发现与数据源") { dismiss(); switchTab(MainTab.DISCOVER) }
+            ActionRow(Icons.Rounded.FileDownload, "下载管理") { dismiss(); downloads() }
+            ActionRow(Icons.Rounded.Star, "我的收藏") { dismiss(); library() }
+            ActionRow(Icons.Rounded.Dns, "NAS 视频") { dismiss(); nas() }
+            if (quick && !nasVm.readingConfig && !nasVm.configError) ActionRow(Icons.Rounded.AddToDrive, "添加 NAS 连接") {
+                dismiss(); editingConnection = null; nasVm.resetSaveError(); navController.navigate(Routes.NAS_EDIT)
+            }
+            if (!quick) ActionRow(Icons.Rounded.Settings, "设置") { dismiss(); navController.navigate(Routes.SETTINGS) }
+        }
+    }
+    val showBottomBar = currentRoute in setOf(Routes.HOME, Routes.WATERFALL, Routes.LOCAL, Routes.NAS, Routes.MANAGER) &&
+        !(currentRoute == Routes.HOME && fullscreen) &&
         !(currentRoute == Routes.WATERFALL && (vm.selectMode || vm.selectedIds.isNotEmpty())) &&
         !(currentRoute == Routes.LOCAL && (vm.localSelectMode || vm.localSelectedUris.isNotEmpty()))
 
@@ -206,9 +252,16 @@ fun TwNavGraph(navController: NavHostController) {
         PreviewHost(vm, nasVm, currentRoute) {
             NavHost(
                 navController = navController,
-                startDestination = Routes.WATERFALL,
+                startDestination = Routes.HOME,
                 modifier = Modifier.fillMaxSize(),
             ) {
+                composable(Routes.HOME, enterTransition = { tabEnter }, exitTransition = { tabExit },
+                    popEnterTransition = { tabEnter }) {
+                    HomeScreen(vm, active = currentRoute == Routes.HOME && quickActions == null,
+                        onMenu = { quickActions = false }, onSearch = ::search,
+                        onDiscover = { switchTab(MainTab.DISCOVER) },
+                        fullscreen = fullscreen, setFullscreen = { fullscreen = it })
+                }
                 composable(
                     Routes.WATERFALL,
                     enterTransition = { tabEnter },
@@ -234,7 +287,7 @@ fun TwNavGraph(navController: NavHostController) {
                 ) {
                     LocalVideosScreen(
                         vm = vm, onDownloads = ::downloads, onLibrary = ::library,
-                        onDuplicates = { navController.navigate(Routes.DUPLICATES) },
+                        onNas = ::nas, onDuplicates = { navController.navigate(Routes.DUPLICATES) },
                         onNavigateToPlayer = { localList, index ->
                             openPlayer(PlaybackQueue.Local(localList.map { it.uri }, index))
                         },
@@ -455,18 +508,7 @@ fun TwNavGraph(navController: NavHostController) {
                 animationSpec = tween(200, easing = AppEaseOut),
             ) + fadeOut(tween(180)),
         ) {
-            AppBottomBar(
-                currentRoute = currentRoute,
-                onSelect = { tab: MainTab ->
-                    if (currentRoute != tab.route) {
-                        navController.navigate(tab.route) {
-                            popUpTo(Routes.WATERFALL) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    }
-                },
-            )
+            AppBottomBar(currentRoute, onCreate = { quickActions = true }, onSelect = ::switchTab)
         }
     }
 }

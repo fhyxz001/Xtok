@@ -1,5 +1,20 @@
 package com.tw.downloader.ui.screens
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import com.tw.downloader.R
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -37,7 +52,9 @@ private enum class LibraryTab(val label: String) {
 
 @Composable
 fun ManagerScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onLibrary: () -> Unit, onSettings: () -> Unit, onPlay: (VideoEntry, List<VideoEntry>) -> Unit) {
-    var tab by rememberSaveable { mutableStateOf(LibraryTab.LIKES) }
+    val pager = rememberPagerState { LibraryTab.entries.size }
+    val scope = rememberCoroutineScope()
+    fun select(tab: LibraryTab) { scope.launch { pager.animateScrollToPage(tab.ordinal) } }
     var confirmClear by remember { mutableStateOf(false) }
     if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false }, title = { Text("清空最近播放？") },
         text = { Text("同时清除续播进度和已看去重记录，不影响喜欢和下载的视频。") },
@@ -45,63 +62,107 @@ fun ManagerScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onLibrary: () ->
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } })
     LaunchedEffect(Unit) { vm.refreshHistoryState() }
     TabPage {
-        PageHeader("我的") {
-            ToolButton(Icons.Rounded.Search, "全局搜索", action = onSearch)
-            TextButton(onClick = onLibrary) { Text("我的收藏") }
-            ToolButton(Icons.Rounded.Settings, "设置", action = onSettings)
+        ProfileHeader(vm, onSearch, onLibrary, onSettings, ::select)
+        SectionTabs(LibraryTab.entries.map { it.label }, pager.currentPage) { select(LibraryTab.entries[it]) }
+        HorizontalDivider(color = Border)
+        HorizontalPager(pager, modifier = Modifier.fillMaxWidth().weight(1f)) { index ->
+            Column(Modifier.fillMaxSize()) {
+                ProfileTab(LibraryTab.entries[index], vm, { confirmClear = true }, onPlay)
+            }
         }
-        SectionTabs(LibraryTab.entries.map { it.label }, tab.ordinal) { tab = LibraryTab.entries[it] }
-        when (tab) {
-            LibraryTab.LIKES, LibraryTab.RECENT -> {
-                val recent = tab == LibraryTab.RECENT
-                val videos = if (recent) vm.playbackHistory.records.map { it.video } else vm.likes.records.map { it.video }
-                val hasLocal = videos.any { it.isLocal }
-                LaunchedEffect(hasLocal) { if (hasLocal) vm.loadLocalVideos() }
-                if (videos.isEmpty()) {
-                    if (recent) EmptyPanel(Icons.Rounded.History, "还没有播放记录", if (vm.playbackHistory.incognito) "无痕模式下不记录播放历史。" else "实际播放满 2 秒的视频会显示在这里。")
-                    else EmptyPanel(Icons.Rounded.FavoriteBorder, "还没有喜欢的视频", "轻点封面上的爱心，或在播放时双击画面。")
-                } else key(tab) {
-                    if (recent) Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
-                        Text(when {
-                            vm.playbackHistory.incognito -> "无痕模式 · 不再新增记录"
-                            vm.playbackHistory.persistent -> "最近 50 条 · 保存在此设备"
-                            else -> "仅本次使用，最多保留 50 条"
-                        }, color = TextTertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { confirmClear = true }) { Text("清空") }
-                    }
-                    LazyColumn(contentPadding = gridPadding, modifier = Modifier.fillMaxSize()) {
-                        items(videos, key = { it.likeKey }) { video ->
-                            val record = vm.playbackHistory.find(video)
-                            val source = when {
-                                video.isNas -> "NAS"
-                                video.isLocal -> "本地"
-                                video.tweetAccount.isNotBlank() -> "@${video.tweetAccount}"
-                                else -> "在线"
-                            }
-                            val time = if (record != null && record.resumeMs > 0) "续播 ${FormatUtils.fmtDurationMs(record.resumeMs)}"
-                                else FormatUtils.fmtDuration(video.durationSec)
-                            Row(Modifier.fillMaxWidth().clip(posterShape).clickable(onClickLabel = "播放") { onPlay(video, videos) }
-                                .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(110.dp, 74.dp).clip(RoundedCornerShape(10.dp))) {
-                                    VideoPoster(video.poster, Modifier.matchParentSize())
-                                    if (record != null) LinearProgressIndicator(progress = { record.progress },
-                                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp), trackColor = Fill)
+    }
+}
+
+@Composable
+private fun ProfileHeader(vm: WaterfallViewModel, search: () -> Unit, library: () -> Unit, settings: () -> Unit,
+                          select: (LibraryTab) -> Unit) {
+    val compact = LocalConfiguration.current.screenHeightDp < 540
+    val favorites = vm.library.state.albums.flatMap { it.videos }.distinctBy { it.likeKey }.size
+    Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Cyan.copy(.12f), Background, Heart.copy(.08f))))) {
+        Row(Modifier.fillMaxWidth().padding(start = pageGutter, end = 6.dp, top = if (compact) 0.dp else 18.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.ic_launcher_foreground), null,
+                Modifier.size(if (compact) 40.dp else 68.dp).border(2.dp, TextPrimary, CircleShape)
+                    .clip(CircleShape).background(Color.Black))
+            Column(Modifier.weight(1f).padding(start = 13.dp)) {
+                Text("我的主页", color = TextPrimary, style = MaterialTheme.typography.headlineLarge, maxLines = 1)
+                if (!compact) Text(if (vm.playbackHistory.incognito) "无痕模式" else "X下载器 · 本机资料",
+                    color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+            }
+            ToolButton(Icons.Rounded.Search, "全局搜索", action = search)
+            if (compact) ToolButton(Icons.Rounded.Star, "我的收藏", action = library)
+            ToolButton(Icons.Rounded.Menu, "打开设置", action = settings)
+        }
+        if (!compact) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp)) {
+            @Composable fun RowScope.stat(title: String, count: Int, action: () -> Unit) {
+                Column(Modifier.weight(1f).clickable(onClick = action).padding(vertical = 5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(count.toString(), fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text(title, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+            }
+            stat("关注", vm.follows.size) { select(LibraryTab.AUTHORS) }
+            stat("喜欢", vm.likes.records.size) { select(LibraryTab.LIKES) }
+            stat("收藏", favorites, library)
+            stat("已下载", vm.historyStats.downloaded) { select(LibraryTab.HISTORY) }
+        }
+    }
+}
+
+@Composable
+private fun ProfileTab(tab: LibraryTab, vm: WaterfallViewModel, clear: () -> Unit,
+                       onPlay: (VideoEntry, List<VideoEntry>) -> Unit) {
+    when (tab) {
+        LibraryTab.LIKES, LibraryTab.RECENT -> {
+            val recent = tab == LibraryTab.RECENT
+            val videos = if (recent) vm.playbackHistory.records.map { it.video } else vm.likes.records.map { it.video }
+            val hasLocal = videos.any { it.isLocal }
+            LaunchedEffect(hasLocal) { if (hasLocal) vm.loadLocalVideos() }
+            if (videos.isEmpty()) {
+                if (recent) EmptyPanel(Icons.Rounded.History, "还没有播放记录", if (vm.playbackHistory.incognito) "无痕模式下不记录播放历史。" else "实际播放满 2 秒的视频会显示在这里。")
+                else EmptyPanel(Icons.Rounded.FavoriteBorder, "还没有喜欢的视频", "轻点封面上的爱心，或在播放时双击画面。")
+            } else key(tab) {
+                if (recent) Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
+                    Text(when {
+                        vm.playbackHistory.incognito -> "无痕模式 · 不再新增记录"
+                        vm.playbackHistory.persistent -> "最近 50 条 · 保存在此设备"
+                        else -> "仅本次使用，最多保留 50 条"
+                    }, color = TextTertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = clear) { Text("清空") }
+                }
+                val gap = Arrangement.spacedBy(2.dp)
+                LazyVerticalGrid(GridCells.Fixed(if (LocalConfiguration.current.screenWidthDp < 600) 3 else 5),
+                    horizontalArrangement = gap, verticalArrangement = gap, modifier = Modifier.fillMaxSize()) {
+                    items(videos, key = { it.likeKey }) { video ->
+                        val record = vm.playbackHistory.find(video)
+                        Box(Modifier.fillMaxWidth().aspectRatio(.75f).clickable(
+                            onClickLabel = "播放 ${video.title.ifBlank { video.id }}") { onPlay(video, videos) }) {
+                            VideoPoster(video.poster, Modifier.matchParentSize())
+                            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(56.dp)
+                                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(.72f)))))
+                            LikeButton(vm.likes.isLiked(video), { vm.likes.toggle(video) }, Modifier.align(Alignment.TopEnd))
+                            Row(Modifier.fillMaxWidth().align(Alignment.BottomStart).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.PlayArrow, null, tint = PureWhite, modifier = Modifier.size(16.dp))
+                                val label = when {
+                                    record != null && record.resumeMs > 0 -> FormatUtils.fmtDurationMs(record.resumeMs)
+                                    video.pv != null -> FormatUtils.fmtCount(video.pv)
+                                    video.durationSec != null -> FormatUtils.fmtDuration(video.durationSec)
+                                    video.isLocal -> "本地"
+                                    video.isNas -> "NAS"
+                                    else -> video.tweetAccount.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
                                 }
-                                Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(video.title.ifBlank { video.id }, color = TextPrimary, style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(listOf(source, time).filter(String::isNotEmpty).joinToString(" · "), style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                LikeButton(vm.likes.isLiked(video), { vm.likes.toggle(video) })
+                                Text(label, color = PureWhite, style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                            if (record != null) LinearProgressIndicator(progress = { record.progress }, color = Heart,
+                                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp), trackColor = Fill)
                         }
                     }
                 }
             }
-            LibraryTab.HISTORY -> DownloadHistory(vm)
-            LibraryTab.AUTHORS -> Authors(vm)
         }
+        LibraryTab.HISTORY -> DownloadHistory(vm)
+        LibraryTab.AUTHORS -> Authors(vm)
     }
 }
 

@@ -8,7 +8,7 @@ internal enum class PreviewPolicy(val label: String) { WIFI("仅 Wi-Fi 和本地
 
 internal class PersonalSettings(context: Context) {
     private val prefs = context.getSharedPreferences("personal", Context.MODE_PRIVATE)
-    var theme by mutableStateOf(AppTheme.entries.find { it.name == prefs.getString("theme", null) } ?: AppTheme.MINT)
+    var theme by mutableStateOf(AppTheme.entries.find { it.name == prefs.getString("theme", null) } ?: AppTheme.NIGHT)
         private set
     var previews by mutableStateOf(PreviewPolicy.entries.find { it.name == prefs.getString("previews", null) } ?: PreviewPolicy.WIFI)
         private set

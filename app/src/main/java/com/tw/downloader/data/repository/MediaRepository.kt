@@ -643,7 +643,7 @@ class MediaRepository(context: Context) {
     }
 
     fun getSavedRange(): FeedRange =
-        FeedRange.fromCode(prefs.getString("wf_range", FeedRange.DAILY.code))
+        FeedRange.fromCode(prefs.getString("wf_range", FeedRange.FOR_YOU.code))
 
     fun saveRange(range: FeedRange) {
         prefs.edit().putString("wf_range", range.code).apply()

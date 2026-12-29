@@ -36,7 +36,7 @@ jobs:
       - name: Generate version info
         id: version
         run: |
-          DATE=$(date +'%Y.%m.%d')
+          DATE=$(date +'%Y.%m.%d').${GITHUB_RUN_NUMBER}
           SHORT_SHA=${GITHUB_SHA::7}
           echo "tag=v${DATE}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "name=${DATE}" >> "$GITHUB_OUTPUT"

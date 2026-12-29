@@ -20,9 +20,10 @@ import com.tw.downloader.utils.FormatUtils
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal enum class DragAction { SEEK, BRIGHTNESS, VOLUME, PAGE, ZOOM }
+internal enum class DragAction { SEEK, BRIGHTNESS, VOLUME, PAGE, ZOOM, CHANNEL }
 
-internal fun dragAction(xFraction: Float, dx: Float, dy: Float, prefs: PlayerPrefs): DragAction = when {
+internal fun dragAction(xFraction: Float, dx: Float, dy: Float, prefs: PlayerPrefs, channels: Boolean = false): DragAction = when {
+    channels -> if (abs(dx) > abs(dy)) DragAction.CHANNEL else DragAction.PAGE
     abs(dx) > abs(dy) -> if (prefs.seekGesture) DragAction.SEEK else DragAction.PAGE
     xFraction < .22f && prefs.brightnessGesture -> DragAction.BRIGHTNESS
     xFraction > .78f && prefs.volumeGesture -> DragAction.VOLUME
@@ -53,8 +54,8 @@ internal class VideoTransform {
 /** Decide once after touch slop. Never consume a middle vertical swipe or a tap intended for the pager. */
 internal fun Modifier.playerGestures(
     active: Boolean, activity: Activity?, player: Player, prefs: PlayerPrefs, transform: VideoTransform,
-    boosting: () -> Boolean,
-): Modifier = pointerInput(active, player, prefs, transform) {
+    onChannel: ((Int) -> Unit)? = null, boosting: () -> Boolean,
+): Modifier = pointerInput(active, player, prefs, transform, onChannel) {
     if (!active) return@pointerInput
     val audio = activity?.getSystemService(AudioManager::class.java)
     val stream = AudioManager.STREAM_MUSIC
@@ -62,6 +63,7 @@ internal fun Modifier.playerGestures(
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         var action: DragAction? = null
+        var horizontal = 0f
         var startPosition = 0L
         var target: Long? = null
         var initial = 0f
@@ -73,7 +75,12 @@ internal fun Modifier.playerGestures(
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 val fingers = event.changes.count { it.pressed }
                 if (fingers == 0) {
-                    if (event.changes.none { it.isConsumed }) target?.let { player.seekTo(it) }
+                    if (event.changes.none { it.isConsumed }) {
+                        target?.let { player.seekTo(it) }
+                        if (action == DragAction.CHANNEL && abs(horizontal) > size.width * .18f) {
+                            onChannel?.invoke(if (horizontal < 0) 1 else -1)
+                        }
+                    }
                     break
                 }
                 if (boosting() || action == DragAction.PAGE) break
@@ -84,8 +91,9 @@ internal fun Modifier.playerGestures(
                 val delta = event.changes.first().position - down.position
                 if (action == null) {
                     if (delta.getDistance() < viewConfiguration.touchSlop) continue
-                    action = dragAction(down.position.x / size.width, delta.x, delta.y, prefs)
+                    action = dragAction(down.position.x / size.width, delta.x, delta.y, prefs, channels = onChannel != null)
                     when (action) {
+                        DragAction.CHANNEL -> Unit
                         DragAction.SEEK -> startPosition = player.currentPosition
                         DragAction.BRIGHTNESS -> {
                             if (window == null) break
@@ -105,6 +113,7 @@ internal fun Modifier.playerGestures(
                 event.changes.forEach { it.consume() }
                 val level = (initial - delta.y * prefs.sensitivity / (size.height * .75f)).coerceIn(0f, 1f)
                 when (action) {
+                    DragAction.CHANNEL -> horizontal = delta.x
                     DragAction.ZOOM -> if (fingers >= 2) {
                         val center = event.calculateCentroid(useCurrent = false)
                         if (center != Offset.Unspecified) transform.pinch(event.calculateZoom(), event.calculatePan(), center, size.width, size.height)

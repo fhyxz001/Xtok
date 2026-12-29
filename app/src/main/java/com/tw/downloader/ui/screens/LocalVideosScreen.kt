@@ -38,7 +38,7 @@ import com.tw.downloader.viewmodel.WaterfallViewModel
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocalVideosScreen(vm: WaterfallViewModel, onDownloads: () -> Unit, onLibrary: () -> Unit,
-                      onDuplicates: () -> Unit, onNavigateToPlayer: (List<LocalMediaItem>, Int) -> Unit) {
+                      onNas: () -> Unit, onDuplicates: () -> Unit, onNavigateToPlayer: (List<LocalMediaItem>, Int) -> Unit) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val grid = rememberLazyGridState()
@@ -134,6 +134,7 @@ fun LocalVideosScreen(vm: WaterfallViewModel, onDownloads: () -> Unit, onLibrary
             if (!selecting && !searching) {
                 DownloadShortcut(vm, onDownloads)
                 LazyRow(contentPadding = PaddingValues(horizontal = pageGutter), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item { FilterChipPill("NAS", false, onNas) }
                     item { FilterChipPill("全部视频", vm.localFolder == null) { vm.filterFolder(null) } }
                     item { FilterChipPill(vm.localFolder?.let(::folderName) ?: "文件夹", vm.localFolder != null) { folders = true } }
                     item { FilterChipPill("收藏", false, onLibrary) }

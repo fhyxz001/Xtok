@@ -68,6 +68,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Remote feed state ──
     private var history by mutableStateOf(HistorySnapshot())
+    internal val home = HomeTimeline()
     internal val discovery = DiscoverySession(viewModelScope, repo.twiClip::load)
     internal fun withHistory(item: MediaItem) = history.enrich(item)
     private val feed: FeedPager = FeedPager(
@@ -102,6 +103,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     fun setIncognito(enabled: Boolean) {
         prefetchJob?.cancel()
         discovery.close()
+        home.reset()
         searchQuery = ""
         localSearchQuery = ""
         playbackStore.setIncognito(enabled)
@@ -319,7 +321,10 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         repo.saveMinDuration(next.minDuration)
         repo.saveOnlyUndownloaded(next.onlyUndownloaded)
         repo.saveSeenFilter(next.seenFilter, next.seenPeriod)
-        if (reload) loadData() else refillIfNeeded(filtersChanged = true)
+        if (reload) loadData() else {
+            home.reset()
+            refillIfNeeded(filtersChanged = true)
+        }
     }
 
     private fun index(items: List<MediaItem>) {
@@ -339,6 +344,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadData() {
+        home.reset()
         prefetchJob?.cancel()
         clearSelection()
         feed.refresh(filters.query(currentRange, perPage))

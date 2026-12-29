@@ -9,7 +9,7 @@ private fun style(size: Int, line: Int, weight: FontWeight = FontWeight.Normal) 
     TextStyle(fontSize = size.sp, lineHeight = line.sp, fontWeight = weight, letterSpacing = 0.sp)
 
 val TwTypography = Typography(
-    headlineLarge = style(26, 34, FontWeight.Bold),
+    headlineLarge = style(22, 30, FontWeight.Bold),
     titleLarge = style(20, 28, FontWeight.Bold),
     titleMedium = style(16, 23, FontWeight.SemiBold),
     titleSmall = style(14, 20, FontWeight.Medium),

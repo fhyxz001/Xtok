@@ -42,6 +42,7 @@ internal fun PlayerControls(
     player: Player, entry: VideoEntry, page: Int, count: Int, vm: WaterfallViewModel,
     landscape: Boolean, playing: Boolean, onBack: () -> Unit, onRotate: () -> Unit,
     onPanel: (PlayerPanel) -> Unit, onPlay: () -> Unit, onLike: () -> Unit,
+    homeHeader: (@Composable () -> Unit)? = null,
 ) {
     val liked = vm.likes.isLiked(entry)
     val remote = !entry.isLocal && !entry.isNas
@@ -49,7 +50,7 @@ internal fun PlayerControls(
     val saved = remote && vm.isDownloaded(entry.id, entry.urlCd)
     val muted = vm.playerPrefs.muted
     Box(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(.65f), Color.Transparent)))
+        if (homeHeader != null && !landscape) homeHeader() else Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(.65f), Color.Transparent)))
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             ToolButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", PureWhite, action = onBack)
@@ -67,27 +68,18 @@ internal fun PlayerControls(
                 if (muted) "取消静音" else "静音", PureWhite, action = vm::togglePlayerMuted)
             ToolButton(Icons.Rounded.MoreHoriz, "更多操作", PureWhite) { onPanel(PlayerPanel.MORE) }
         }
+        if (!landscape) {
+            ShortVideoControls(player, entry, vm, playing, onPanel, onRotate, onLike)
+            return@Box
+        }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(.6f), Color.Black.copy(.85f))))
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
             .padding(top = 38.dp, bottom = 4.dp)) {
             Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp), verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    if (!landscape) {
-                        val info = listOfNotNull(
-                            when {
-                                entry.tweetAccount.isNotBlank() -> "@${entry.tweetAccount.trimStart('@')}"
-                                entry.isLocal -> "本地视频"
-                                entry.isNas -> "NAS"
-                                else -> null
-                            }, entry.pv?.let { "${FormatUtils.fmtCount(it)} 次播放" },
-                            FormatUtils.fmtRelativeTime(entry.postedAt).ifEmpty { null },
-                        ).joinToString(" · ")
-                        if (info.isNotBlank()) Text(info, color = PureWhite.copy(.84f), style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
                     Text(entry.title.ifBlank { "视频 ${entry.id}" }, color = PureWhite, style = MaterialTheme.typography.titleMedium,
-                        maxLines = if (landscape) 1 else 2, overflow = TextOverflow.Ellipsis,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.clickable { onPanel(PlayerPanel.MORE) })
                     if (transfer != null) Text("正在下载 ${transfer.percent.coerceIn(0, 100)}%  " +
                         if (transfer.bytesPerSec > 0) "${FormatUtils.fmtFileSize(transfer.bytesPerSec)}/s" else "",
@@ -96,7 +88,6 @@ internal fun PlayerControls(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     ToolButton(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         if (liked) "取消喜欢" else "喜欢", if (liked) Heart else PureWhite, action = onLike)
-                    if (!landscape) Text(FormatUtils.likeLabel(entry.favorite, liked), color = PureWhite, style = MaterialTheme.typography.labelMedium)
                 }
                 if (remote) ToolButton(when {
                     saved -> Icons.Rounded.DownloadDone
@@ -187,11 +178,16 @@ internal fun SpeedSheet(vm: WaterfallViewModel, close: () -> Unit) {
 @Composable
 internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode, onClose: () -> Unit, onClear: () -> Unit,
                        onMarks: () -> Unit, onPip: () -> Unit, onCast: () -> Unit,
-                       onOptions: () -> Unit, usingLocal: Boolean, switchSource: (() -> Unit)?,
+                       onOptions: () -> Unit, onSpeed: () -> Unit, usingLocal: Boolean, switchSource: (() -> Unit)?,
                        onCapture: () -> Unit, onDelete: () -> Unit, onSkip: () -> Unit) {
     val context = LocalContext.current
-    val item = if (entry.isLocal || entry.isNas) null else vm.items.find { it.id == entry.id }
+    val item = if (entry.isLocal || entry.isNas) null else vm.items.find { it.id == entry.id && it.url == entry.src }
+        ?: vm.discovery.idols.find { it.id == entry.id && it.url == entry.src }?.let(vm::withHistory)
     ActionSheet(entry.title.ifBlank { entry.id }, onClose) {
+        if (item != null && !item.downloaded) ActionRow(Icons.Rounded.VisibilityOff, if (item.ignored) "恢复显示" else "不感兴趣") {
+            vm.toggleIgnore(item); onClose(); if (!item.ignored) onSkip()
+        }
+        ActionRow(Icons.Rounded.Speed, "播放速度", detail = vm.playerPrefs.playbackRate.rateLabel(), onClick = onSpeed)
         ActionRow(Icons.Rounded.Bookmarks, "视频书签", detail = "${vm.library.state.marks[entry.likeKey].orEmpty().size} 个", onClick = onMarks)
         ActionRow(Icons.Rounded.PictureInPictureAlt, "画中画", onClick = onPip)
         ActionRow(Icons.Rounded.Cast, "投屏", onClick = onCast)
@@ -219,14 +215,11 @@ internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode
             openExternalUrl(context, entry.tweetUrl); onClose()
         } else if (item != null && item.urlCd.isNotEmpty()) ActionRow(Icons.Rounded.Link,
             if (entry.id in vm.resolvingSourceIds) "正在查询来源…" else "查询来源") { vm.resolveSource(item) }
-        if (item != null && !item.downloaded) ActionRow(Icons.Rounded.VisibilityOff, if (item.ignored) "恢复显示" else "不感兴趣") {
-            vm.toggleIgnore(item); onClose(); if (!item.ignored) onSkip()
-        }
         if (entry.isLocal) {
             ActionRow(Icons.Rounded.PhotoCamera, "将当前画面设为封面", onClick = onCapture)
             ActionRow(Icons.Rounded.DeleteOutline, "删除本地文件", Error, onClick = onDelete)
         }
-        Text("中间上下滑动切换视频，双击喜欢，长按临时 2× 播放。横滑调整进度，左侧调亮度，右侧调音量，双指缩放和移动。", style = MaterialTheme.typography.bodySmall,
+        Text("上下滑切换视频，双击喜欢。竖屏长按中间打开菜单，长按两侧 2× 播放。首页横滑切频道，拖底部进度条定位。", style = MaterialTheme.typography.bodySmall,
             color = TextTertiary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
     }
 }

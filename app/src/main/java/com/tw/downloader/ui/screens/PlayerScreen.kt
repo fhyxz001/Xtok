@@ -81,7 +81,7 @@ import kotlin.random.Random
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-fun PlayerScreen(
+internal fun PlayerScreen(
     videos: List<VideoEntry>,
     initialIndex: Int,
     vm: WaterfallViewModel,
@@ -89,6 +89,7 @@ fun PlayerScreen(
     offlineUri: suspend (VideoEntry) -> String? = { null },
     shuffled: Boolean = false,
     idolQueue: Boolean = false,
+    home: HomeChrome? = null,
     onBack: () -> Unit,
     onNeedMore: () -> Unit = {},
 ) {
@@ -105,6 +106,7 @@ fun PlayerScreen(
     // Only switch once a swipe commits. An aborted drag must not restart the video or change its progress.
     val page = pager.settledPage.coerceIn(videos.indices)
     val entry = videos[page]
+    LaunchedEffect(entry.id) { home?.onPage?.invoke(entry.id) }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     // The shuffled queue is already randomized. Walk it once without changing the global preference.
     var playShuffled by remember { mutableStateOf(shuffled) }
@@ -199,7 +201,12 @@ fun PlayerScreen(
             if (brightness != null) activity.window.attributes = activity.window.attributes.apply { screenBrightness = brightness }
         }
     }
-    val collecting = vm.collecting != null
+    val immersive = clean || landscape || inPip
+    DisposableEffect(immersive) {
+        home?.fullscreen?.invoke(immersive)
+        onDispose { home?.fullscreen?.invoke(false) }
+    }
+    val collecting = vm.collecting != null || home?.paused == true
     val resumeOnStart by rememberUpdatedState { prepared && requested && panel == null && !collecting }
     DisposableEffect(lifecycle, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
@@ -377,17 +384,17 @@ fun PlayerScreen(
         val next = (page + 1 until videos.size).firstOrNull { videos[it].src !in vm.discovery.unavailable }
         if (next != null && pager.settledPage == page) pager.scrollToPage(next)
     }
-    LaunchedEffect(entry.src, videos.size, visible, panel, rendered, scrolling, buffering, error, nextPage) {
+    LaunchedEffect(entry.src, videos.size, visible, panel, rendered, scrolling, buffering, error, nextPage, collecting) {
         vm.stopPrefetch()
-        if (!visible || panel != null || scrolling || buffering || rendered != entry.likeKey || error.isNotEmpty() ||
+        if (!visible || panel != null || collecting || scrolling || buffering || rendered != entry.likeKey || error.isNotEmpty() ||
             privateMode || entry.isLocal || (entry.isNas && playingDownload)) return@LaunchedEffect
         delay(450)
         val indices = listOfNotNull(nextPage) + (page + 1..page + 4)
         val neighbors = indices.distinct().filter { it != page }.mapNotNull { videos.getOrNull(it) }
         vm.prefetchVideos(neighbors.filter { it.nasSourceKey == entry.nasSourceKey }, playbackFactory)
     }
-    LaunchedEffect(ended, visible, panel, nextPage, page, requested) {
-        if (ended != entry.likeKey || !visible || panel != null || !requested) return@LaunchedEffect
+    LaunchedEffect(ended, visible, panel, nextPage, page, requested, collecting) {
+        if (ended != entry.likeKey || !visible || panel != null || collecting || !requested) return@LaunchedEffect
         // Do not key this effect on scrolling: the animation would cancel itself on its first frame.
         snapshotFlow { pager.isScrollInProgress }.first { !it }
         if (pager.settledPage != page) return@LaunchedEffect
@@ -424,7 +431,7 @@ fun PlayerScreen(
             else -> onBack()
         }
     }
-    BackHandler { back() }
+    BackHandler(enabled = home == null || panel != null || clean || forcedLandscape) { back() }
     fun togglePlay() {
         when {
             error.isNotEmpty() -> { error = ""; exoPlayer.prepare(); requested = true }
@@ -435,6 +442,8 @@ fun PlayerScreen(
     val tap by rememberUpdatedState { if (clean) clean = false else togglePlay() }
     val playing = requested && ended != entry.likeKey && error.isEmpty()
     val canBoost by rememberUpdatedState(playing && panel == null)
+    val swipeChannel by rememberUpdatedState(home?.onSwipe)
+    val channelSwipe: ((Int) -> Unit)? = if (home == null || landscape || clean) null else remember { { step -> swipeChannel?.invoke(step) } }
     Box(Modifier.fillMaxSize().background(PlayerBg)) {
         // Keep one TextureView alive while changing pages, even while the next poster is covering it.
         Box(Modifier.fillMaxSize().graphicsLayer {
@@ -464,6 +473,7 @@ fun PlayerScreen(
             })
         }
         VerticalPager(state = pager, beyondViewportPageCount = 1,
+            key = if (home == null) null else { index -> videos[index].id },
             flingBehavior = PagerDefaults.flingBehavior(state = pager, pagerSnapDistance = PagerSnapDistance.atMost(1),
                 snapAnimationSpec = tween(200, easing = FastOutSlowInEasing), snapPositionalThreshold = .18f),
             modifier = Modifier.fillMaxSize()) { index ->
@@ -471,12 +481,15 @@ fun PlayerScreen(
             val active = page == index
             val ready = active && rendered == video.likeKey && error.isEmpty()
             Box(Modifier.fillMaxSize().background(if (ready) Color.Transparent else PlayerBg)
-                .playerGestures(active && prepared, activity, exoPlayer, prefs, transform) { boosting }
+                .playerGestures(active && prepared, activity, exoPlayer, prefs, transform, channelSwipe) { boosting }
                 .pointerInput(video.src, active) {
                     if (!active) return@pointerInput
                     detectTapGestures(
                         onPress = { try { tryAwaitRelease() } finally { boosting = false } },
-                        onLongPress = { if (canBoost) boosting = true },
+                        onLongPress = { point ->
+                            if (!landscape && point.x / size.width in 0.20f..0.80f) panel = PlayerPanel.MORE
+                            else if (canBoost) boosting = true
+                        },
                         onTap = { tap() },
                         onDoubleTap = { point: Offset ->
                             vm.likes.setLiked(currentVideo, true)
@@ -506,7 +519,16 @@ fun PlayerScreen(
         }
         AnimatedVisibility(visible = !clean && !boosting, enter = fadeIn(tween(140)), exit = fadeOut(tween(140))) {
             PlayerControls(exoPlayer, entry, page, videos.size, vm, landscape, playing, ::back, ::rotate,
-                onPanel = { panel = it }, onPlay = ::togglePlay, onLike = { vm.likes.toggle(entry) })
+                onPanel = { panel = it }, onPlay = ::togglePlay, onLike = { vm.likes.toggle(entry) },
+                homeHeader = home?.header)
+        }
+        if (home != null && !clean && !landscape && page == videos.lastIndex && vm.hasNext &&
+            (vm.home.following || vm.loadMoreError.isNotEmpty())) {
+            TextButton(onClick = { vm.loadMore(true) }, enabled = !vm.loadingMore,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp)
+                    .background(Color.Black.copy(.6f), CircleShape)) {
+                Text(if (vm.loadingMore) "加载中…" else "继续加载", color = PureWhite)
+            }
         }
         GestureHint(transform)
         if (boosting || (resumeHint.isNotEmpty() && rendered == entry.likeKey && !clean)) {
@@ -541,7 +563,7 @@ fun PlayerScreen(
                     vm.showToast("屏幕保护已启用或投屏不可用")
                 } else panel = PlayerPanel.CAST
             },
-            onOptions = { panel = PlayerPanel.OPTIONS },
+            onOptions = { panel = PlayerPanel.OPTIONS }, onSpeed = { panel = PlayerPanel.SPEED },
             usingLocal = playingDownload,
             switchSource = if (entry.isLocal || entry.isNas || (!playingDownload && !vm.isDownloaded(entry.id, entry.urlCd))) null else ({
                 request = PlaybackRequest(onlineOnly = playingDownload, positionMs = exoPlayer.currentPosition)
@@ -549,7 +571,12 @@ fun PlayerScreen(
             }), onClear = { panel = null; clean = true },
             onCapture = { vm.captureLocalCover(entry.id, entry.src, exoPlayer.currentPosition); panel = null },
             onDelete = { panel = PlayerPanel.DELETE },
-            onSkip = { if (page < videos.lastIndex) scope.launch { pager.animateScrollToPage(page + 1) } else onBack() })
+            onSkip = {
+                // Home removes ignored/blocked entries from the live timeline itself.
+                if (home == null) {
+                    if (page < videos.lastIndex) scope.launch { pager.animateScrollToPage(page + 1) } else onBack()
+                }
+            })
         PlayerPanel.DELETE -> AlertDialog(onDismissRequest = close, title = { Text("删除本地视频？") },
             text = { Text("将从设备删除「${entry.title.take(48)}」，此操作无法撤销。") },
             confirmButton = { TextButton(onClick = {

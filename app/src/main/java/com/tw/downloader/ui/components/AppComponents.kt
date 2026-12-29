@@ -35,40 +35,41 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
 
-private val barHeight = 64.dp
+internal val barHeight = 54.dp
 val pageGutter = 16.dp
 
-enum class MainTab(val route: String, val label: String, val icon: ImageVector) {
-    DISCOVER("waterfall", "发现", Icons.Rounded.Explore),
-    LOCAL("local", "本地", Icons.Rounded.VideoLibrary),
-    NAS("nas", "NAS", Icons.Rounded.Dns),
-    MANAGER("manager", "我的", Icons.Rounded.Person),
+enum class MainTab(val route: String, val label: String) {
+    HOME("home", "首页"), DISCOVER("waterfall", "发现"), LOCAL("local", "本地"), MANAGER("manager", "我"),
 }
 
 @Composable
-fun AppBottomBar(currentRoute: String, onSelect: (MainTab) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().background(BottomBarBg).navigationBarsPadding()
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-            .height(barHeight).selectableGroup(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        MainTab.entries.forEach { tab ->
-            val selected = currentRoute == tab.route
-            val color by animateColorAsState(if (selected) Accent else TextTertiary, label = "navigation")
-            Column(
-                Modifier.weight(1f).fillMaxHeight().selectable(selected, role = Role.Tab) { onSelect(tab) },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Box(Modifier.size(54.dp, 30.dp).background(if (selected) Accent.copy(.13f) else Color.Transparent, CircleShape), Alignment.Center) {
-                    Icon(tab.icon, null, tint = color, modifier = Modifier.size(23.dp))
+fun AppBottomBar(currentRoute: String, onCreate: () -> Unit, onSelect: (MainTab) -> Unit) {
+    val immersive = currentRoute == MainTab.HOME.route
+    val ink = if (immersive) PureWhite else TextPrimary
+    Row(Modifier.fillMaxWidth().background(if (immersive) Color.Black else BottomBarBg).navigationBarsPadding()
+        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+        .height(barHeight).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+        MainTab.entries.forEachIndexed { index, tab ->
+            if (index == 2) {
+                Box(Modifier.weight(1f).fillMaxHeight().clickable(role = Role.Button, onClick = onCreate), Alignment.Center) {
+                    val shape = RoundedCornerShape(9.dp)
+                    Box(Modifier.offset(x = (-4).dp).size(39.dp, 30.dp).background(Cyan, shape))
+                    Box(Modifier.offset(x = 4.dp).size(39.dp, 30.dp).background(Heart, shape))
+                    Box(Modifier.size(39.dp, 30.dp).background(ink, shape), Alignment.Center) {
+                        Icon(Icons.Rounded.Add, "快捷操作", tint = if (immersive) Color.Black else BottomBarBg, modifier = Modifier.size(25.dp))
+                    }
                 }
-                Spacer(Modifier.height(2.dp))
-                Text(tab.label, color = color, style = MaterialTheme.typography.labelMedium)
+            }
+            val selected = currentRoute == tab.route || (currentRoute == "nas" && tab == MainTab.LOCAL)
+            val color by animateColorAsState(if (selected) ink else ink.copy(.58f), label = "navigation")
+            Box(Modifier.weight(1f).fillMaxHeight().selectable(selected, role = Role.Tab) { onSelect(tab) }, Alignment.Center) {
+                Text(tab.label, color = color, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 16.sp, maxLines = 1)
             }
         }
     }
@@ -87,7 +88,7 @@ fun TabPage(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 fun PageHeader(title: String, detail: String = "", actions: @Composable RowScope.() -> Unit = {}) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = pageGutter, end = 6.dp),
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = pageGutter, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(title, style = MaterialTheme.typography.headlineLarge, color = TextPrimary)
@@ -109,7 +110,7 @@ fun SearchHeader(query: String, hint: String, onChange: (String) -> Unit, onClos
     val focus = remember { FocusRequester() }
     val manager = LocalFocusManager.current
     LaunchedEffect(Unit) { if (query.isEmpty()) focus.requestFocus() }
-    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = pageGutter, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = pageGutter, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).clip(CircleShape).background(Surface).padding(start = 14.dp),
             verticalAlignment = Alignment.CenterVertically,

@@ -73,8 +73,33 @@ internal fun NasScreen(
     val hint = listOf("搜索当前目录", "跨目录搜索 · 文件名或路径", "搜索离线视频")[tab]
     val folders = remember(matches) { matches.filter { it.isDirectory } }
     val videos = remember(matches) { matches.filter { !it.isDirectory && isVideoFileName(it.name) } }
+    val images = remember(matches) { matches.filter { !it.isDirectory && isImageFileName(it.name) } }
+    val supportsShortMode = connection != null && (connection.protocol == NasProtocol.WEBDAV || connection.protocol == NasProtocol.OPENLIST)
+    val feedItems = remember(videos, images, path) {
+        buildList {
+            if (images.isNotEmpty()) {
+                val albumTitle = path.substringAfterLast('/').ifEmpty { "图片合集" }
+                add(NasFeedItem.ImageAlbum(albumTitle, images))
+            }
+            videos.forEach { add(NasFeedItem.Video(it)) }
+        }
+    }
+    var shortFeedStart by remember(connection?.id, path, tab) { mutableStateOf<Int?>(null) }
     fun closeSearch() { searching = false; query = "" }
     LaunchedEffect(Unit) { vm.ensureLoaded() }
+    if (connection != null && shortFeedStart != null) {
+        NasShortFeedScreen(
+            connection = connection,
+            items = feedItems,
+            initialIndex = shortFeedStart ?: 0,
+            privateMode = history.incognito,
+            offlineUri = { entry ->
+                vm.videoEntry(entry)?.let { video -> vm.media.offlineUri(video) }
+            },
+            onClose = { shortFeedStart = null },
+        )
+        return
+    }
     BackHandler(searching || selected.isNotEmpty() || (tab == 0 && path.isNotEmpty())) {
         when { selected.isNotEmpty() -> selected = emptySet(); searching -> closeSearch(); else -> vm.goUp() }
     }
@@ -105,7 +130,7 @@ internal fun NasScreen(
                 dismissButton = { TextButton({ clearInactive = false }) { Text("取消") } })
         }
         if (connection == null) {
-            EmptyPanel(Icons.Rounded.Dns, "连接你的 NAS", "添加 WebDAV 或 SMB 共享目录，直接播放网络中的视频。", "添加连接", onAddConnection)
+            EmptyPanel(Icons.Rounded.Dns, "连接你的 NAS", "添加 WebDAV、OpenList 或 SMB 共享目录，直接播放网络中的视频。", "添加连接", onAddConnection)
             return@TabPage
         }
         if (vm.connections.size > 1 && !searching) {
@@ -158,14 +183,16 @@ internal fun NasScreen(
                 ActionRow(Icons.Rounded.CreateNewFolder, "加入媒体库", detail = "含子目录") {
                     tools = false; media.scan(connection, index.roots + path); tab = 1; selectedRoots = emptySet()
                 }
-                ActionRow(Icons.Rounded.Upload, "上传手机视频", detail = "可多选 · 不覆盖") {
-                    tools = false; destination = path; recipient = connection.sourceKey(); picker.launch(arrayOf("video/*"))
-                }
-                if (archive.target != here) ActionRow(Icons.Rounded.CloudUpload, "自动归档至此目录") {
-                    tools = false
-                    if (connection.needsPassword || (!connection.rememberPassword && connection.password.isNotEmpty())) {
-                        media.result = "请先在连接设置中保存密码，以便后台归档"
-                    } else confirm = true
+                if (connection.protocol != NasProtocol.OPENLIST) {
+                    ActionRow(Icons.Rounded.Upload, "上传手机视频", detail = "可多选 · 不覆盖") {
+                        tools = false; destination = path; recipient = connection.sourceKey(); picker.launch(arrayOf("video/*"))
+                    }
+                    if (archive.target != here) ActionRow(Icons.Rounded.CloudUpload, "自动归档至此目录") {
+                        tools = false
+                        if (connection.needsPassword || (!connection.rememberPassword && connection.password.isNotEmpty())) {
+                            media.result = "请先在连接设置中保存密码，以便后台归档"
+                        } else confirm = true
+                    }
                 }
             }
             if (archive.target != null) {
@@ -190,6 +217,11 @@ internal fun NasScreen(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
                 SectionTabs(listOf("文件", "媒体库 ${index.videos.size}", "离线 ${index.offline.size}"), tab) { tab = it; closeSearch() }
+            }
+            if (supportsShortMode && feedItems.isNotEmpty()) {
+                ToolButton(Icons.Rounded.Slideshow, "短视频模式（支持图片合集）", Accent) {
+                    shortFeedStart = 0
+                }
             }
             ToolButton(Icons.Rounded.Shuffle, "随机播放 · 本轮不重复", enabled = videos.isNotEmpty()) {
                 onPlay(videos.mapNotNull(vm::videoEntry), 0, true)
@@ -249,18 +281,38 @@ internal fun NasScreen(
             tab == 0 && vm.error.isNotEmpty() -> EmptyPanel(Icons.Rounded.CloudOff, "无法读取目录", vm.error, "重试", vm::refresh) {
                 TextButton(onClick = { onEditConnection(connection) }) { Text("检查连接设置") }
             }
-            videos.isEmpty() && folders.isEmpty() && query.isNotBlank() ->
+            videos.isEmpty() && folders.isEmpty() && images.isEmpty() && query.isNotBlank() ->
                 EmptyPanel(Icons.Rounded.SearchOff, "没有匹配项", hint, "清空搜索", ::closeSearch)
             videos.isEmpty() && tab != 0 -> EmptyPanel(Icons.Rounded.VideoLibrary,
                 if (tab == 1) "暂无索引视频" else "暂无离线视频",
                 if (tab == 1) "在文件页进入目录，点右侧更多，选择加入媒体库。" else "长按视频可批量离线，断网后仍可播放。",
                 "浏览文件", { tab = 0 })
-            videos.isEmpty() && folders.isEmpty() -> EmptyPanel(Icons.Rounded.FolderOpen, "目录为空", "这里没有可播放的视频或子目录",
+            videos.isEmpty() && folders.isEmpty() && images.isEmpty() -> EmptyPanel(Icons.Rounded.FolderOpen, "目录为空", "这里没有可播放的视频、图片或子目录",
                 if (path.isEmpty()) "刷新" else "返回上一级", { if (path.isEmpty()) vm.refresh() else vm.goUp() })
             else -> key(connection.id, path, query, tab, selectedRoots) {
                 PullToRefreshBox(tab == 0 && vm.loading, refresh, modifier = Modifier.fillMaxSize()) {
                     LazyVerticalGrid(videoColumns(), contentPadding = gridPadding, horizontalArrangement = gridGap,
                         verticalArrangement = gridGap, modifier = Modifier.fillMaxSize()) {
+                        if (supportsShortMode && images.isNotEmpty()) {
+                            item(key = "image_album_entry", span = { GridItemSpan(maxLineSpan) }) {
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Surface)
+                                        .clickable { shortFeedStart = 0 }.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.Collections, null, tint = Accent, modifier = Modifier.size(26.dp))
+                                    Text(
+                                        "图片合集 · ${images.size} 张（左右滑动浏览）",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                                    )
+                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = TextTertiary)
+                                }
+                            }
+                        }
                         items(folders, key = { it.path }, span = { GridItemSpan(maxLineSpan) }) { folder ->
                             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Surface)
                                 .clickable { vm.enterDirectory(folder.path) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {

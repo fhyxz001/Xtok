@@ -37,12 +37,28 @@ internal class NasTransfer(private val conn: NasConnection, client: OkHttpClient
         if (conn.username.isNotEmpty() || conn.password.isNotEmpty()) header("Authorization", Credentials.basic(conn.username, conn.password))
     }
 
-    private suspend fun read(path: String, copy: (InputStream) -> Unit) {
+    private val openListHttp by lazy {
+        OpenListAuth.originScopedClient(conn, readTimeoutSec = 45, followRedirects = true)
+    }
+
+    private suspend fun read(path: String, entry: NasEntry? = null, copy: (InputStream) -> Unit) {
         require(validNasPath(path) && path.isNotEmpty())
         when (conn.protocol) {
             NasProtocol.WEBDAV -> http.newCall(request(path).build()).readResponse { response ->
                 check(response.code == 200)
                 copy(checkNotNull(response.body).byteStream())
+            }
+            NasProtocol.OPENLIST -> {
+                val targetUrl = if (entry != null) {
+                    OpenListAuth.resolveDownloadUrlBlocking(conn, entry)
+                } else {
+                    NasUrls.openListDirectUrl(conn, path)
+                }
+                val req = Request.Builder().url(targetUrl).header("User-Agent", "twAndroid/1.0").build()
+                openListHttp.newCall(req).readResponse { response ->
+                    check(response.isSuccessful)
+                    copy(checkNotNull(response.body).byteStream())
+                }
             }
             NasProtocol.SMB -> NasSmbPool.get(conn).openFile(path).use { it.inputStream.use(copy) }
         }
@@ -51,7 +67,7 @@ internal class NasTransfer(private val conn: NasConnection, client: OkHttpClient
     suspend fun download(entry: NasEntry, temp: File) {
         val job = currentCoroutineContext().job
         require(!entry.isDirectory)
-        temp.outputStream().use { output -> read(entry.path) { it.copyChecked(output, job) } }
+        temp.outputStream().use { output -> read(entry.path, entry) { it.copyChecked(output, job) } }
         check(temp.length() > 0L && (entry.size < 0 || entry.size == temp.length()))
     }
 
@@ -97,6 +113,7 @@ internal class NasTransfer(private val conn: NasConnection, client: OkHttpClient
                     throw e
                 }
             }
+            NasProtocol.OPENLIST -> throw UnsupportedOperationException("OpenList 暂不支持直接上传，请使用 WebDAV 上传")
             NasProtocol.SMB -> {
                 val holder = NasSmbPool.get(conn)
                 holder.createFile(staging).use { file ->

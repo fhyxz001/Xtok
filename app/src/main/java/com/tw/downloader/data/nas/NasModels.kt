@@ -7,6 +7,7 @@ import java.util.UUID
 @Serializable
 enum class NasProtocol(val label: String) {
     WEBDAV("WebDAV"),
+    OPENLIST("OpenList"),
     SMB("SMB"),
 }
 
@@ -51,6 +52,7 @@ data class NasEntry(
     val isDirectory: Boolean,
     val size: Long = -1L,
     val modifiedMs: Long = 0L,
+    val sign: String = "",
 )
 
 private fun NasConnection.identity() = listOf(id, protocol, host, port, useTls, basePath, username)
@@ -68,5 +70,15 @@ private val VIDEO_EXTENSIONS = setOf(
     "mp4", "mkv", "mov", "m4v", "webm", "avi", "ts", "flv", "wmv", "mpg", "mpeg", "3gp",
 )
 
+private val IMAGE_EXTENSIONS = setOf(
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "avif",
+)
+
 fun isVideoFileName(name: String): Boolean =
     name.substringAfterLast('.', "").lowercase() in VIDEO_EXTENSIONS
+
+fun isImageFileName(name: String): Boolean =
+    name.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS
+
+fun isMediaFileName(name: String): Boolean =
+    isVideoFileName(name) || isImageFileName(name)

@@ -29,17 +29,13 @@ object NasPlayback {
     fun createDataSourceFactory(context: Context, conn: NasConnection, privateMode: Boolean = false): DataSource.Factory {
         val upstream: DataSource.Factory = when (conn.protocol) {
             NasProtocol.WEBDAV -> {
-                val client = OkHttpClient.Builder()
-                    .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(30, TimeUnit.SECONDS)
-                    .build()
-                val http = OkHttpDataSource.Factory(client).setUserAgent("twAndroid/1.0")
-                if (conn.username.isNotEmpty() || conn.password.isNotEmpty()) {
-                    http.setDefaultRequestProperties(
-                        mapOf("Authorization" to Credentials.basic(conn.username, conn.password)),
-                    )
-                }
-                http
+                val client = OpenListAuth.originScopedClient(conn, readTimeoutSec = 30, followRedirects = true)
+                OkHttpDataSource.Factory(client).setUserAgent("twAndroid/1.0")
+            }
+
+            NasProtocol.OPENLIST -> {
+                val client = OpenListAuth.originScopedClient(conn, readTimeoutSec = 30, followRedirects = true)
+                OkHttpDataSource.Factory(client).setUserAgent("twAndroid/1.0")
             }
 
             NasProtocol.SMB -> SmbDataSourceFactory(conn)
@@ -80,12 +76,14 @@ object NasThumbnails {
                 try {
                     if (local?.isFile == true) retriever.setDataSource(local.absolutePath) else when (conn.protocol) {
                         NasProtocol.WEBDAV -> {
-                            val headers = if (conn.username.isNotEmpty() || conn.password.isNotEmpty()) {
-                                mapOf("Authorization" to Credentials.basic(conn.username, conn.password))
-                            } else {
-                                emptyMap()
-                            }
-                            retriever.setDataSource(NasUrls.webdavFileUrl(conn, entry.path), headers)
+                            val (finalUrl, headers) = OpenListAuth.resolveFinalUrlForRetriever(conn, NasUrls.webdavFileUrl(conn, entry.path))
+                            retriever.setDataSource(finalUrl, headers)
+                        }
+
+                        NasProtocol.OPENLIST -> {
+                            val startUrl = OpenListAuth.resolveDownloadUrlBlocking(conn, entry)
+                            val (finalUrl, headers) = OpenListAuth.resolveFinalUrlForRetriever(conn, startUrl)
+                            retriever.setDataSource(finalUrl, headers)
                         }
 
                         NasProtocol.SMB -> {

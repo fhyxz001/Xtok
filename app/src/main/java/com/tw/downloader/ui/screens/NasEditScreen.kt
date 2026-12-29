@@ -56,10 +56,10 @@ fun NasEditScreen(
     fun changeProtocol(next: NasProtocol) {
         if (next == protocol) return
         val currentPort = port.trim()
-        if (next == NasProtocol.SMB && (currentPort.isEmpty() || currentPort == "80" || currentPort == "443")) {
-            port = "445"
-        } else if (next == NasProtocol.WEBDAV && (currentPort.isEmpty() || currentPort == "445")) {
-            port = if (useTls) "443" else "80"
+        when (next) {
+            NasProtocol.SMB -> if (currentPort.isEmpty() || currentPort in listOf("80", "443", "5244")) port = "445"
+            NasProtocol.OPENLIST -> if (currentPort.isEmpty() || currentPort in listOf("80", "443", "445")) port = if (useTls) "443" else "5244"
+            NasProtocol.WEBDAV -> if (currentPort.isEmpty() || currentPort in listOf("445", "5244")) port = if (useTls) "443" else "80"
         }
         protocol = next
         errorMsg = ""
@@ -133,12 +133,16 @@ fun NasEditScreen(
                 label = "端口",
                 value = port,
                 onValueChange = { port = it; errorMsg = "" },
-                placeholder = if (protocol == NasProtocol.SMB) "445" else if (useTls) "443" else "80",
+                placeholder = when (protocol) {
+                    NasProtocol.SMB -> "445"
+                    NasProtocol.OPENLIST -> if (useTls) "443" else "5244"
+                    NasProtocol.WEBDAV -> if (useTls) "443" else "80"
+                },
                 keyboardType = KeyboardType.Number,
             )
             Spacer(Modifier.height(10.dp))
 
-            if (protocol == NasProtocol.WEBDAV) {
+            if (protocol == NasProtocol.WEBDAV || protocol == NasProtocol.OPENLIST) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -147,7 +151,9 @@ fun NasEditScreen(
                         .clickable {
                             useTls = !useTls
                             val p = port.trim()
-                            if (p == "80" || p == "443") port = if (useTls) "443" else "80"
+                            if (p == "80" || p == "443" || p == "5244") {
+                                port = if (useTls) "443" else if (protocol == NasProtocol.OPENLIST) "5244" else "80"
+                            }
                         }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -159,7 +165,9 @@ fun NasEditScreen(
                         onCheckedChange = { checked ->
                             useTls = checked
                             val p = port.trim()
-                            if (p == "80" || p == "443") port = if (checked) "443" else "80"
+                            if (p == "80" || p == "443" || p == "5244") {
+                                port = if (checked) "443" else if (protocol == NasProtocol.OPENLIST) "5244" else "80"
+                            }
                         },
                         colors = SwitchDefaults.colors(checkedTrackColor = Accent),
                     )
@@ -171,20 +179,28 @@ fun NasEditScreen(
                 label = if (protocol == NasProtocol.SMB) "共享名 / 子目录" else "根路径",
                 value = basePath,
                 onValueChange = { basePath = it; errorMsg = "" },
-                placeholder = if (protocol == NasProtocol.SMB) "video 或 video/电影" else "/dav 或留空",
-                supportingText = if (protocol == NasProtocol.SMB) {
-                    "SMB 需包含共享名，如 video 或 video/电影"
-                } else {
-                    "如 /dav 或 /remote.php/dav/files/用户名，留空为服务器根目录"
+                placeholder = when (protocol) {
+                    NasProtocol.SMB -> "video 或 video/电影"
+                    NasProtocol.OPENLIST -> "/115 或留空"
+                    NasProtocol.WEBDAV -> "/dav 或留空"
+                },
+                supportingText = when (protocol) {
+                    NasProtocol.SMB -> "SMB 需包含共享名，如 video 或 video/电影"
+                    NasProtocol.OPENLIST -> "OpenList/AList 挂载路径（如 /115），留空为根目录"
+                    NasProtocol.WEBDAV -> "如 /dav 或 /remote.php/dav/files/用户名，留空为服务器根目录"
                 },
             )
             Spacer(Modifier.height(10.dp))
 
             NasField(
-                label = "用户名",
+                label = if (protocol == NasProtocol.OPENLIST) "用户名（Token 登录留空）" else "用户名",
                 value = username,
                 onValueChange = { username = it; errorMsg = "" },
-                placeholder = if (protocol == NasProtocol.SMB) "可填 域\\用户" else "匿名可留空",
+                placeholder = when (protocol) {
+                    NasProtocol.SMB -> "可填 域\\用户"
+                    NasProtocol.OPENLIST -> "使用 Token 登录时留空"
+                    NasProtocol.WEBDAV -> "匿名可留空"
+                },
             )
             Spacer(Modifier.height(10.dp))
 
@@ -249,7 +265,7 @@ fun NasEditScreen(
                                     protocol = protocol,
                                     host = trimmedHost,
                                     port = portNum,
-                                    useTls = protocol == NasProtocol.WEBDAV && useTls,
+                                    useTls = (protocol == NasProtocol.WEBDAV || protocol == NasProtocol.OPENLIST) && useTls,
                                     basePath = normalizedBase,
                                     username = username.trim(),
                                     password = password,

@@ -14,6 +14,8 @@ internal enum class DiscoverySource(val label: String, val terms: String = "") {
     PEKTINO("Pektino"),
     TWI_IDOL("TwiIdol", "https://www.twiidol.com/zh-cn/terms"),
     TWI_CLIP("TwiClip", "https://twiclip.app/terms.html"),
+    REDGIFS("RedGIFs", "https://www.redgifs.com/terms"),
+    FIKFAP("FikFap", "https://fikfap.com/terms"),
 }
 
 internal enum class IdolBoard(
@@ -285,4 +287,155 @@ internal fun parseIdolPage(raw: String): IdolPage {
         ?.contentOrNull?.trim()
         ?.takeIf { it.isNotEmpty() && items.isNotEmpty() }
     return IdolPage(items = items, nextCursor = nextCursor)
+}
+
+internal enum class RedGifsBoard(
+    val label: String,
+    val path: String,
+    val isSearchOrder: Boolean = false,
+) {
+    POPULAR("热门", "feeds/trending/popular"),
+    ESTABLISHED("精选", "feeds/trending/established"),
+    TOP_WEEK("周榜", "top7", isSearchOrder = true),
+    TOP_MONTH("月榜", "top28", isSearchOrder = true),
+    LATEST("最新", "latest", isSearchOrder = true),
+    ;
+
+    val webUrl: String
+        get() = "https://www.redgifs.com/"
+
+    fun apiUrl(page: Int = 1, count: Int = 30): String {
+        val safePage = page.coerceAtLeast(1)
+        val safeCount = count.coerceIn(1, 100)
+        return if (isSearchOrder) {
+            "https://api.redgifs.com/v2/gifs/search?order=$path&page=$safePage&count=$safeCount"
+        } else {
+            "https://api.redgifs.com/v2/$path?page=$safePage&count=$safeCount"
+        }
+    }
+}
+
+internal data class RedGifsPage(val items: List<MediaItem>, val nextPage: Int?)
+
+internal fun parseRedGifsPage(raw: String, page: Int, count: Int): RedGifsPage {
+    val body = Json.parseToJsonElement(raw) as? JsonObject
+    val rows = body?.get("gifs") as? JsonArray ?: throw IOException("RedGIFs 列表格式已变更")
+    val items = rows.mapNotNull { element ->
+        val row = element as? JsonObject ?: return@mapNotNull null
+        val id = row.text("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val urls = row["urls"] as? JsonObject ?: return@mapNotNull null
+        val videoUrl = urls.text("hd").ifEmpty { urls.text("sd") }.ifEmpty { urls.text("silent") }
+            .takeIf { it.startsWith("https://") } ?: return@mapNotNull null
+        val thumb = urls.text("poster").ifEmpty { urls.text("thumbnail") }
+            .takeIf { it.startsWith("https://") }.orEmpty()
+        val userName = row.text("userName").cleanHandle()
+        val title = row.text("description").ifEmpty {
+            if (userName.isNotEmpty()) "@$userName" else "RedGIFs $id"
+        }.take(200)
+        val duration = (row["duration"] as? JsonPrimitive)?.doubleOrNull
+            ?.takeIf { it.isFinite() && it > 0.0 }?.roundToLong()?.coerceAtLeast(1L)
+        val postedAt = row.epochMs("createDate")?.let { ms ->
+            val sec = if (ms > 100_000_000_000L) ms / 1000L else ms
+            runCatching { Instant.ofEpochSecond(sec).toString() }.getOrDefault("")
+        }.orEmpty()
+        MediaItem(
+            id = "redgifs_$id".replace(fsUnsafe, "_").take(100),
+            url = videoUrl,
+            thumbnail = thumb,
+            title = title,
+            duration = duration,
+            pv = row.count("views"),
+            favorite = row.count("likes"),
+            postedAt = postedAt,
+            tweetUrl = "https://www.redgifs.com/watch/$id",
+            tweetAccount = userName,
+            authorUrl = if (userName.isNotEmpty()) "https://www.redgifs.com/users/$userName" else "",
+        )
+    }.distinctBy { it.id }
+    val totalPages = (body["pages"] as? JsonPrimitive)?.intOrNull
+    val nextPage = (page + 1).takeIf {
+        items.isNotEmpty() && rows.size >= count.coerceAtMost(20) && (totalPages == null || page < totalPages)
+    }
+    return RedGifsPage(items = items, nextPage = nextPage)
+}
+
+internal enum class FikFapBoard(val label: String, val sort: String) {
+    TRENDING("热门", "trending"),
+    NEW("最新", "new"),
+    RANDOM("随机", "random"),
+    ;
+
+    val webUrl: String
+        get() = "https://fikfap.com/"
+
+    fun apiUrl(amount: Int = 20, afterId: String? = null): String {
+        val safeAmount = amount.coerceIn(1, 50)
+        return buildString {
+            append("https://api.fikfap.com/posts?sort=$sort&amount=$safeAmount")
+            if (!afterId.isNullOrBlank()) {
+                append("&afterId=")
+                append(URLEncoder.encode(afterId, "UTF-8"))
+            }
+        }
+    }
+}
+
+internal data class FikFapPage(val items: List<MediaItem>, val nextAfterId: String?)
+
+/** Tracks media hosts returned by FikFap so only those requests carry its Referer header. */
+internal object FikFapMediaHeaders {
+    private val learnedHosts = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+    fun record(url: String) {
+        url.toHttpUrlOrNull()?.host?.lowercase()?.takeIf { it.isNotEmpty() }?.let { learnedHosts.add(it) }
+    }
+
+    fun refererFor(host: String): String? {
+        val h = host.lowercase()
+        return if (h == "fikfap.com" || h.endsWith(".fikfap.com") ||
+            h.endsWith(".b-cdn.net") || h.endsWith(".bunnycdn.com") || h in learnedHosts
+        ) "https://fikfap.com/" else null
+    }
+}
+
+internal fun parseFikFapPage(raw: String, amount: Int): FikFapPage {
+    val element = Json.parseToJsonElement(raw)
+    val rows = when (element) {
+        is JsonArray -> element
+        is JsonObject -> element["posts"] as? JsonArray ?: throw IOException("FikFap 列表格式已变更")
+        else -> throw IOException("FikFap 列表格式已变更")
+    }
+    var lastRawId: String? = null
+    val items = rows.mapNotNull { rowEl ->
+        val row = rowEl as? JsonObject ?: return@mapNotNull null
+        val rawId = row.text("postId").ifEmpty { row.text("id") }.takeIf { it.isNotEmpty() }
+            ?: return@mapNotNull null
+        lastRawId = rawId
+        val videoUrl = row.text("videoStreamUrl").takeIf { it.startsWith("https://") }
+            ?: return@mapNotNull null
+        val thumb = row.text("thumbnailStreamUrl").ifEmpty { row.text("thumbnail") }
+            .takeIf { it.startsWith("https://") }.orEmpty()
+        FikFapMediaHeaders.record(videoUrl)
+        if (thumb.isNotEmpty()) FikFapMediaHeaders.record(thumb)
+        val authorObj = row["author"] as? JsonObject
+        val userName = authorObj?.text("username").orEmpty().cleanHandle()
+        val caption = row.text("label").ifEmpty { row.text("caption") }.take(200)
+        val title = caption.ifEmpty { if (userName.isNotEmpty()) "@$userName" else "FikFap $rawId" }
+        val likes = row.count("likesCount") ?: row.count("likes")
+        MediaItem(
+            id = "fikfap_$rawId".replace(fsUnsafe, "_").take(100),
+            url = videoUrl,
+            thumbnail = thumb,
+            title = title,
+            duration = null,
+            pv = null,
+            favorite = likes,
+            postedAt = row.text("publishedAt").ifEmpty { row.text("createdAt") },
+            tweetUrl = "https://fikfap.com/post/$rawId",
+            tweetAccount = userName,
+            authorUrl = if (userName.isNotEmpty()) "https://fikfap.com/user/$userName" else "",
+        )
+    }.distinctBy { it.id }
+    val nextAfterId = lastRawId.takeIf { items.isNotEmpty() && rows.size >= amount.coerceAtMost(10) }
+    return FikFapPage(items = items, nextAfterId = nextAfterId)
 }

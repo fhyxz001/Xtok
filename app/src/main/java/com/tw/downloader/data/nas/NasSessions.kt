@@ -40,8 +40,245 @@ interface NasSession : Closeable {
 object NasSessions {
     fun open(conn: NasConnection): NasSession = when (conn.protocol) {
         NasProtocol.WEBDAV -> WebDavSession(conn)
+        NasProtocol.OPENLIST -> OpenListSession(conn)
         NasProtocol.SMB -> SmbNasSession(conn)
     }
+}
+
+// ───────────────────────────── OpenList / AList ─────────────────────────────
+
+/** Shared in-memory OpenList/AList auth & origin-scoped HTTP helpers (never persists tokens). */
+internal object OpenListAuth {
+    private val lock = Any()
+    private val tokenCache = mutableMapOf<String, String>()
+    private val authClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(40, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private fun cacheKey(conn: NasConnection): String =
+        "${conn.sourceKey()}\u0000${conn.password.hashCode()}\u0000${conn.password.length}"
+
+    fun clear(conn: NasConnection) {
+        synchronized(lock) { tokenCache.remove(cacheKey(conn)) }
+    }
+
+    /** Returns static API token (empty username) or cached/fresh JWT from POST /api/auth/login. */
+    fun getTokenBlocking(conn: NasConnection, forceRefresh: Boolean = false): String? {
+        if (conn.username.isBlank() && conn.password.isNotBlank()) return conn.password
+        if (conn.username.isBlank() || conn.password.isBlank()) return null
+        val key = cacheKey(conn)
+        synchronized(lock) {
+            if (!forceRefresh) tokenCache[key]?.let { return it }
+        }
+        val payload = """{"username":${jsonEscape(conn.username)},"password":${jsonEscape(conn.password)}}"""
+        val request = Request.Builder()
+            .url(NasUrls.openListApiUrl(conn, "/api/auth/login"))
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("User-Agent", "twAndroid/1.0")
+            .build()
+        val fetched = authClient.newCall(request).execute().use { resp ->
+            if (resp.code == 401 || resp.code == 403) throw IOException("认证失败（${resp.code}）")
+            if (!resp.isSuccessful) throw IOException("OpenList 登录失败（${resp.code}）")
+            val body = resp.body?.string().orEmpty()
+            val root = runCatching {
+                kotlinx.serialization.json.Json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject
+            }.getOrNull() ?: throw IOException("OpenList 登录响应异常")
+            val code = (root["code"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
+            if (code != 200) {
+                val msg = (root["message"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                throw IOException("OpenList 登录失败：${msg.ifEmpty { code?.toString().orEmpty() }}")
+            }
+            val data = root["data"] as? kotlinx.serialization.json.JsonObject
+            val next = (data?.get("token") as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+            if (next.isEmpty()) throw IOException("OpenList 未返回 token")
+            next
+        }
+        synchronized(lock) { tokenCache[key] = fetched }
+        return fetched
+    }
+
+    /**
+     * Resolves an OpenList direct URL (using entry.sign when present, otherwise POST /api/fs/get raw_url)
+     * so signed /d/ links and 115/cloud-storage redirects work without leaking Authorization to CDNs.
+     */
+    fun resolveDownloadUrlBlocking(conn: NasConnection, entry: NasEntry): String {
+        if (entry.sign.isNotBlank()) return NasUrls.openListDirectUrl(conn, entry.path, entry.sign)
+        val absPath = NasUrls.openListAbsPath(conn, entry.path)
+        val token = runCatching { getTokenBlocking(conn) }.getOrNull()
+        val rawUrl = runCatching {
+            val payload = """{"path":${jsonEscape(absPath)},"password":""}"""
+            val request = Request.Builder()
+                .url(NasUrls.openListApiUrl(conn, "/api/fs/get"))
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("User-Agent", "twAndroid/1.0")
+                .apply { if (!token.isNullOrBlank()) header("Authorization", token) }
+                .build()
+            authClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val root = runCatching {
+                    kotlinx.serialization.json.Json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject
+                }.getOrNull() ?: return@use null
+                val code = (root["code"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
+                if (code != 200) return@use null
+                val data = root["data"] as? kotlinx.serialization.json.JsonObject ?: return@use null
+                val sign = (data["sign"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+                val raw = (data["raw_url"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+                when {
+                    raw.startsWith("https://") || raw.startsWith("http://") -> raw
+                    sign.isNotBlank() -> NasUrls.openListDirectUrl(conn, entry.path, sign)
+                    else -> null
+                }
+            }
+        }.getOrNull()
+        return rawUrl ?: NasUrls.openListDirectUrl(conn, entry.path)
+    }
+
+    /** Follows redirects with Authorization stripped on every non-same-origin hop. */
+    fun originScopedClient(
+        conn: NasConnection,
+        readTimeoutSec: Long = 30,
+        followRedirects: Boolean = true,
+    ): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
+        .followRedirects(followRedirects)
+        .followSslRedirects(followRedirects)
+        .addNetworkInterceptor { chain ->
+            val req = chain.request()
+            if (NasUrls.isSameOrigin(conn, req.url)) {
+                val auth = when (conn.protocol) {
+                    NasProtocol.WEBDAV -> if (conn.username.isNotEmpty() || conn.password.isNotEmpty()) {
+                        Credentials.basic(conn.username, conn.password)
+                    } else null
+                    NasProtocol.OPENLIST -> runCatching { getTokenBlocking(conn) }.getOrNull()
+                    NasProtocol.SMB -> null
+                }
+                val builder = req.newBuilder()
+                if (!auth.isNullOrBlank()) builder.header("Authorization", auth)
+                else builder.removeHeader("Authorization")
+                chain.proceed(builder.build())
+            } else {
+                // Never forward OpenList/WebDAV credentials to third-party storage CDNs.
+                chain.proceed(req.newBuilder().removeHeader("Authorization").build())
+            }
+        }
+        .build()
+
+    /** Resolves HTTP redirects for native Stagefright/MediaMetadataRetriever without forwarding auth headers. */
+    fun resolveFinalUrlForRetriever(conn: NasConnection, startUrl: String): Pair<String, Map<String, String>> {
+        val noRedirectClient = originScopedClient(conn, readTimeoutSec = 10, followRedirects = false)
+        var current = startUrl
+        repeat(5) {
+            val req = Request.Builder().url(current).header("Range", "bytes=0-0").header("User-Agent", "twAndroid/1.0").build()
+            val location = runCatching {
+                noRedirectClient.newCall(req).execute().use { resp ->
+                    if (resp.isRedirect) resp.header("Location") else null
+                }
+            }.getOrNull() ?: return@repeat
+            val resolved = current.toHttpUrlOrNull()?.resolve(location)?.toString() ?: return@repeat
+            current = resolved
+        }
+        val finalHttp = current.toHttpUrlOrNull()
+        val headers = if (finalHttp != null && NasUrls.isSameOrigin(conn, finalHttp)) {
+            val auth = when (conn.protocol) {
+                NasProtocol.WEBDAV -> if (conn.username.isNotEmpty() || conn.password.isNotEmpty()) {
+                    Credentials.basic(conn.username, conn.password)
+                } else null
+                NasProtocol.OPENLIST -> runCatching { getTokenBlocking(conn) }.getOrNull()
+                NasProtocol.SMB -> null
+            }
+            if (!auth.isNullOrBlank()) mapOf("Authorization" to auth) else emptyMap()
+        } else emptyMap()
+        return current to headers
+    }
+
+    private fun jsonEscape(value: String): String =
+        kotlinx.serialization.json.JsonPrimitive(value).toString()
+}
+
+class OpenListSession(private val conn: NasConnection) : NasSession {
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    override suspend fun list(path: String): List<NasEntry> = withContext(Dispatchers.IO) {
+        try {
+            listWithToken(path, forceRefresh = false)
+        } catch (e: UnauthorizedOpenListException) {
+            if (conn.username.isNotBlank() && conn.password.isNotBlank()) {
+                OpenListAuth.clear(conn)
+                listWithToken(path, forceRefresh = true)
+            } else {
+                throw IOException("认证失败（401）")
+            }
+        }
+    }
+
+    private suspend fun listWithToken(path: String, forceRefresh: Boolean): List<NasEntry> {
+        val auth = OpenListAuth.getTokenBlocking(conn, forceRefresh = forceRefresh)
+        val absPath = NasUrls.openListAbsPath(conn, path)
+        val payload = """{"path":${jsonEscape(absPath)},"password":"","page":1,"per_page":0,"refresh":false}"""
+        val request = Request.Builder()
+            .url(NasUrls.openListApiUrl(conn, "/api/fs/list"))
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("User-Agent", "twAndroid/1.0")
+            .apply { if (!auth.isNullOrBlank()) header("Authorization", auth) }
+            .build()
+        return client.newCall(request).readResponse { resp ->
+            if (resp.code == 401 || resp.code == 403) {
+                throw UnauthorizedOpenListException()
+            }
+            if (!resp.isSuccessful) throw IOException("OpenList 请求失败（${resp.code}）")
+            parseOpenListList(resp.body?.string().orEmpty(), path)
+        }
+    }
+
+    override fun close() {
+        runCatching { client.connectionPool.evictAll() }
+    }
+
+    private fun jsonEscape(value: String): String =
+        kotlinx.serialization.json.JsonPrimitive(value).toString()
+
+    private class UnauthorizedOpenListException : IOException("认证失败")
+}
+
+internal fun parseOpenListList(jsonText: String, requestedRelPath: String): List<NasEntry> {
+    val root = runCatching {
+        kotlinx.serialization.json.Json.parseToJsonElement(jsonText) as? kotlinx.serialization.json.JsonObject
+    }.getOrNull() ?: throw IOException("OpenList 响应格式异常")
+    val code = (root["code"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
+    if (code != 200) {
+        val msg = (root["message"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+        throw IOException(if (msg.contains("auth", true) || code == 401) "认证失败" else "OpenList 错误：$msg")
+    }
+    val data = root["data"] as? kotlinx.serialization.json.JsonObject ?: return emptyList()
+    val content = data["content"] as? kotlinx.serialization.json.JsonArray ?: return emptyList()
+    val prefix = requestedRelPath.trim('/')
+    return content.mapNotNull { el ->
+        val obj = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+        val name = (obj["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+        if (name.isEmpty() || name.startsWith(".") || name.contains('/')) return@mapNotNull null
+        val isDir = (obj["is_dir"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+        if (!isDir && !isMediaFileName(name)) return@mapNotNull null
+        val size = (obj["size"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: -1L
+        val modified = (obj["modified"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+        val modifiedMs = runCatching { java.time.Instant.parse(modified).toEpochMilli() }.getOrDefault(0L)
+        val sign = (obj["sign"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+        val rel = if (prefix.isEmpty()) name else "$prefix/$name"
+        NasEntry(path = rel, name = name, isDirectory = isDir, size = size, modifiedMs = modifiedMs, sign = sign)
+    }.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
 }
 
 // ───────────────────────────── WebDAV ─────────────────────────────
@@ -182,7 +419,7 @@ private fun buildEntry(
     }
     val name = displayName.ifEmpty { rel.substringAfterLast('/') }
     if (name.isEmpty() || name.startsWith(".")) return null
-    if (!isDirectory && !isVideoFileName(name)) return null
+    if (!isDirectory && !isMediaFileName(name)) return null
     return NasEntry(
         path = rel,
         name = name,

@@ -79,6 +79,8 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         fetchClips = repo.twiClip::load,
         fetchIdols = repo.twiIdol::load,
         resolveClipTweet = repo.twiClip::resolveTweet,
+        fetchRedGifs = repo.redGifs::load,
+        fetchFikFap = repo.fikFap::load,
     )
     internal fun withHistory(item: MediaItem) = history.enrich(item)
     private val feed: FeedPager = FeedPager(

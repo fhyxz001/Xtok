@@ -14,7 +14,16 @@ class DiscoverySourcesTest {
     private fun fixture(name: String) = checkNotNull(javaClass.getResource("/sources/$name.json")).readText()
 
     @Test fun removesCosXiveAndMapsRealBoardsAndParameters() {
-        assertEquals(listOf(DiscoverySource.PEKTINO, DiscoverySource.TWI_IDOL, DiscoverySource.TWI_CLIP), DiscoverySource.entries)
+        assertEquals(
+            listOf(
+                DiscoverySource.PEKTINO,
+                DiscoverySource.TWI_IDOL,
+                DiscoverySource.TWI_CLIP,
+                DiscoverySource.REDGIFS,
+                DiscoverySource.FIKFAP,
+            ),
+            DiscoverySource.entries,
+        )
         assertEquals(
             "https://twiclip.app/api/clips?board=7d&sort=likes&offset=40&likes=0",
             ClipBoard.WEEK.apiUrl(40, ClipSort.LIKES),

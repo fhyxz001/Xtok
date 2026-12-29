@@ -92,11 +92,19 @@ internal fun AlternativeSources(
     var showInfo by remember(source) { mutableStateOf(false) }
     BackHandler { session.select(DiscoverySource.PEKTINO) }
     if (showInfo) {
-        val boardUrl = if (source == DiscoverySource.TWI_IDOL) session.idolBoard.webUrl else session.clipBoard.url
-        val note = if (source == DiscoverySource.TWI_IDOL) {
-            "TwiIdol 日本偶像/写真垂直补充池，列表直含 mp4；站内下载/点赞计数不冒充 X 原生播放/点赞数，播放就绪后自动回填时长。"
-        } else {
-            "TwiClip 多上游聚合池，点击卡片按需 302 跳转至 video.twimg.com 播放；≈ 表示估算点赞，原帖链接在菜单内按需查询。"
+        val boardUrl = when (source) {
+            DiscoverySource.TWI_IDOL -> session.idolBoard.webUrl
+            DiscoverySource.TWI_CLIP -> session.clipBoard.url
+            DiscoverySource.REDGIFS -> session.redGifsBoard.webUrl
+            DiscoverySource.FIKFAP -> session.fikFapBoard.webUrl
+            DiscoverySource.PEKTINO -> ""
+        }
+        val note = when (source) {
+            DiscoverySource.TWI_IDOL -> "TwiIdol 日本偶像/写真垂直补充池，列表直含 mp4；站内下载/点赞计数不冒充 X 原生播放/点赞数，播放就绪后自动回填时长。"
+            DiscoverySource.TWI_CLIP -> "TwiClip 多上游聚合池，点击卡片按需 302 跳转至 video.twimg.com 播放；≈ 表示估算点赞，原帖链接在菜单内按需查询。"
+            DiscoverySource.REDGIFS -> "RedGIFs v2 JSON API，使用匿名临时 Bearer Token 获取公开直链 MP4（无 Referer 限制）。部分网络环境可能受地区限制（451）。"
+            DiscoverySource.FIKFAP -> "FikFap 竖屏短视频 JSON API（9:16 ≤60s），使用客户端匿名 UUID；视频为签名 HLS（24 小时有效），需携带 Referer。"
+            DiscoverySource.PEKTINO -> ""
         }
         ActionSheet("${source.label} 说明", { showInfo = false }) {
             Text(
@@ -121,10 +129,21 @@ internal fun AlternativeSources(
             SourcePickerTitle(session)
             Spacer(Modifier.weight(1f))
             if (session.accepted) {
-                val busy = if (source == DiscoverySource.TWI_IDOL) session.idolLoading else session.loading
+                val busy = when (source) {
+                    DiscoverySource.TWI_IDOL -> session.idolLoading
+                    DiscoverySource.TWI_CLIP -> session.loading
+                    DiscoverySource.REDGIFS -> session.redGifsLoading
+                    DiscoverySource.FIKFAP -> session.fikFapLoading
+                    DiscoverySource.PEKTINO -> false
+                }
                 ToolButton(Icons.Rounded.Refresh, "刷新", enabled = !busy) {
-                    if (source == DiscoverySource.TWI_IDOL) session.loadIdols(refresh = true)
-                    else session.loadClips(refresh = true)
+                    when (source) {
+                        DiscoverySource.TWI_IDOL -> session.loadIdols(refresh = true)
+                        DiscoverySource.TWI_CLIP -> session.loadClips(refresh = true)
+                        DiscoverySource.REDGIFS -> session.loadRedGifs(refresh = true)
+                        DiscoverySource.FIKFAP -> session.loadFikFap(refresh = true)
+                        DiscoverySource.PEKTINO -> Unit
+                    }
                 }
                 ToolButton(Icons.Rounded.Download, "下载管理", action = onDownloads)
                 ToolButton(Icons.Rounded.Info, "数据源说明与原站") { showInfo = true }
@@ -147,6 +166,30 @@ internal fun AlternativeSources(
         } else when (source) {
             DiscoverySource.TWI_IDOL -> IdolRanking(vm, play)
             DiscoverySource.TWI_CLIP -> ClipRanking(vm, play)
+            DiscoverySource.REDGIFS -> SimpleMediaFeed(
+                vm = vm,
+                tabs = RedGifsBoard.entries.map { it.label },
+                selectedTab = session.redGifsBoard.ordinal,
+                onSelectTab = { index -> session.showRedGifs(RedGifsBoard.entries[index]) },
+                rawItems = session.redGifsItems,
+                loading = session.redGifsLoading,
+                error = session.redGifsError,
+                hasMore = session.redGifsNextPage != null,
+                onLoad = { refresh -> session.loadRedGifs(refresh) },
+                play = play,
+            )
+            DiscoverySource.FIKFAP -> SimpleMediaFeed(
+                vm = vm,
+                tabs = FikFapBoard.entries.map { it.label },
+                selectedTab = session.fikFapBoard.ordinal,
+                onSelectTab = { index -> session.showFikFap(FikFapBoard.entries[index]) },
+                rawItems = session.fikFapItems,
+                loading = session.fikFapLoading,
+                error = session.fikFapError,
+                hasMore = session.fikFapNextAfterId != null,
+                onLoad = { refresh -> session.loadFikFap(refresh) },
+                play = play,
+            )
             DiscoverySource.PEKTINO -> Unit
         }
     }
@@ -319,6 +362,118 @@ private fun ColumnScope.ClipRanking(
                                 page?.nextOffset != null -> TextButton(onClick = { session.loadClips() }) {
                                     Text("加载更多")
                                 }
+                                else -> Text("已显示全部条目", color = TextTertiary, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ColumnScope.SimpleMediaFeed(
+    vm: WaterfallViewModel,
+    tabs: List<String>,
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
+    rawItems: List<MediaItem>,
+    loading: Boolean,
+    error: String,
+    hasMore: Boolean,
+    onLoad: (refresh: Boolean) -> Unit,
+    play: (List<MediaItem>, Int) -> Unit,
+) {
+    val session = vm.discovery
+    val grid = rememberLazyGridState()
+    LaunchedEffect(selectedTab) { grid.scrollToItem(0) }
+
+    SectionTabs(tabs, selectedTab) { index ->
+        if (index != selectedTab) onSelectTab(index)
+    }
+
+    val mediaRows = rawItems
+        .map(vm::withHistory)
+        .filterNot { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
+
+    val nearEnd by remember {
+        derivedStateOf {
+            val layout = grid.layoutInfo
+            layout.totalItemsCount > 0 &&
+                (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= layout.totalItemsCount - 5
+        }
+    }
+    LaunchedEffect(nearEnd, selectedTab, mediaRows.size, loading, hasMore) {
+        if (nearEnd && mediaRows.isNotEmpty() && !loading && hasMore) {
+            onLoad(false)
+        }
+    }
+
+    PullToRefreshBox(
+        isRefreshing = loading && mediaRows.isNotEmpty(),
+        onRefresh = { onLoad(true) },
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+    ) {
+        when {
+            loading && mediaRows.isEmpty() -> GridLoading()
+            mediaRows.isEmpty() && error.isNotBlank() -> EmptyPanel(
+                Icons.Rounded.CloudOff,
+                "暂时无法加载",
+                error,
+                "重试",
+                { onLoad(true) },
+            )
+            mediaRows.isEmpty() -> EmptyPanel(
+                Icons.Rounded.SearchOff,
+                "暂无可显示的条目",
+                "可以切换榜单或稍后再试。",
+                "刷新",
+                { onLoad(true) },
+            )
+            else -> key(selectedTab) {
+                LazyVerticalGrid(
+                    videoColumns(),
+                    state = grid,
+                    contentPadding = gridPadding,
+                    horizontalArrangement = gridGap,
+                    verticalArrangement = gridGap,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    itemsIndexed(mediaRows, key = { _, item -> item.id }) { index, media ->
+                        val video = remember(media) { media.toVideoEntry() }
+                        val status = when {
+                            media.downloaded -> "已下载"
+                            media.url in session.unavailable -> "链接失效"
+                            else -> vm.downloadProgress(media.id)?.let { "下载 ${it.percent}%" }
+                        }
+                        val meta = listOfNotNull(
+                            media.tweetAccount.takeIf { it.isNotBlank() }?.let { "@$it" },
+                            media.favorite?.let { "${FormatUtils.fmtCount(it)} 赞" },
+                        ).joinToString(" · ")
+                        VideoCard(
+                            video = video,
+                            liked = vm.likes.isLiked(video),
+                            onLike = { vm.likes.toggle(video) },
+                            onPlay = { play(mediaRows, index) },
+                            subtitle = meta,
+                            badge = status.orEmpty(),
+                            onMore = null,
+                            progress = vm.playbackHistory.find(video)?.progress ?: 0f,
+                        )
+                    }
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            if (error.isNotBlank()) {
+                                Text(error, color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                            }
+                            when {
+                                loading -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                                hasMore -> TextButton(onClick = { onLoad(false) }) { Text("加载更多") }
                                 else -> Text("已显示全部条目", color = TextTertiary, style = MaterialTheme.typography.bodySmall)
                             }
                         }

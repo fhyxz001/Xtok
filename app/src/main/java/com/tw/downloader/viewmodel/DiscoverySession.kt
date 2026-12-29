@@ -15,12 +15,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.IOException
 
-/** A consent and results session for TwiIdol & TwiClip, never persisted or mixed with Pektino's cursor. */
+/** A consent and results session for extended discovery sources, never persisted or mixed with Pektino's cursor. */
 internal class DiscoverySession(
     private val scope: CoroutineScope,
     private val fetchClips: suspend (ClipBoard, Int, ClipSort) -> ClipPage,
     private val fetchIdols: suspend (IdolBoard, Int, String?, String?) -> IdolPage,
     private val resolveClipTweet: suspend (String) -> SourceLinks = { SourceLinks() },
+    private val fetchRedGifs: suspend (RedGifsBoard, Int, Int) -> RedGifsPage = { _, _, _ -> RedGifsPage(emptyList(), null) },
+    private val fetchFikFap: suspend (FikFapBoard, Int, String?) -> FikFapPage = { _, _, _ -> FikFapPage(emptyList(), null) },
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private data class Cached<T>(val data: T, val created: Long)
@@ -28,8 +30,12 @@ internal class DiscoverySession(
 
     private val clipCache = mutableMapOf<Pair<ClipBoard, ClipSort>, Cached<ClipPage>>()
     private val idolCache = mutableMapOf<IdolBoard, Cached<IdolPage>>()
+    private val redGifsCache = mutableMapOf<RedGifsBoard, Cached<RedGifsPage>>()
+    private val fikFapCache = mutableMapOf<FikFapBoard, Cached<FikFapPage>>()
     private var clipJob: Job? = null
     private var idolJob: Job? = null
+    private var redGifsJob: Job? = null
+    private var fikFapJob: Job? = null
     private var randomSeed = "1"
 
     var source by mutableStateOf(DiscoverySource.PEKTINO)
@@ -63,6 +69,30 @@ internal class DiscoverySession(
     var idolError by mutableStateOf("")
         private set
 
+    // RedGIFs state
+    var redGifsBoard by mutableStateOf(RedGifsBoard.POPULAR)
+        private set
+    var redGifsItems by mutableStateOf(emptyList<MediaItem>())
+        private set
+    var redGifsNextPage by mutableStateOf<Int?>(null)
+        private set
+    var redGifsLoading by mutableStateOf(false)
+        private set
+    var redGifsError by mutableStateOf("")
+        private set
+
+    // FikFap state
+    var fikFapBoard by mutableStateOf(FikFapBoard.TRENDING)
+        private set
+    var fikFapItems by mutableStateOf(emptyList<MediaItem>())
+        private set
+    var fikFapNextAfterId by mutableStateOf<String?>(null)
+        private set
+    var fikFapLoading by mutableStateOf(false)
+        private set
+    var fikFapError by mutableStateOf("")
+        private set
+
     var unavailable by mutableStateOf(emptySet<String>())
         private set
 
@@ -70,8 +100,12 @@ internal class DiscoverySession(
         if (source == next) return
         clipJob?.cancel()
         idolJob?.cancel()
+        redGifsJob?.cancel()
+        fikFapJob?.cancel()
         loading = false
         idolLoading = false
+        redGifsLoading = false
+        fikFapLoading = false
         source = next
         if (accepted) loadCurrent()
     }
@@ -85,6 +119,8 @@ internal class DiscoverySession(
         when (source) {
             DiscoverySource.TWI_CLIP -> showClips(clipBoard, clipSort)
             DiscoverySource.TWI_IDOL -> showIdols(idolBoard)
+            DiscoverySource.REDGIFS -> showRedGifs(redGifsBoard)
+            DiscoverySource.FIKFAP -> showFikFap(fikFapBoard)
             DiscoverySource.PEKTINO -> Unit
         }
     }
@@ -94,11 +130,19 @@ internal class DiscoverySession(
         accepted = false
         clipCache.clear()
         idolCache.clear()
+        redGifsCache.clear()
+        fikFapCache.clear()
         clips = null
         idols = emptyList()
         idolNextCursor = null
+        redGifsItems = emptyList()
+        redGifsNextPage = null
+        fikFapItems = emptyList()
+        fikFapNextAfterId = null
         error = ""
         idolError = ""
+        redGifsError = ""
+        fikFapError = ""
         unavailable = emptySet()
         resolvingClipIds = emptySet()
     }
@@ -206,7 +250,97 @@ internal class DiscoverySession(
 
     fun findMediaItem(id: String, url: String): MediaItem? =
         idols.find { it.id == id && it.url == url }
+            ?: redGifsItems.find { it.id == id && it.url == url }
+            ?: fikFapItems.find { it.id == id && it.url == url }
             ?: clips?.items?.find { it.id == id && it.videoUrl == url }?.toMediaItem()
+
+    // ── RedGIFs ──
+
+    fun showRedGifs(board: RedGifsBoard) {
+        redGifsJob?.cancel()
+        redGifsLoading = false
+        redGifsError = ""
+        redGifsBoard = board
+        val cached = redGifsCache[board].fresh()
+        redGifsItems = cached?.items.orEmpty()
+        redGifsNextPage = cached?.nextPage
+        if (cached == null) loadRedGifs(refresh = true)
+    }
+
+    fun loadRedGifs(refresh: Boolean = false) {
+        if (redGifsLoading || !accepted || source != DiscoverySource.REDGIFS) return
+        val board = redGifsBoard
+        val resetting = refresh || redGifsItems.isEmpty()
+        val page = if (resetting) 1 else redGifsNextPage ?: return
+        redGifsLoading = true
+        redGifsError = ""
+        redGifsJob = scope.launch {
+            try {
+                val result = fetchRedGifs(board, page, 30)
+                ensureActive()
+                val prior = if (resetting) emptyList() else redGifsItems
+                val combined = (prior + result.items).distinctBy { it.id }
+                val next = result.nextPage?.takeIf { combined.size > prior.size }
+                redGifsItems = combined
+                redGifsNextPage = next
+                val created = if (resetting) now() else redGifsCache[board]?.created ?: now()
+                redGifsCache[board] = Cached(RedGifsPage(combined, next), created)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ensureActive()
+                redGifsError = (e as? IOException)?.message?.takeIf { it.startsWith("RedGIFs") }
+                    ?: "RedGIFs 加载失败，请检查网络/代理或稍后重试"
+            } finally {
+                if (isActive) redGifsLoading = false
+            }
+        }
+    }
+
+    // ── FikFap ──
+
+    fun showFikFap(board: FikFapBoard) {
+        fikFapJob?.cancel()
+        fikFapLoading = false
+        fikFapError = ""
+        fikFapBoard = board
+        val cached = if (board == FikFapBoard.RANDOM) null else fikFapCache[board].fresh()
+        fikFapItems = cached?.items.orEmpty()
+        fikFapNextAfterId = cached?.nextAfterId
+        if (cached == null) loadFikFap(refresh = true)
+    }
+
+    fun loadFikFap(refresh: Boolean = false) {
+        if (fikFapLoading || !accepted || source != DiscoverySource.FIKFAP) return
+        val board = fikFapBoard
+        val resetting = refresh || board == FikFapBoard.RANDOM || fikFapItems.isEmpty()
+        val afterId = if (resetting) null else fikFapNextAfterId ?: return
+        fikFapLoading = true
+        fikFapError = ""
+        fikFapJob = scope.launch {
+            try {
+                val result = fetchFikFap(board, 20, afterId)
+                ensureActive()
+                val prior = if (resetting) emptyList() else fikFapItems
+                val combined = (prior + result.items).distinctBy { it.id }
+                val next = result.nextAfterId?.takeIf { combined.size > prior.size }
+                fikFapItems = combined
+                fikFapNextAfterId = next
+                if (board != FikFapBoard.RANDOM) {
+                    val created = if (resetting) now() else fikFapCache[board]?.created ?: now()
+                    fikFapCache[board] = Cached(FikFapPage(combined, next), created)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ensureActive()
+                fikFapError = (e as? IOException)?.message?.takeIf { it.startsWith("FikFap") }
+                    ?: "FikFap 加载失败，请检查网络/代理或稍后重试"
+            } finally {
+                if (isActive) fikFapLoading = false
+            }
+        }
+    }
 
     fun enrichEntry(entry: VideoEntry): VideoEntry {
         val clip = findClip(entry.id, entry.src)

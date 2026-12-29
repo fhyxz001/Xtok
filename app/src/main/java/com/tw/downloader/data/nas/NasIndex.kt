@@ -46,6 +46,7 @@ internal fun NasEntry.video(conn: NasConnection, poster: String = "", duration: 
     id = "nas:${cacheKey(conn)}",
     src = when (conn.protocol) {
         NasProtocol.WEBDAV -> NasUrls.webdavFileUrl(conn, path)
+        NasProtocol.OPENLIST -> NasUrls.openListDirectUrl(conn, path, sign)
         NasProtocol.SMB -> NasUrls.smbUri(conn, path)
     },
     title = name, poster = poster, durationSec = duration?.let { (it / 1000L).coerceAtLeast(1L) },

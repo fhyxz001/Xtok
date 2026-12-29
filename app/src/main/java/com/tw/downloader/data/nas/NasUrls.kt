@@ -30,6 +30,38 @@ object NasUrls {
     fun webdavFileUrl(conn: NasConnection, relPath: String): String =
         webdavBase(conn) + "/" + encodePath(relPath)
 
+    fun openListOrigin(conn: NasConnection): String {
+        val scheme = if (conn.useTls) "https" else "http"
+        val host = conn.host.trim()
+        val authority = if (host.contains(':') && !host.startsWith("[")) "[$host]:${conn.port}" else "$host:${conn.port}"
+        return "$scheme://$authority"
+    }
+
+    fun openListApiUrl(conn: NasConnection, endpoint: String): String =
+        openListOrigin(conn) + "/" + endpoint.trimStart('/')
+
+    fun openListAbsPath(conn: NasConnection, relPath: String): String {
+        val parts = listOf(conn.basePath.trim().trim('/'), relPath.trim().trim('/'))
+            .filter { it.isNotEmpty() }
+            .joinToString("/")
+        return if (parts.isEmpty()) "/" else "/$parts"
+    }
+
+    fun openListDirectUrl(conn: NasConnection, relPath: String, sign: String = ""): String {
+        val abs = openListAbsPath(conn, relPath).trimStart('/')
+        val base = if (abs.isEmpty()) openListOrigin(conn) + "/d/"
+        else openListOrigin(conn) + "/d/" + encodePath(abs)
+        return if (sign.isNotBlank()) "$base?sign=${URLEncoder.encode(sign, "UTF-8")}" else base
+    }
+
+    /** Matches scheme, host, and port so Authorization is never forwarded across cross-origin redirects. */
+    fun isSameOrigin(conn: NasConnection, url: okhttp3.HttpUrl): Boolean {
+        val expectedScheme = if (conn.useTls) "https" else "http"
+        return url.scheme.equals(expectedScheme, ignoreCase = true) &&
+            url.host.equals(conn.host.trim().trim('[', ']'), ignoreCase = true) &&
+            url.port == conn.port
+    }
+
     /**
      * Synthetic URI for SMB entries. The connection id is stored in authority and the
      * relative path in the (decoded) path component so SmbDataSource can resolve it.

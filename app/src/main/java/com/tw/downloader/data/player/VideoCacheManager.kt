@@ -16,7 +16,6 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.tw.downloader.data.model.VideoEntry
-import com.tw.downloader.data.repository.FikFapMediaHeaders
 import com.tw.downloader.data.repository.MediaRepository
 import kotlinx.coroutines.*
 import okhttp3.ConnectionPool
@@ -42,17 +41,7 @@ object VideoCacheManager {
     }
 
     fun playbackFactory(context: Context, client: OkHttpClient, privateMode: Boolean): DataSource.Factory {
-        val scopedClient = client.newBuilder()
-            .addNetworkInterceptor { chain ->
-                val req = chain.request()
-                val referer = FikFapMediaHeaders.refererFor(req.url.host)
-                val next = if (referer != null && req.header("Referer") == null) {
-                    req.newBuilder().header("Referer", referer).build()
-                } else req
-                chain.proceed(next)
-            }
-            .build()
-        val upstream = OkHttpDataSource.Factory(scopedClient).setUserAgent(MediaRepository.DESKTOP_UA)
+        val upstream = OkHttpDataSource.Factory(client).setUserAgent(MediaRepository.DESKTOP_UA)
         if (privateMode) return upstream
         return CacheDataSource.Factory()
             .setCache(getCache(context))

@@ -38,7 +38,6 @@ import com.tw.downloader.data.model.ProxyScheme
 import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.model.toVideoEntry
 import com.tw.downloader.data.repository.DiscoverySource
-import com.tw.downloader.data.repository.FikFapBoard
 import com.tw.downloader.data.nas.NasConnection
 import com.tw.downloader.data.nas.sourceKey
 import com.tw.downloader.ui.components.AppBottomBar
@@ -410,7 +409,7 @@ fun TwNavGraph(navController: NavHostController) {
                     val playerVideos = when (session) {
                         is PlaybackQueue.Discovery -> {
                             val activeSource = vm.discovery.source
-                            LaunchedEffect(session, vm.discovery.idols, vm.discovery.clips, vm.discovery.redGifsItems, vm.discovery.fikFapItems) {
+                            LaunchedEffect(session, vm.discovery.idols, vm.discovery.clips, vm.discovery.iwaraItems, vm.discovery.sfmItems, vm.discovery.r34Items) {
                                 if (queue === session) {
                                     val latest = when (activeSource) {
                                         DiscoverySource.TWI_IDOL -> vm.discovery.idols
@@ -421,11 +420,15 @@ fun TwNavGraph(navController: NavHostController) {
                                             .map { vm.withHistory(it.toMediaItem()) }
                                             .filterNot { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
                                             .map { it.toVideoEntry() }
-                                        DiscoverySource.REDGIFS -> vm.discovery.redGifsItems
+                                        DiscoverySource.IWARA -> vm.discovery.iwaraItems
                                             .map(vm::withHistory)
                                             .filterNot { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
                                             .map { it.toVideoEntry() }
-                                        DiscoverySource.FIKFAP -> vm.discovery.fikFapItems
+                                        DiscoverySource.SFM_COMPILE -> vm.discovery.sfmItems
+                                            .map(vm::withHistory)
+                                            .filterNot { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
+                                            .map { it.toVideoEntry() }
+                                        DiscoverySource.RULE34_VIDEO -> vm.discovery.r34Items
                                             .map(vm::withHistory)
                                             .filterNot { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
                                             .map { it.toVideoEntry() }
@@ -476,8 +479,9 @@ fun TwNavGraph(navController: NavHostController) {
                                 is PlaybackQueue.Discovery -> when (vm.discovery.source) {
                                     DiscoverySource.TWI_IDOL -> if (!vm.discovery.idolBoard.isRandom) vm.discovery.loadIdols()
                                     DiscoverySource.TWI_CLIP -> vm.discovery.loadClips()
-                                    DiscoverySource.REDGIFS -> vm.discovery.loadRedGifs()
-                                    DiscoverySource.FIKFAP -> if (vm.discovery.fikFapBoard != FikFapBoard.RANDOM) vm.discovery.loadFikFap()
+                                    DiscoverySource.IWARA -> vm.discovery.loadIwara()
+                                    DiscoverySource.SFM_COMPILE -> vm.discovery.loadSfm()
+                                    DiscoverySource.RULE34_VIDEO -> vm.discovery.loadR34()
                                     DiscoverySource.PEKTINO -> Unit
                                 }
                                 else -> Unit

@@ -7,6 +7,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.time.Instant
 import kotlin.math.roundToLong
 
@@ -14,8 +15,9 @@ internal enum class DiscoverySource(val label: String, val terms: String = "") {
     PEKTINO("Pektino"),
     TWI_IDOL("TwiIdol", "https://www.twiidol.com/zh-cn/terms"),
     TWI_CLIP("TwiClip", "https://twiclip.app/terms.html"),
-    REDGIFS("RedGIFs", "https://www.redgifs.com/terms"),
-    FIKFAP("FikFap", "https://fikfap.com/terms"),
+    IWARA("Iwara", "https://www.iwara.tv/"),
+    SFM_COMPILE("SFMCompile", "https://sfmcompile.club/"),
+    RULE34_VIDEO("Rule34Video", "https://rule34video.com/terms/"),
 }
 
 internal enum class IdolBoard(
@@ -289,153 +291,247 @@ internal fun parseIdolPage(raw: String): IdolPage {
     return IdolPage(items = items, nextCursor = nextCursor)
 }
 
-internal enum class RedGifsBoard(
-    val label: String,
-    val path: String,
-    val isSearchOrder: Boolean = false,
-) {
-    POPULAR("热门", "feeds/trending/popular"),
-    ESTABLISHED("精选", "feeds/trending/established"),
-    TOP_WEEK("周榜", "top7", isSearchOrder = true),
-    TOP_MONTH("月榜", "top28", isSearchOrder = true),
-    LATEST("最新", "latest", isSearchOrder = true),
+// ── Iwara ──
+
+internal enum class IwaraBoard(val label: String, val sort: String) {
+    TRENDING("热门", "trending"),
+    DATE("最新", "date"),
+    POPULARITY("人气", "popularity"),
+    VIEWS("播放最多", "views"),
+    LIKES("点赞最多", "likes"),
     ;
 
     val webUrl: String
-        get() = "https://www.redgifs.com/"
-
-    fun apiUrl(page: Int = 1, count: Int = 30): String {
-        val safePage = page.coerceAtLeast(1)
-        val safeCount = count.coerceIn(1, 100)
-        return if (isSearchOrder) {
-            "https://api.redgifs.com/v2/gifs/search?order=$path&page=$safePage&count=$safeCount"
-        } else {
-            "https://api.redgifs.com/v2/$path?page=$safePage&count=$safeCount"
-        }
-    }
+        get() = "https://www.iwara.tv/videos?sort=$sort"
 }
 
-internal data class RedGifsPage(val items: List<MediaItem>, val nextPage: Int?)
+internal data class IwaraPage(val items: List<MediaItem>, val nextPage: Int?)
 
-internal fun parseRedGifsPage(raw: String, page: Int, count: Int): RedGifsPage {
+internal fun iwaraXVersion(fileUrl: String, salt: String): String? {
+    val parsed = fileUrl.toHttpUrlOrNull() ?: return null
+    val fileId = parsed.pathSegments.lastOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+    val expires = parsed.queryParameter("expires")?.takeIf { it.isNotEmpty() } ?: return null
+    val payload = "${fileId}_${expires}_$salt"
+    val digest = MessageDigest.getInstance("SHA-1").digest(payload.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+}
+
+internal fun parseIwaraPage(raw: String, page: Int, limit: Int): IwaraPage {
     val body = Json.parseToJsonElement(raw) as? JsonObject
-    val rows = body?.get("gifs") as? JsonArray ?: throw IOException("RedGIFs 列表格式已变更")
+    val rows = body?.get("results") as? JsonArray ?: throw IOException("Iwara 列表格式已变更")
     val items = rows.mapNotNull { element ->
         val row = element as? JsonObject ?: return@mapNotNull null
+        val embedUrl = row.text("embedUrl")
+        if (embedUrl.isNotEmpty()) return@mapNotNull null
         val id = row.text("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-        val urls = row["urls"] as? JsonObject ?: return@mapNotNull null
-        val videoUrl = urls.text("hd").ifEmpty { urls.text("sd") }.ifEmpty { urls.text("silent") }
-            .takeIf { it.startsWith("https://") } ?: return@mapNotNull null
-        val thumb = urls.text("poster").ifEmpty { urls.text("thumbnail") }
-            .takeIf { it.startsWith("https://") }.orEmpty()
-        val userName = row.text("userName").cleanHandle()
-        val title = row.text("description").ifEmpty {
-            if (userName.isNotEmpty()) "@$userName" else "RedGIFs $id"
+        val fileObj = row["file"] as? JsonObject ?: return@mapNotNull null
+        val fileId = fileObj.text("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val userObj = row["user"] as? JsonObject
+        val userName = userObj?.text("username").orEmpty().cleanHandle()
+        val displayName = userObj?.text("name").orEmpty().ifEmpty { userName }
+        val title = row.text("title").ifEmpty {
+            if (displayName.isNotEmpty()) "@$displayName" else "Iwara $id"
         }.take(200)
-        val duration = (row["duration"] as? JsonPrimitive)?.doubleOrNull
+        val duration = (fileObj["duration"] as? JsonPrimitive)?.doubleOrNull
             ?.takeIf { it.isFinite() && it > 0.0 }?.roundToLong()?.coerceAtLeast(1L)
-        val postedAt = row.epochMs("createDate")?.let { ms ->
-            val sec = if (ms > 100_000_000_000L) ms / 1000L else ms
-            runCatching { Instant.ofEpochSecond(sec).toString() }.getOrDefault("")
-        }.orEmpty()
+        val thumb = "https://files.iwara.tv/image/thumbnail/$fileId/thumbnail-00.jpg"
         MediaItem(
-            id = "redgifs_$id".replace(fsUnsafe, "_").take(100),
-            url = videoUrl,
+            id = "iwara_$id".replace(fsUnsafe, "_").take(100),
+            url = "https://www.iwara.tv/video/$id",
             thumbnail = thumb,
             title = title,
             duration = duration,
-            pv = row.count("views"),
-            favorite = row.count("likes"),
-            postedAt = postedAt,
-            tweetUrl = "https://www.redgifs.com/watch/$id",
-            tweetAccount = userName,
-            authorUrl = if (userName.isNotEmpty()) "https://www.redgifs.com/users/$userName" else "",
+            pv = row.count("numViews"),
+            favorite = row.count("numLikes"),
+            postedAt = row.text("createdAt"),
+            tweetUrl = "https://www.iwara.tv/video/$id",
+            tweetAccount = displayName,
+            authorUrl = if (userName.isNotEmpty()) "https://www.iwara.tv/profile/$userName" else "",
         )
     }.distinctBy { it.id }
-    val totalPages = (body["pages"] as? JsonPrimitive)?.intOrNull
-    val nextPage = (page + 1).takeIf {
-        items.isNotEmpty() && rows.size >= count.coerceAtMost(20) && (totalPages == null || page < totalPages)
-    }
-    return RedGifsPage(items = items, nextPage = nextPage)
+    val nextPage = (page + 1).takeIf { rows.isNotEmpty() && rows.size >= limit.coerceAtMost(20) }
+    return IwaraPage(items = items, nextPage = nextPage)
 }
 
-internal enum class FikFapBoard(val label: String, val sort: String) {
-    TRENDING("热门", "trending"),
-    NEW("最新", "new"),
-    RANDOM("随机", "random"),
+internal fun parseIwaraVideoSources(raw: String): String? {
+    val rows = Json.parseToJsonElement(raw) as? JsonArray ?: return null
+    val candidates = rows.mapNotNull { el ->
+        val obj = el as? JsonObject ?: return@mapNotNull null
+        val name = obj.text("name")
+        if (name.equals("preview", ignoreCase = true)) return@mapNotNull null
+        val src = obj["src"] as? JsonObject ?: return@mapNotNull null
+        val rawUrl = src.text("view").ifEmpty { src.text("download") }
+        val url = when {
+            rawUrl.startsWith("//") -> "https:$rawUrl"
+            rawUrl.startsWith("https://") -> rawUrl
+            else -> return@mapNotNull null
+        }
+        val priority = when (name.lowercase()) {
+            "540" -> 3
+            "source" -> 2
+            "360" -> 1
+            else -> 0
+        }
+        priority to url
+    }
+    return candidates.maxByOrNull { it.first }?.second
+}
+
+// ── SFMCompile ──
+
+internal enum class SfmCompileBoard(val label: String, val path: String) {
+    LATEST("最新", ""),
     ;
 
     val webUrl: String
-        get() = "https://fikfap.com/"
+        get() = "https://sfmcompile.club/$path"
 
-    fun apiUrl(amount: Int = 20, afterId: String? = null): String {
-        val safeAmount = amount.coerceIn(1, 50)
-        return buildString {
-            append("https://api.fikfap.com/posts?sort=$sort&amount=$safeAmount")
-            if (!afterId.isNullOrBlank()) {
-                append("&afterId=")
-                append(URLEncoder.encode(afterId, "UTF-8"))
-            }
-        }
+    fun pageUrl(page: Int = 1): String {
+        val safePage = page.coerceAtLeast(1)
+        return if (safePage <= 1) "https://sfmcompile.club/$path" else "https://sfmcompile.club/${path}page/$safePage/"
     }
 }
 
-internal data class FikFapPage(val items: List<MediaItem>, val nextAfterId: String?)
+internal data class SfmCompilePage(val items: List<MediaItem>, val nextPage: Int?)
 
-/** Tracks media hosts returned by FikFap so only those requests carry its Referer header. */
-internal object FikFapMediaHeaders {
-    private val learnedHosts = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+private val sfmArticleSplit = Regex("<article\\b", RegexOption.IGNORE_CASE)
+private val sfmMp4Pattern = Regex("""https?://sfmcompile\.club/wp-content/uploads/[^\s"'<>]+\.mp4""", RegexOption.IGNORE_CASE)
+private val sfmPosterPattern = Regex("""poster=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+private val sfmTitleLinkPattern = Regex("""<a[^>]+href=["'](https://sfmcompile\.club/([a-z0-9-]+)/)["'][^>]*>([^<]{2,200})</a>""", RegexOption.IGNORE_CASE)
 
-    fun record(url: String) {
-        url.toHttpUrlOrNull()?.host?.lowercase()?.takeIf { it.isNotEmpty() }?.let { learnedHosts.add(it) }
-    }
-
-    fun refererFor(host: String): String? {
-        val h = host.lowercase()
-        return if (h == "fikfap.com" || h.endsWith(".fikfap.com") ||
-            h.endsWith(".b-cdn.net") || h.endsWith(".bunnycdn.com") || h in learnedHosts
-        ) "https://fikfap.com/" else null
-    }
-}
-
-internal fun parseFikFapPage(raw: String, amount: Int): FikFapPage {
-    val element = Json.parseToJsonElement(raw)
-    val rows = when (element) {
-        is JsonArray -> element
-        is JsonObject -> element["posts"] as? JsonArray ?: throw IOException("FikFap 列表格式已变更")
-        else -> throw IOException("FikFap 列表格式已变更")
-    }
-    var lastRawId: String? = null
-    val items = rows.mapNotNull { rowEl ->
-        val row = rowEl as? JsonObject ?: return@mapNotNull null
-        val rawId = row.text("postId").ifEmpty { row.text("id") }.takeIf { it.isNotEmpty() }
+internal fun parseSfmCompileHtml(raw: String, page: Int): SfmCompilePage {
+    val chunks = sfmArticleSplit.split(raw).drop(1)
+    val items = chunks.mapNotNull { chunk ->
+        val endIdx = chunk.indexOf("</article>", ignoreCase = true)
+        val block = if (endIdx >= 0) chunk.substring(0, endIdx) else chunk
+        val videoUrl = sfmMp4Pattern.find(block)?.value?.replaceFirst("http://", "https://")
             ?: return@mapNotNull null
-        lastRawId = rawId
-        val videoUrl = row.text("videoStreamUrl").takeIf { it.startsWith("https://") }
-            ?: return@mapNotNull null
-        val thumb = row.text("thumbnailStreamUrl").ifEmpty { row.text("thumbnail") }
-            .takeIf { it.startsWith("https://") }.orEmpty()
-        FikFapMediaHeaders.record(videoUrl)
-        if (thumb.isNotEmpty()) FikFapMediaHeaders.record(thumb)
-        val authorObj = row["author"] as? JsonObject
-        val userName = authorObj?.text("username").orEmpty().cleanHandle()
-        val caption = row.text("label").ifEmpty { row.text("caption") }.take(200)
-        val title = caption.ifEmpty { if (userName.isNotEmpty()) "@$userName" else "FikFap $rawId" }
-        val likes = row.count("likesCount") ?: row.count("likes")
+        val linkMatch = sfmTitleLinkPattern.find(block)
+        val detailUrl = linkMatch?.groupValues?.get(1) ?: videoUrl
+        val slug = linkMatch?.groupValues?.get(2)
+            ?: videoUrl.substringAfterLast('/').substringBeforeLast('.').ifEmpty { return@mapNotNull null }
+        val title = linkMatch?.groupValues?.get(3)?.trim()?.decodeHtmlBasic().orEmpty().ifEmpty { slug }
+        val thumb = sfmPosterPattern.find(block)?.groupValues?.get(1)?.replaceFirst("http://", "https://").orEmpty()
         MediaItem(
-            id = "fikfap_$rawId".replace(fsUnsafe, "_").take(100),
+            id = "sfmcompile_$slug".replace(fsUnsafe, "_").take(100),
             url = videoUrl,
             thumbnail = thumb,
-            title = title,
+            title = title.take(200),
             duration = null,
             pv = null,
-            favorite = likes,
-            postedAt = row.text("publishedAt").ifEmpty { row.text("createdAt") },
-            tweetUrl = "https://fikfap.com/post/$rawId",
-            tweetAccount = userName,
-            authorUrl = if (userName.isNotEmpty()) "https://fikfap.com/user/$userName" else "",
+            favorite = null,
+            postedAt = "",
+            tweetUrl = detailUrl,
+            tweetAccount = "",
+            authorUrl = "",
         )
     }.distinctBy { it.id }
-    val nextAfterId = lastRawId.takeIf { items.isNotEmpty() && rows.size >= amount.coerceAtMost(10) }
-    return FikFapPage(items = items, nextAfterId = nextAfterId)
+    val nextPage = (page + 1).takeIf { items.isNotEmpty() }
+    return SfmCompilePage(items = items, nextPage = nextPage)
+}
+
+// ── Rule34Video ──
+
+internal enum class Rule34VideoBoard(val label: String, val sortBy: String) {
+    LATEST("最新", "post_date"),
+    VIEWED("播放最多", "video_viewed"),
+    RATING("评分最高", "rating"),
+    DURATION("时长最长", "duration"),
+    ;
+
+    val webUrl: String
+        get() = "https://rule34video.com/"
+
+    fun apiUrl(page: Int = 1, timestampMs: Long = System.currentTimeMillis()): String {
+        val safePage = page.coerceAtLeast(1)
+        return "https://rule34video.com/?mode=async&function=get_block&block_id=custom_list_videos_most_recent_videos&tag_ids=&sort_by=$sortBy&from=$safePage&_=$timestampMs"
+    }
+}
+
+internal data class Rule34VideoPage(val items: List<MediaItem>, val nextPage: Int?)
+
+private val r34CardSplit = Regex("""<div class="item thumb video_\d+"[^>]*>""", RegexOption.IGNORE_CASE)
+private val r34DetailPattern = Regex("""href=["'](https://rule34video\.com/video/(\d+)/[^"']*)["']""", RegexOption.IGNORE_CASE)
+private val r34TitlePattern = Regex("""<div class="thumb_title"[^>]*>([^<]+)</div>""", RegexOption.IGNORE_CASE)
+private val r34TimePattern = Regex("""<div class="time"[^>]*>(\d{1,2}:\d{2}(?::\d{2})?)</div>""", RegexOption.IGNORE_CASE)
+private val r34ThumbDataPattern = Regex("""data-rd-src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+private val r34ThumbSrcPattern = Regex("""<img[^>]+class="[^"]*thumb[^"]*"[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+private val r34ViewsPattern = Regex("""title=["']Views:\s*([\d.,]+[KMB]?)["']""", RegexOption.IGNORE_CASE)
+private val r34VideoUrlPattern = Regex("""(video(?:_alt)?_url\d*)\s*:\s*['"](https://rule34video\.com/get_file/[^'"]+)['"]""")
+private val r34VideoTextPattern = Regex("""(video(?:_alt)?_url\d*_text)\s*:\s*['"](\d{3,4})p?['"]""")
+private val r34ArtistPattern = Regex("""data-suggest-type="model"[\s\S]*?<a[^>]+href="[^"]*/models/[^"]*"[^>]*>([^<]+)</a>""", RegexOption.IGNORE_CASE)
+
+private fun String.decodeHtmlBasic(): String =
+    replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&quot;", "\"").replace("&#039;", "'").replace("&#39;", "'")
+
+private fun String.parseDurationSec(): Long? {
+    val parts = split(":").mapNotNull { it.toLongOrNull() }
+    return when (parts.size) {
+        2 -> parts[0] * 60 + parts[1]
+        3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+        else -> null
+    }?.takeIf { it > 0L }
+}
+
+private fun String.parseAbbrevCount(): Long? {
+    val clean = replace(",", "").trim().uppercase()
+    val mult = when {
+        clean.endsWith("K") -> 1_000.0
+        clean.endsWith("M") -> 1_000_000.0
+        clean.endsWith("B") -> 1_000_000_000.0
+        else -> 1.0
+    }
+    val num = clean.trimEnd('K', 'M', 'B').toDoubleOrNull() ?: return null
+    return (num * mult).roundToLong().takeIf { it >= 0L }
+}
+
+internal fun parseRule34VideoList(raw: String, page: Int): Rule34VideoPage {
+    val endSection = raw.indexOf("""class="pagination"""").let { if (it > 0) raw.substring(0, it) else raw }
+    val cards = r34CardSplit.split(endSection).drop(1)
+    val items = cards.mapNotNull { card ->
+        if (card.contains("""title="Advertisement"""", ignoreCase = true)) return@mapNotNull null
+        val detailMatch = r34DetailPattern.find(card) ?: return@mapNotNull null
+        val detailUrl = detailMatch.groupValues[1]
+        val rawId = detailMatch.groupValues[2]
+        val title = r34TitlePattern.find(card)?.groupValues?.get(1)?.trim()?.decodeHtmlBasic().orEmpty()
+            .ifEmpty { "Rule34Video $rawId" }
+        val duration = r34TimePattern.find(card)?.groupValues?.get(1)?.parseDurationSec()
+        val thumb = r34ThumbDataPattern.find(card)?.groupValues?.get(1)
+            ?: r34ThumbSrcPattern.find(card)?.groupValues?.get(1).orEmpty()
+        val views = r34ViewsPattern.find(card)?.groupValues?.get(1)?.parseAbbrevCount()
+        MediaItem(
+            id = "rule34video_$rawId".replace(fsUnsafe, "_").take(100),
+            url = detailUrl,
+            thumbnail = thumb,
+            title = title.take(200),
+            duration = duration,
+            pv = views,
+            favorite = null,
+            postedAt = "",
+            tweetUrl = detailUrl,
+            tweetAccount = "",
+            authorUrl = "",
+        )
+    }.distinctBy { it.id }
+    val nextPage = (page + 1).takeIf { items.isNotEmpty() }
+    return Rule34VideoPage(items = items, nextPage = nextPage)
+}
+
+internal fun parseRule34VideoDetail(raw: String): Pair<String, String>? {
+    val texts = r34VideoTextPattern.findAll(raw).associate {
+        it.groupValues[1].removeSuffix("_text") to (it.groupValues[2].toIntOrNull() ?: 0)
+    }
+    val urls = r34VideoUrlPattern.findAll(raw).map { match ->
+        val key = match.groupValues[1]
+        val url = match.groupValues[2]
+        val height = texts[key] ?: 0
+        height to url
+    }.toList()
+    if (urls.isEmpty()) return null
+    val best = urls.filter { it.first in 1..720 }.maxByOrNull { it.first }
+        ?: urls.maxByOrNull { it.first }
+        ?: return null
+    val artist = r34ArtistPattern.find(raw)?.groupValues?.get(1)?.trim()?.decodeHtmlBasic().orEmpty()
+    return best.second to artist
 }

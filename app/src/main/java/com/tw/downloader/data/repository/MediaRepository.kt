@@ -48,8 +48,9 @@ class MediaRepository(context: Context) {
     private var httpClient: OkHttpClient = buildClient(getProxyConfig())
     internal val twiClip = TwiClipClient(client = { httpClient })
     internal val twiIdol = TwiIdolClient(client = { httpClient })
-    internal val redGifs = RedGifsClient(client = { httpClient })
-    internal val fikFap = FikFapClient(client = { httpClient })
+    internal val iwara = IwaraClient(client = { httpClient })
+    internal val sfmCompile = SfmCompileClient(client = { httpClient })
+    internal val rule34Video = Rule34VideoClient(client = { httpClient })
 
     fun buildClient(proxyConfig: ProxyConfig = getProxyConfig(), timeoutSec: Long = 30L): OkHttpClient =
         buildClient(proxyConfig, timeoutSec, isolateTransport = false)

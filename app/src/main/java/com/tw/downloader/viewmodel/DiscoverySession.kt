@@ -21,8 +21,11 @@ internal class DiscoverySession(
     private val fetchClips: suspend (ClipBoard, Int, ClipSort) -> ClipPage,
     private val fetchIdols: suspend (IdolBoard, Int, String?, String?) -> IdolPage,
     private val resolveClipTweet: suspend (String) -> SourceLinks = { SourceLinks() },
-    private val fetchRedGifs: suspend (RedGifsBoard, Int, Int) -> RedGifsPage = { _, _, _ -> RedGifsPage(emptyList(), null) },
-    private val fetchFikFap: suspend (FikFapBoard, Int, String?) -> FikFapPage = { _, _, _ -> FikFapPage(emptyList(), null) },
+    private val fetchIwara: suspend (IwaraBoard, Int, Int) -> IwaraPage = { _, _, _ -> IwaraPage(emptyList(), null) },
+    private val resolveIwaraUrl: suspend (String) -> String? = { null },
+    private val fetchSfmCompile: suspend (SfmCompileBoard, Int) -> SfmCompilePage = { _, _ -> SfmCompilePage(emptyList(), null) },
+    private val fetchRule34Video: suspend (Rule34VideoBoard, Int) -> Rule34VideoPage = { _, _ -> Rule34VideoPage(emptyList(), null) },
+    private val resolveRule34Url: suspend (String) -> Pair<String, String>? = { null },
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private data class Cached<T>(val data: T, val created: Long)
@@ -30,12 +33,14 @@ internal class DiscoverySession(
 
     private val clipCache = mutableMapOf<Pair<ClipBoard, ClipSort>, Cached<ClipPage>>()
     private val idolCache = mutableMapOf<IdolBoard, Cached<IdolPage>>()
-    private val redGifsCache = mutableMapOf<RedGifsBoard, Cached<RedGifsPage>>()
-    private val fikFapCache = mutableMapOf<FikFapBoard, Cached<FikFapPage>>()
+    private val iwaraCache = mutableMapOf<IwaraBoard, Cached<IwaraPage>>()
+    private val sfmCache = mutableMapOf<SfmCompileBoard, Cached<SfmCompilePage>>()
+    private val r34Cache = mutableMapOf<Rule34VideoBoard, Cached<Rule34VideoPage>>()
     private var clipJob: Job? = null
     private var idolJob: Job? = null
-    private var redGifsJob: Job? = null
-    private var fikFapJob: Job? = null
+    private var iwaraJob: Job? = null
+    private var sfmJob: Job? = null
+    private var r34Job: Job? = null
     private var randomSeed = "1"
 
     var source by mutableStateOf(DiscoverySource.PEKTINO)
@@ -69,28 +74,40 @@ internal class DiscoverySession(
     var idolError by mutableStateOf("")
         private set
 
-    // RedGIFs state
-    var redGifsBoard by mutableStateOf(RedGifsBoard.POPULAR)
+    // Iwara state
+    var iwaraBoard by mutableStateOf(IwaraBoard.TRENDING)
         private set
-    var redGifsItems by mutableStateOf(emptyList<MediaItem>())
+    var iwaraItems by mutableStateOf(emptyList<MediaItem>())
         private set
-    var redGifsNextPage by mutableStateOf<Int?>(null)
+    var iwaraNextPage by mutableStateOf<Int?>(null)
         private set
-    var redGifsLoading by mutableStateOf(false)
+    var iwaraLoading by mutableStateOf(false)
         private set
-    var redGifsError by mutableStateOf("")
+    var iwaraError by mutableStateOf("")
         private set
 
-    // FikFap state
-    var fikFapBoard by mutableStateOf(FikFapBoard.TRENDING)
+    // SFMCompile state
+    var sfmBoard by mutableStateOf(SfmCompileBoard.LATEST)
         private set
-    var fikFapItems by mutableStateOf(emptyList<MediaItem>())
+    var sfmItems by mutableStateOf(emptyList<MediaItem>())
         private set
-    var fikFapNextAfterId by mutableStateOf<String?>(null)
+    var sfmNextPage by mutableStateOf<Int?>(null)
         private set
-    var fikFapLoading by mutableStateOf(false)
+    var sfmLoading by mutableStateOf(false)
         private set
-    var fikFapError by mutableStateOf("")
+    var sfmError by mutableStateOf("")
+        private set
+
+    // Rule34Video state
+    var r34Board by mutableStateOf(Rule34VideoBoard.LATEST)
+        private set
+    var r34Items by mutableStateOf(emptyList<MediaItem>())
+        private set
+    var r34NextPage by mutableStateOf<Int?>(null)
+        private set
+    var r34Loading by mutableStateOf(false)
+        private set
+    var r34Error by mutableStateOf("")
         private set
 
     var unavailable by mutableStateOf(emptySet<String>())
@@ -100,12 +117,14 @@ internal class DiscoverySession(
         if (source == next) return
         clipJob?.cancel()
         idolJob?.cancel()
-        redGifsJob?.cancel()
-        fikFapJob?.cancel()
+        iwaraJob?.cancel()
+        sfmJob?.cancel()
+        r34Job?.cancel()
         loading = false
         idolLoading = false
-        redGifsLoading = false
-        fikFapLoading = false
+        iwaraLoading = false
+        sfmLoading = false
+        r34Loading = false
         source = next
         if (accepted) loadCurrent()
     }
@@ -119,8 +138,9 @@ internal class DiscoverySession(
         when (source) {
             DiscoverySource.TWI_CLIP -> showClips(clipBoard, clipSort)
             DiscoverySource.TWI_IDOL -> showIdols(idolBoard)
-            DiscoverySource.REDGIFS -> showRedGifs(redGifsBoard)
-            DiscoverySource.FIKFAP -> showFikFap(fikFapBoard)
+            DiscoverySource.IWARA -> showIwara(iwaraBoard)
+            DiscoverySource.SFM_COMPILE -> showSfm(sfmBoard)
+            DiscoverySource.RULE34_VIDEO -> showR34(r34Board)
             DiscoverySource.PEKTINO -> Unit
         }
     }
@@ -130,19 +150,23 @@ internal class DiscoverySession(
         accepted = false
         clipCache.clear()
         idolCache.clear()
-        redGifsCache.clear()
-        fikFapCache.clear()
+        iwaraCache.clear()
+        sfmCache.clear()
+        r34Cache.clear()
         clips = null
         idols = emptyList()
         idolNextCursor = null
-        redGifsItems = emptyList()
-        redGifsNextPage = null
-        fikFapItems = emptyList()
-        fikFapNextAfterId = null
+        iwaraItems = emptyList()
+        iwaraNextPage = null
+        sfmItems = emptyList()
+        sfmNextPage = null
+        r34Items = emptyList()
+        r34NextPage = null
         error = ""
         idolError = ""
-        redGifsError = ""
-        fikFapError = ""
+        iwaraError = ""
+        sfmError = ""
+        r34Error = ""
         unavailable = emptySet()
         resolvingClipIds = emptySet()
     }
@@ -250,97 +274,143 @@ internal class DiscoverySession(
 
     fun findMediaItem(id: String, url: String): MediaItem? =
         idols.find { it.id == id && it.url == url }
-            ?: redGifsItems.find { it.id == id && it.url == url }
-            ?: fikFapItems.find { it.id == id && it.url == url }
+            ?: iwaraItems.find { it.id == id && it.url == url }
+            ?: sfmItems.find { it.id == id && it.url == url }
+            ?: r34Items.find { it.id == id && it.url == url }
             ?: clips?.items?.find { it.id == id && it.videoUrl == url }?.toMediaItem()
 
-    // ── RedGIFs ──
+    // ── Iwara ──
 
-    fun showRedGifs(board: RedGifsBoard) {
-        redGifsJob?.cancel()
-        redGifsLoading = false
-        redGifsError = ""
-        redGifsBoard = board
-        val cached = redGifsCache[board].fresh()
-        redGifsItems = cached?.items.orEmpty()
-        redGifsNextPage = cached?.nextPage
-        if (cached == null) loadRedGifs(refresh = true)
+    fun showIwara(board: IwaraBoard) {
+        iwaraJob?.cancel()
+        iwaraLoading = false
+        iwaraError = ""
+        iwaraBoard = board
+        val cached = iwaraCache[board].fresh()
+        iwaraItems = cached?.items.orEmpty()
+        iwaraNextPage = cached?.nextPage
+        if (cached == null) loadIwara(refresh = true)
     }
 
-    fun loadRedGifs(refresh: Boolean = false) {
-        if (redGifsLoading || !accepted || source != DiscoverySource.REDGIFS) return
-        val board = redGifsBoard
-        val resetting = refresh || redGifsItems.isEmpty()
-        val page = if (resetting) 1 else redGifsNextPage ?: return
-        redGifsLoading = true
-        redGifsError = ""
-        redGifsJob = scope.launch {
+    fun loadIwara(refresh: Boolean = false) {
+        if (iwaraLoading || !accepted || source != DiscoverySource.IWARA) return
+        val board = iwaraBoard
+        val resetting = refresh || iwaraItems.isEmpty()
+        val page = if (resetting) 0 else iwaraNextPage ?: return
+        iwaraLoading = true
+        iwaraError = ""
+        iwaraJob = scope.launch {
             try {
-                val result = fetchRedGifs(board, page, 30)
+                val result = fetchIwara(board, page, 32)
                 ensureActive()
-                val prior = if (resetting) emptyList() else redGifsItems
+                val prior = if (resetting) emptyList() else iwaraItems
                 val combined = (prior + result.items).distinctBy { it.id }
                 val next = result.nextPage?.takeIf { combined.size > prior.size }
-                redGifsItems = combined
-                redGifsNextPage = next
-                val created = if (resetting) now() else redGifsCache[board]?.created ?: now()
-                redGifsCache[board] = Cached(RedGifsPage(combined, next), created)
+                iwaraItems = combined
+                iwaraNextPage = next
+                val created = if (resetting) now() else iwaraCache[board]?.created ?: now()
+                iwaraCache[board] = Cached(IwaraPage(combined, next), created)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 ensureActive()
-                redGifsError = (e as? IOException)?.message?.takeIf { it.startsWith("RedGIFs") }
-                    ?: "RedGIFs 加载失败，请检查网络/代理或稍后重试"
+                iwaraError = (e as? IOException)?.message?.takeIf { it.startsWith("Iwara") }
+                    ?: "Iwara 加载失败，请检查网络/代理或稍后重试"
             } finally {
-                if (isActive) redGifsLoading = false
+                if (isActive) iwaraLoading = false
             }
         }
     }
 
-    // ── FikFap ──
+    suspend fun resolveIwaraPlayUrl(id: String): String? = resolveIwaraUrl(id)
 
-    fun showFikFap(board: FikFapBoard) {
-        fikFapJob?.cancel()
-        fikFapLoading = false
-        fikFapError = ""
-        fikFapBoard = board
-        val cached = if (board == FikFapBoard.RANDOM) null else fikFapCache[board].fresh()
-        fikFapItems = cached?.items.orEmpty()
-        fikFapNextAfterId = cached?.nextAfterId
-        if (cached == null) loadFikFap(refresh = true)
+    // ── SFMCompile ──
+
+    fun showSfm(board: SfmCompileBoard) {
+        sfmJob?.cancel()
+        sfmLoading = false
+        sfmError = ""
+        sfmBoard = board
+        val cached = sfmCache[board].fresh()
+        sfmItems = cached?.items.orEmpty()
+        sfmNextPage = cached?.nextPage
+        if (cached == null) loadSfm(refresh = true)
     }
 
-    fun loadFikFap(refresh: Boolean = false) {
-        if (fikFapLoading || !accepted || source != DiscoverySource.FIKFAP) return
-        val board = fikFapBoard
-        val resetting = refresh || board == FikFapBoard.RANDOM || fikFapItems.isEmpty()
-        val afterId = if (resetting) null else fikFapNextAfterId ?: return
-        fikFapLoading = true
-        fikFapError = ""
-        fikFapJob = scope.launch {
+    fun loadSfm(refresh: Boolean = false) {
+        if (sfmLoading || !accepted || source != DiscoverySource.SFM_COMPILE) return
+        val board = sfmBoard
+        val resetting = refresh || sfmItems.isEmpty()
+        val page = if (resetting) 1 else sfmNextPage ?: return
+        sfmLoading = true
+        sfmError = ""
+        sfmJob = scope.launch {
             try {
-                val result = fetchFikFap(board, 20, afterId)
+                val result = fetchSfmCompile(board, page)
                 ensureActive()
-                val prior = if (resetting) emptyList() else fikFapItems
+                val prior = if (resetting) emptyList() else sfmItems
                 val combined = (prior + result.items).distinctBy { it.id }
-                val next = result.nextAfterId?.takeIf { combined.size > prior.size }
-                fikFapItems = combined
-                fikFapNextAfterId = next
-                if (board != FikFapBoard.RANDOM) {
-                    val created = if (resetting) now() else fikFapCache[board]?.created ?: now()
-                    fikFapCache[board] = Cached(FikFapPage(combined, next), created)
-                }
+                val next = result.nextPage?.takeIf { combined.size > prior.size }
+                sfmItems = combined
+                sfmNextPage = next
+                val created = if (resetting) now() else sfmCache[board]?.created ?: now()
+                sfmCache[board] = Cached(SfmCompilePage(combined, next), created)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 ensureActive()
-                fikFapError = (e as? IOException)?.message?.takeIf { it.startsWith("FikFap") }
-                    ?: "FikFap 加载失败，请检查网络/代理或稍后重试"
+                sfmError = (e as? IOException)?.message?.takeIf { it.startsWith("SFMCompile") }
+                    ?: "SFMCompile 加载失败，请检查网络/代理或稍后重试"
             } finally {
-                if (isActive) fikFapLoading = false
+                if (isActive) sfmLoading = false
             }
         }
     }
+
+    // ── Rule34Video ──
+
+    fun showR34(board: Rule34VideoBoard) {
+        r34Job?.cancel()
+        r34Loading = false
+        r34Error = ""
+        r34Board = board
+        val cached = r34Cache[board].fresh()
+        r34Items = cached?.items.orEmpty()
+        r34NextPage = cached?.nextPage
+        if (cached == null) loadR34(refresh = true)
+    }
+
+    fun loadR34(refresh: Boolean = false) {
+        if (r34Loading || !accepted || source != DiscoverySource.RULE34_VIDEO) return
+        val board = r34Board
+        val resetting = refresh || r34Items.isEmpty()
+        val page = if (resetting) 1 else r34NextPage ?: return
+        r34Loading = true
+        r34Error = ""
+        r34Job = scope.launch {
+            try {
+                val result = fetchRule34Video(board, page)
+                ensureActive()
+                val prior = if (resetting) emptyList() else r34Items
+                val combined = (prior + result.items).distinctBy { it.id }
+                val next = result.nextPage?.takeIf { combined.size > prior.size }
+                r34Items = combined
+                r34NextPage = next
+                val created = if (resetting) now() else r34Cache[board]?.created ?: now()
+                r34Cache[board] = Cached(Rule34VideoPage(combined, next), created)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ensureActive()
+                r34Error = (e as? IOException)?.message?.takeIf { it.startsWith("Rule34Video") }
+                    ?: "Rule34Video 加载失败，请检查网络/代理或稍后重试"
+            } finally {
+                if (isActive) r34Loading = false
+            }
+        }
+    }
+
+    suspend fun resolveRule34PlayUrl(detailUrl: String): Pair<String, String>? = resolveRule34Url(detailUrl)
 
     fun enrichEntry(entry: VideoEntry): VideoEntry {
         val clip = findClip(entry.id, entry.src)

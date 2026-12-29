@@ -87,14 +87,6 @@ class TwApp : Application(), ImageLoaderFactory {
 
         val okHttpClient = OkHttpClient.Builder()
             .proxySelector(proxySelector)
-            .addNetworkInterceptor { chain ->
-                val req = chain.request()
-                val referer = com.tw.downloader.data.repository.FikFapMediaHeaders.refererFor(req.url.host)
-                val next = if (referer != null && req.header("Referer") == null) {
-                    req.newBuilder().header("Referer", referer).build()
-                } else req
-                chain.proceed(next)
-            }
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .build()

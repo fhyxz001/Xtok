@@ -19,9 +19,7 @@ class DiscoverySourcesTest {
                 DiscoverySource.PEKTINO,
                 DiscoverySource.TWI_IDOL,
                 DiscoverySource.TWI_CLIP,
-                DiscoverySource.IWARA,
                 DiscoverySource.SFM_COMPILE,
-                DiscoverySource.RULE34_VIDEO,
             ),
             DiscoverySource.entries,
         )

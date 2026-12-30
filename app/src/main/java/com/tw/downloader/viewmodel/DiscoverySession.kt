@@ -21,11 +21,7 @@ internal class DiscoverySession(
     private val fetchClips: suspend (ClipBoard, Int, ClipSort) -> ClipPage,
     private val fetchIdols: suspend (IdolBoard, Int, String?, String?) -> IdolPage,
     private val resolveClipTweet: suspend (String) -> SourceLinks = { SourceLinks() },
-    private val fetchIwara: suspend (IwaraBoard, Int, Int) -> IwaraPage = { _, _, _ -> IwaraPage(emptyList(), null) },
-    private val resolveIwaraUrl: suspend (String) -> String? = { null },
     private val fetchSfmCompile: suspend (SfmCompileBoard, Int) -> SfmCompilePage = { _, _ -> SfmCompilePage(emptyList(), null) },
-    private val fetchRule34Video: suspend (Rule34VideoBoard, Int) -> Rule34VideoPage = { _, _ -> Rule34VideoPage(emptyList(), null) },
-    private val resolveRule34Url: suspend (String) -> Pair<String, String>? = { null },
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private data class Cached<T>(val data: T, val created: Long)
@@ -33,14 +29,10 @@ internal class DiscoverySession(
 
     private val clipCache = mutableMapOf<Pair<ClipBoard, ClipSort>, Cached<ClipPage>>()
     private val idolCache = mutableMapOf<IdolBoard, Cached<IdolPage>>()
-    private val iwaraCache = mutableMapOf<IwaraBoard, Cached<IwaraPage>>()
     private val sfmCache = mutableMapOf<SfmCompileBoard, Cached<SfmCompilePage>>()
-    private val r34Cache = mutableMapOf<Rule34VideoBoard, Cached<Rule34VideoPage>>()
     private var clipJob: Job? = null
     private var idolJob: Job? = null
-    private var iwaraJob: Job? = null
     private var sfmJob: Job? = null
-    private var r34Job: Job? = null
     private var randomSeed = "1"
 
     var source by mutableStateOf(DiscoverySource.PEKTINO)
@@ -74,18 +66,6 @@ internal class DiscoverySession(
     var idolError by mutableStateOf("")
         private set
 
-    // Iwara state
-    var iwaraBoard by mutableStateOf(IwaraBoard.TRENDING)
-        private set
-    var iwaraItems by mutableStateOf(emptyList<MediaItem>())
-        private set
-    var iwaraNextPage by mutableStateOf<Int?>(null)
-        private set
-    var iwaraLoading by mutableStateOf(false)
-        private set
-    var iwaraError by mutableStateOf("")
-        private set
-
     // SFMCompile state
     var sfmBoard by mutableStateOf(SfmCompileBoard.LATEST)
         private set
@@ -98,18 +78,6 @@ internal class DiscoverySession(
     var sfmError by mutableStateOf("")
         private set
 
-    // Rule34Video state
-    var r34Board by mutableStateOf(Rule34VideoBoard.LATEST)
-        private set
-    var r34Items by mutableStateOf(emptyList<MediaItem>())
-        private set
-    var r34NextPage by mutableStateOf<Int?>(null)
-        private set
-    var r34Loading by mutableStateOf(false)
-        private set
-    var r34Error by mutableStateOf("")
-        private set
-
     var unavailable by mutableStateOf(emptySet<String>())
         private set
 
@@ -117,14 +85,10 @@ internal class DiscoverySession(
         if (source == next) return
         clipJob?.cancel()
         idolJob?.cancel()
-        iwaraJob?.cancel()
         sfmJob?.cancel()
-        r34Job?.cancel()
         loading = false
         idolLoading = false
-        iwaraLoading = false
         sfmLoading = false
-        r34Loading = false
         source = next
         if (accepted) loadCurrent()
     }
@@ -138,9 +102,7 @@ internal class DiscoverySession(
         when (source) {
             DiscoverySource.TWI_CLIP -> showClips(clipBoard, clipSort)
             DiscoverySource.TWI_IDOL -> showIdols(idolBoard)
-            DiscoverySource.IWARA -> showIwara(iwaraBoard)
             DiscoverySource.SFM_COMPILE -> showSfm(sfmBoard)
-            DiscoverySource.RULE34_VIDEO -> showR34(r34Board)
             DiscoverySource.PEKTINO -> Unit
         }
     }
@@ -149,23 +111,15 @@ internal class DiscoverySession(
         select(DiscoverySource.PEKTINO)
         clipCache.clear()
         idolCache.clear()
-        iwaraCache.clear()
         sfmCache.clear()
-        r34Cache.clear()
         clips = null
         idols = emptyList()
         idolNextCursor = null
-        iwaraItems = emptyList()
-        iwaraNextPage = null
         sfmItems = emptyList()
         sfmNextPage = null
-        r34Items = emptyList()
-        r34NextPage = null
         error = ""
         idolError = ""
-        iwaraError = ""
         sfmError = ""
-        r34Error = ""
         unavailable = emptySet()
         resolvingClipIds = emptySet()
     }
@@ -273,55 +227,8 @@ internal class DiscoverySession(
 
     fun findMediaItem(id: String, url: String): MediaItem? =
         idols.find { it.id == id && it.url == url }
-            ?: iwaraItems.find { it.id == id && it.url == url }
             ?: sfmItems.find { it.id == id && it.url == url }
-            ?: r34Items.find { it.id == id && it.url == url }
             ?: clips?.items?.find { it.id == id && it.videoUrl == url }?.toMediaItem()
-
-    // ── Iwara ──
-
-    fun showIwara(board: IwaraBoard) {
-        iwaraJob?.cancel()
-        iwaraLoading = false
-        iwaraError = ""
-        iwaraBoard = board
-        val cached = iwaraCache[board].fresh()
-        iwaraItems = cached?.items.orEmpty()
-        iwaraNextPage = cached?.nextPage
-        if (cached == null) loadIwara(refresh = true)
-    }
-
-    fun loadIwara(refresh: Boolean = false) {
-        if (iwaraLoading || !accepted || source != DiscoverySource.IWARA) return
-        val board = iwaraBoard
-        val resetting = refresh || iwaraItems.isEmpty()
-        val page = if (resetting) 0 else iwaraNextPage ?: return
-        iwaraLoading = true
-        iwaraError = ""
-        iwaraJob = scope.launch {
-            try {
-                val result = fetchIwara(board, page, 32)
-                ensureActive()
-                val prior = if (resetting) emptyList() else iwaraItems
-                val combined = (prior + result.items).distinctBy { it.id }
-                val next = result.nextPage?.takeIf { combined.size > prior.size }
-                iwaraItems = combined
-                iwaraNextPage = next
-                val created = if (resetting) now() else iwaraCache[board]?.created ?: now()
-                iwaraCache[board] = Cached(IwaraPage(combined, next), created)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                ensureActive()
-                iwaraError = (e as? IOException)?.message?.takeIf { it.startsWith("Iwara") }
-                    ?: "Iwara 加载失败，请检查网络/代理或稍后重试"
-            } finally {
-                if (isActive) iwaraLoading = false
-            }
-        }
-    }
-
-    suspend fun resolveIwaraPlayUrl(id: String): String? = resolveIwaraUrl(id)
 
     // ── SFMCompile ──
 
@@ -365,51 +272,6 @@ internal class DiscoverySession(
             }
         }
     }
-
-    // ── Rule34Video ──
-
-    fun showR34(board: Rule34VideoBoard) {
-        r34Job?.cancel()
-        r34Loading = false
-        r34Error = ""
-        r34Board = board
-        val cached = r34Cache[board].fresh()
-        r34Items = cached?.items.orEmpty()
-        r34NextPage = cached?.nextPage
-        if (cached == null) loadR34(refresh = true)
-    }
-
-    fun loadR34(refresh: Boolean = false) {
-        if (r34Loading || !accepted || source != DiscoverySource.RULE34_VIDEO) return
-        val board = r34Board
-        val resetting = refresh || r34Items.isEmpty()
-        val page = if (resetting) 1 else r34NextPage ?: return
-        r34Loading = true
-        r34Error = ""
-        r34Job = scope.launch {
-            try {
-                val result = fetchRule34Video(board, page)
-                ensureActive()
-                val prior = if (resetting) emptyList() else r34Items
-                val combined = (prior + result.items).distinctBy { it.id }
-                val next = result.nextPage?.takeIf { combined.size > prior.size }
-                r34Items = combined
-                r34NextPage = next
-                val created = if (resetting) now() else r34Cache[board]?.created ?: now()
-                r34Cache[board] = Cached(Rule34VideoPage(combined, next), created)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                ensureActive()
-                r34Error = (e as? IOException)?.message?.takeIf { it.startsWith("Rule34Video") }
-                    ?: "Rule34Video 加载失败，请检查网络/代理或稍后重试"
-            } finally {
-                if (isActive) r34Loading = false
-            }
-        }
-    }
-
-    suspend fun resolveRule34PlayUrl(detailUrl: String): Pair<String, String>? = resolveRule34Url(detailUrl)
 
     fun enrichEntry(entry: VideoEntry): VideoEntry {
         val clip = findClip(entry.id, entry.src)

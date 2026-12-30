@@ -95,17 +95,13 @@ internal fun AlternativeSources(
         val boardUrl = when (source) {
             DiscoverySource.TWI_IDOL -> session.idolBoard.webUrl
             DiscoverySource.TWI_CLIP -> session.clipBoard.url
-            DiscoverySource.IWARA -> session.iwaraBoard.webUrl
             DiscoverySource.SFM_COMPILE -> session.sfmBoard.webUrl
-            DiscoverySource.RULE34_VIDEO -> session.r34Board.webUrl
             DiscoverySource.PEKTINO -> ""
         }
         val note = when (source) {
             DiscoverySource.TWI_IDOL -> "TwiIdol 日本偶像/写真垂直补充池，列表直含 mp4；站内下载/点赞计数不冒充 X 原生播放/点赞数，播放就绪后自动回填时长。"
             DiscoverySource.TWI_CLIP -> "TwiClip 多上游聚合池，点击卡片按需 302 跳转至 video.twimg.com 播放；≈ 表示估算点赞，原帖链接在菜单内按需查询。"
-            DiscoverySource.IWARA -> "Iwara 3D/MMD 创作者源头站（apiq.iwara.tv），横屏 16:9；点击播放时在本机现算 X-Version 签名解析直链（不落盘）。"
             DiscoverySource.SFM_COMPILE -> "SFMCompile（sfmcompile.club）WordPress HTML 解析，每页 8 条，列表页直含自托管 mp4 链接；前置 Sucuri，请勿频繁刷新。"
-            DiscoverySource.RULE34_VIDEO -> "Rule34Video KVS 风格异步 HTML 列表，点击播放时本机懒解析详情页 flashvars 获取绑定 IP 的 mp4 直链（缓存 ≤2h）。"
             DiscoverySource.PEKTINO -> ""
         }
         ActionSheet("${source.label} 说明", { showInfo = false }) {
@@ -134,18 +130,14 @@ internal fun AlternativeSources(
                 val busy = when (source) {
                     DiscoverySource.TWI_IDOL -> session.idolLoading
                     DiscoverySource.TWI_CLIP -> session.loading
-                    DiscoverySource.IWARA -> session.iwaraLoading
                     DiscoverySource.SFM_COMPILE -> session.sfmLoading
-                    DiscoverySource.RULE34_VIDEO -> session.r34Loading
                     DiscoverySource.PEKTINO -> false
                 }
                 ToolButton(Icons.Rounded.Refresh, "刷新", enabled = !busy) {
                     when (source) {
                         DiscoverySource.TWI_IDOL -> session.loadIdols(refresh = true)
                         DiscoverySource.TWI_CLIP -> session.loadClips(refresh = true)
-                        DiscoverySource.IWARA -> session.loadIwara(refresh = true)
                         DiscoverySource.SFM_COMPILE -> session.loadSfm(refresh = true)
-                        DiscoverySource.RULE34_VIDEO -> session.loadR34(refresh = true)
                         DiscoverySource.PEKTINO -> Unit
                     }
                 }
@@ -170,18 +162,6 @@ internal fun AlternativeSources(
         } else when (source) {
             DiscoverySource.TWI_IDOL -> IdolRanking(vm, play)
             DiscoverySource.TWI_CLIP -> ClipRanking(vm, play)
-            DiscoverySource.IWARA -> SimpleMediaFeed(
-                vm = vm,
-                tabs = IwaraBoard.entries.map { it.label },
-                selectedTab = session.iwaraBoard.ordinal,
-                onSelectTab = { index -> session.showIwara(IwaraBoard.entries[index]) },
-                rawItems = session.iwaraItems,
-                loading = session.iwaraLoading,
-                error = session.iwaraError,
-                hasMore = session.iwaraNextPage != null,
-                onLoad = { refresh -> session.loadIwara(refresh) },
-                play = play,
-            )
             DiscoverySource.SFM_COMPILE -> SimpleMediaFeed(
                 vm = vm,
                 tabs = SfmCompileBoard.entries.map { it.label },
@@ -192,18 +172,6 @@ internal fun AlternativeSources(
                 error = session.sfmError,
                 hasMore = session.sfmNextPage != null,
                 onLoad = { refresh -> session.loadSfm(refresh) },
-                play = play,
-            )
-            DiscoverySource.RULE34_VIDEO -> SimpleMediaFeed(
-                vm = vm,
-                tabs = Rule34VideoBoard.entries.map { it.label },
-                selectedTab = session.r34Board.ordinal,
-                onSelectTab = { index -> session.showR34(Rule34VideoBoard.entries[index]) },
-                rawItems = session.r34Items,
-                loading = session.r34Loading,
-                error = session.r34Error,
-                hasMore = session.r34NextPage != null,
-                onLoad = { refresh -> session.loadR34(refresh) },
                 play = play,
             )
             DiscoverySource.PEKTINO -> Unit

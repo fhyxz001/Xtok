@@ -52,6 +52,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import com.tw.downloader.data.download.XTOK_NAS_SOURCE
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -154,8 +156,12 @@ internal fun PlayerScreen(
     val playbackClient = remember(vm.proxyConfig) { vm.repo.getPlaybackClient() }
     // A mixed queue may change transport on every swipe. Never reuse an authenticated NAS
     // factory for a public URL or even for another NAS connection.
-    val playbackFactory = remember(entry.isNas, entry.nasSourceKey, nasConnections, privateMode) {
-        if (!entry.isNas) null else nasConnections.firstOrNull { it.sourceKey() == entry.nasSourceKey && !it.needsPassword }
+    val hosted = entry.provider == XTOK_NAS_SOURCE
+    val hostedFactory = remember(entry.src, entry.id, hosted, vm.nasDownloads.connectionVersion) {
+        if (hosted) vm.nasDownloads.playbackClient(entry)?.let { OkHttpDataSource.Factory(it) } else null
+    }
+    val playbackFactory = remember(entry.isNas, entry.nasSourceKey, nasConnections, privateMode, hostedFactory) {
+        if (hostedFactory != null) hostedFactory else if (!entry.isNas) null else nasConnections.firstOrNull { it.sourceKey() == entry.nasSourceKey && !it.needsPassword }
             ?.let { NasPlayback.createDataSourceFactory(context, it, privateMode) }
     }
     val exoPlayer = remember(playbackClient, playbackFactory, privateMode) {
@@ -391,7 +397,11 @@ internal fun PlayerScreen(
                 error = "原 NAS 连接不可用，请检查连接或密码"
                 return@LaunchedEffect
             }
-            offline ?: request.resolve(entry, vm::localSource)
+            if (hosted && hostedFactory == null) {
+                error = "NAS 下载连接已变更，请从下载中心重新打开"
+                return@LaunchedEffect
+            }
+            if (hosted) entry.src else offline ?: request.resolve(entry, vm::localSource)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -411,7 +421,7 @@ internal fun PlayerScreen(
         exoPlayer.playWhenReady = visible && requested && panel == null && !homePaused
         canRestart = resume > 0 && request.positionMs == null
         resumeHint = listOfNotNull(
-            if (uri != entry.src) "本地播放" else if (privateMode) "无痕播放" else null,
+            if (hosted) "NAS 播放" else if (uri != entry.src) "本地播放" else if (privateMode) "无痕播放" else null,
             if (canRestart) "已续播至 " + FormatUtils.fmtDurationMs(resume) else null,
         ).joinToString(" · ")
     }
@@ -436,7 +446,7 @@ internal fun PlayerScreen(
     LaunchedEffect(entry.src, videos.size, visible, panel, rendered, scrolling, buffering, error, nextPage, homePaused) {
         vm.stopPrefetch()
         if (!visible || panel != null || homePaused || scrolling || buffering || rendered != entry.likeKey || error.isNotEmpty() ||
-            privateMode || entry.isLocal || (entry.isNas && playingDownload)) return@LaunchedEffect
+            privateMode || hosted || entry.isLocal || (entry.isNas && playingDownload)) return@LaunchedEffect
         delay(450)
         val indices = listOfNotNull(nextPage) + (page + 1..page + 4)
         val neighbors = indices.distinct().filter { it != page }.mapNotNull { videos.getOrNull(it) }

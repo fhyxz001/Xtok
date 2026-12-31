@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tw.downloader.data.model.LocalMediaItem
+import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.model.HistoryRecord
 import com.tw.downloader.data.model.VideoStatus
 import com.tw.downloader.viewmodel.DownloadTab
@@ -32,7 +33,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Unit) {
+internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Unit,
+                            playNasDownload: (VideoEntry) -> Unit) {
+    if (vm.nasDownloadTab) {
+        NasRemoteDownloadScreen(vm.nasDownloads, { vm.nasDownloadTab = false }, playNasDownload)
+        return
+    }
     val queue = vm.downloads
     val failed = queue.tasks.filter { it.failure.isNotEmpty() }
     val pending = queue.tasks.filter { it.failure.isEmpty() }
@@ -46,6 +52,7 @@ internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Un
         PageHeader("下载中心") {
             ToolButton(Icons.Rounded.Settings, "下载设置") { settings = true }
         }
+        SectionTabs(listOf("手机", "NAS"), 0) { if (it == 1) vm.nasDownloadTab = true }
         SectionTabs(listOf("任务 ${pending.size}", "已完成 ${completed.size}", "失败 ${failed.size}", "已删除"), tab.ordinal) {
             vm.downloadTab = DownloadTab.entries[it]
             vm.downloadFocus = null

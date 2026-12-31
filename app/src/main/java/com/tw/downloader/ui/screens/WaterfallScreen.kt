@@ -32,6 +32,7 @@ import com.tw.downloader.data.repository.DiscoverySource
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
+import com.tw.downloader.viewmodel.DownloadStage
 import com.tw.downloader.viewmodel.FeedFilters
 import com.tw.downloader.viewmodel.WaterfallViewModel
 import kotlinx.coroutines.launch
@@ -266,7 +267,15 @@ internal fun FeedMenu(vm: WaterfallViewModel, item: MediaItem, idol: Boolean = f
     val context = LocalContext.current
     ActionSheet(item.title.ifBlank { item.id }, dismiss) {
         val download = vm.downloadState(item.id, item.urlCd)
-        ActionRow(download.stage.icon, download.stage.action) { vm.downloadSingle(item.toVideoEntry()); dismiss() }
+        val entry = item.toVideoEntry()
+        val onNas = com.tw.downloader.data.download.canDownloadOnNas(entry)
+        ActionRow(download.stage.icon, if (onNas && download.stage == DownloadStage.NEW) "下载到手机" else download.stage.action) {
+            vm.downloadToPhone(entry); dismiss()
+        }
+        if (onNas) ActionRow(Icons.Rounded.CloudDownload, "下载到 NAS") {
+            if (vm.nasDownloads.address.isBlank()) vm.showNasDownloads() else vm.downloadOnNas(entry)
+            dismiss()
+        }
         if (!idol) ActionRow(Icons.Rounded.Checklist, "批量选择") { vm.toggleSelect(item.id); dismiss() }
         if (item.tweetAccount.isNotBlank()) {
             if (!idol) ActionRow(Icons.Rounded.PersonSearch, "只看 @${item.tweetAccount}") {

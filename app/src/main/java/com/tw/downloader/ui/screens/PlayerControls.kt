@@ -45,7 +45,7 @@ internal fun PlayerControls(
     onLock: () -> Unit, homeHeader: (@Composable () -> Unit)? = null,
 ) {
     val liked = vm.likes.isLiked(entry)
-    val remote = !entry.isLocal && !entry.isNas
+    val remote = !entry.isLocal && !entry.isNas && entry.provider != com.tw.downloader.data.download.XTOK_NAS_SOURCE
     val transfer = if (remote) vm.downloadProgress(entry.id) else null
     val muted = vm.playerPrefs.muted
     Box(Modifier.fillMaxSize()) {
@@ -95,7 +95,9 @@ internal fun PlayerControls(
                 }
                 if (remote) {
                     val state = vm.downloadState(entry.id, entry.urlCd)
-                    ToolButton(state.stage.icon, state.stage.action, PureWhite) { vm.downloadSingle(entry) }
+                    if (vm.prefersNas(entry)) ToolButton(Icons.Rounded.CloudDownload, "下载到 NAS", PureWhite) {
+                        vm.downloadOnNas(entry)
+                    } else ToolButton(state.stage.icon, state.stage.action, PureWhite) { vm.downloadSingle(entry) }
                 }
             }
             key(entry.src) { Timeline(player, entry, playing, landscape, onPlay, onRotate) }
@@ -185,6 +187,15 @@ internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode
     val item = if (entry.isLocal || entry.isNas) null else vm.findOnline(entry)
     val clip = if (entry.isLocal || entry.isNas) null else vm.discovery.findClip(entry.id, entry.src)
     ActionSheet(entry.title.ifBlank { entry.id }, onClose) {
+        if (com.tw.downloader.data.download.canDownloadOnNas(entry)) {
+            ActionRow(Icons.Rounded.CloudDownload, "下载到 NAS") {
+                if (vm.nasDownloads.address.isBlank()) vm.showNasDownloads() else vm.downloadOnNas(entry)
+                onClose()
+            }
+            if (vm.prefersNas(entry)) ActionRow(Icons.Rounded.FileDownload, "下载到手机") {
+                vm.downloadToPhone(entry); onClose()
+            }
+        }
         if (item != null && !item.downloaded) ActionRow(Icons.Rounded.VisibilityOff, if (item.ignored) "恢复显示" else "不感兴趣") {
             vm.toggleIgnore(item); onClose(); if (!item.ignored) onSkip()
         }

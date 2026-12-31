@@ -60,7 +60,7 @@ internal fun BoxScope.ShortVideoControls(
         if (android.os.Build.VERSION.SDK_INT < 33) vm.showToast("已复制")
     }
     val handle = entry.tweetAccount.trimStart('@')
-    val remote = !entry.isLocal && !entry.isNas
+    val remote = !entry.isLocal && !entry.isNas && entry.provider != com.tw.downloader.data.download.XTOK_NAS_SOURCE
     val liked = vm.likes.isLiked(entry)
     val post = FormatUtils.safeHttpUrl(entry.tweetUrl)
     val share = post ?: entry.src.takeIf {
@@ -161,7 +161,9 @@ internal fun BoxScope.ShortVideoControls(
                     DownloadStage.FAILED -> Gold
                     else -> PureWhite
                 }
-                RailButton(download.stage.icon, download.stage.action, download.label, tint) { vm.downloadSingle(entry) }
+                if (vm.prefersNas(entry)) RailButton(Icons.Rounded.CloudDownload, "下载到 NAS", "到 NAS") {
+                    vm.downloadOnNas(entry)
+                } else RailButton(download.stage.icon, download.stage.action, download.label, tint) { vm.downloadSingle(entry) }
             }
             if (share != null) RailButton(ImageVector.vectorResource(R.drawable.ic_send), "分享视频链接", "分享", onCopy = { copyText(share) }) {
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, share)

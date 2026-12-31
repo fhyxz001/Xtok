@@ -492,6 +492,7 @@ class MediaRepository(context: Context) {
             tweetAccount = links.tweetAccount,
             authorUrl = links.authorUrl,
             urlCd = urlCd,
+            provider = "pektino",
         )
     }
 

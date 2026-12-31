@@ -372,7 +372,9 @@ fun TwNavGraph(navController: NavHostController) {
                 }
 
                 composable(Routes.DOWNLOADS, enterTransition = { tabEnter }, exitTransition = { tabExit },
-                    popEnterTransition = { tabEnter }) { DownloadScreen(vm, ::playFile) }
+                    popEnterTransition = { tabEnter }) {
+                        DownloadScreen(vm, ::playFile, { video -> openPlayer(PlaybackQueue.Saved(listOf(video), 0)) })
+                    }
                 composable(Routes.DUPLICATES) { DuplicatesScreen(vm, ::back, ::playFile) }
                 composable(Routes.PREFERENCES) { ContentPreferences(vm, ::back) }
                 composable(Routes.SEARCH) {

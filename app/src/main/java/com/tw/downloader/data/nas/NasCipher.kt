@@ -11,12 +11,14 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** The cipher chooses a fresh IV. Endpoint and account binding prevents swapping two saved credentials. */
 internal class NasCipher(private val key: () -> SecretKey = ::deviceKey) {
-    fun encrypt(connection: NasConnection): String {
+    fun encrypt(connection: NasConnection): String = encryptSecret(connection.sourceKey(), connection.password)
+
+    fun encryptSecret(binding: String, secret: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
-        cipher.updateAAD(connection.sourceKey().encodeToByteArray())
+        cipher.updateAAD(binding.encodeToByteArray())
         check(cipher.iv.size == 12)
-        val bytes = connection.password.encodeToByteArray()
+        val bytes = secret.encodeToByteArray()
         return try {
             Base64.getEncoder().encodeToString(cipher.iv + cipher.doFinal(bytes))
         } finally {
@@ -24,12 +26,14 @@ internal class NasCipher(private val key: () -> SecretKey = ::deviceKey) {
         }
     }
 
-    fun decrypt(connection: NasConnection, encoded: String): String {
+    fun decrypt(connection: NasConnection, encoded: String): String = decryptSecret(connection.sourceKey(), encoded)
+
+    fun decryptSecret(binding: String, encoded: String): String {
         val bytes = Base64.getDecoder().decode(encoded)
         require(bytes.size >= 28)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, 12))
-        cipher.updateAAD(connection.sourceKey().encodeToByteArray())
+        cipher.updateAAD(binding.encodeToByteArray())
         val clear = cipher.doFinal(bytes, 12, bytes.size - 12)
         return try { clear.decodeToString() } finally { clear.fill(0) }
     }

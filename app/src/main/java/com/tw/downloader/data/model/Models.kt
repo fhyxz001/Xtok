@@ -130,6 +130,7 @@ data class MediaItem(
     val deletedBefore: Boolean = false,
     val ignored: Boolean = false,
     val authorRelation: AuthorRelation = AuthorRelation.NONE,
+    val provider: String = "",
 )
 
 data class WaterfallPage(
@@ -232,6 +233,7 @@ data class VideoEntry(
     val hasDownloadRecord: Boolean = false,
     val nasSourceKey: String = "",
     val nasPath: String = "",
+    val provider: String = "",
 ) {
     // Downloads share the online video's like; unrelated files can have identical names.
     val likeKey: String get() = when {
@@ -247,7 +249,7 @@ data class LikeRecord(val video: VideoEntry, val likedAt: Long)
 fun MediaItem.toVideoEntry() = VideoEntry(
     id = id, src = url, poster = thumbnail, title = title, pv = pv, favorite = favorite,
     commentCount = commentCount, durationSec = duration, postedAt = postedAt, tweetUrl = tweetUrl,
-    tweetAccount = tweetAccount, authorUrl = authorUrl, urlCd = urlCd,
+    tweetAccount = tweetAccount, authorUrl = authorUrl, urlCd = urlCd, provider = provider,
 )
 
 fun LocalMediaItem.toVideoEntry(thumb: String = "") = VideoEntry(

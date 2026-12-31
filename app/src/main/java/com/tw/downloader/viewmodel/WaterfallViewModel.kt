@@ -67,6 +67,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     internal val catalog = tw.catalog
     internal val center = tw.downloadCenter
     internal val downloads = center.queue
+    internal val nasDownloads = com.tw.downloader.data.download.NasDownloadClient(app)
     var localFolder by mutableStateOf<String?>(null)
         private set
     var unavailableFolders by mutableStateOf(emptySet<String>())
@@ -184,8 +185,10 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     private val downloadStore = DownloadStore(app, repo)
     internal var downloadTab by mutableStateOf(DownloadTab.TASKS)
     internal var openDownloads by mutableStateOf(false)
+    internal var nasDownloadTab by mutableStateOf(false)
     internal var downloadFocus by mutableStateOf<String?>(null)
     internal fun showDownloads(tab: DownloadTab, id: String? = null) {
+        nasDownloadTab = false
         downloadTab = tab
         downloadFocus = id
         openDownloads = true
@@ -696,7 +699,37 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         clearSelection()
     }
 
+    internal fun showNasDownloads() {
+        nasDownloadTab = true
+        openDownloads = true
+    }
+
+    internal fun prefersNas(entry: VideoEntry) = nasDownloads.preferred &&
+        com.tw.downloader.data.download.canDownloadOnNas(entry)
+
+    internal fun downloadOnNas(entry: VideoEntry) {
+        viewModelScope.launch {
+            try {
+                val task = nasDownloads.submit(entry) ?: return@launch
+                if (notice?.label != "撤销") notice = ActionNotice(
+                    when (task.status) {
+                        "success" -> "NAS 上已有此视频"
+                        "failed" -> "NAS 下载失败：${task.error}"
+                        else -> "已交给 NAS 下载"
+                    }, "查看", ::showNasDownloads)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(nasDownloads.userMessage(e))
+            }
+        }
+    }
+
     fun downloadSingle(entry: VideoEntry) {
+        if (prefersNas(entry)) downloadOnNas(entry) else downloadToPhone(entry)
+    }
+
+    internal fun downloadToPhone(entry: VideoEntry) {
         if (isDownloaded(entry.id, entry.urlCd)) {
             val record = completedDownloads.firstOrNull { it.id == entry.id ||
                 (entry.urlCd.isNotBlank() && (it.urlCd == entry.urlCd || it.id == entry.urlCd)) }

@@ -213,7 +213,6 @@ internal fun rememberDownloadHighlight(id: String?, index: Int, state: LazyListS
 internal fun FolderSheet(vm: WaterfallViewModel, downloadSettings: Boolean, dismiss: () -> Unit) {
     val folders = vm.folders
     var removing by remember { mutableStateOf<String?>(null) }
-    var advanced by rememberSaveable { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) vm.addFolder(uri, downloadSettings)
     }
@@ -226,7 +225,9 @@ internal fun FolderSheet(vm: WaterfallViewModel, downloadSettings: Boolean, dism
     ActionSheet(if (downloadSettings) "下载设置" else "本地文件夹", dismiss) {
         if (downloadSettings) {
             val center = vm.center
-            SettingSwitch(Icons.Rounded.Wifi, "仅 Wi-Fi 下载", center.wifiOnly) { center.configure(wifi = it) }
+            SettingSwitch(Icons.Rounded.Wifi, "仅 Wi-Fi 时下载和预加载", center.wifiOnly) {
+                center.configure(wifi = it); vm.updatePlayerPrefs(vm.playerPrefs.copy(wifiOnly = it))
+            }
         } else ActionRow(Icons.Rounded.VideoLibrary, "全部视频", detail = "${vm.localItems.size} 个") { vm.filterFolder(null); dismiss() }
         Text(if (downloadSettings) "保存位置 · 仅对新任务生效" else "仅扫描所选文件夹内的视频，不含子目录",
             Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -244,11 +245,6 @@ internal fun FolderSheet(vm: WaterfallViewModel, downloadSettings: Boolean, dism
             }
         }
         ActionRow(Icons.Rounded.CreateNewFolder, if (downloadSettings) "选择其他保存目录" else "添加或重新授权文件夹", ActionInk) { picker.launch(null) }
-        if (downloadSettings) {
-            ActionRow(if (advanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, "高级下载选项",
-                detail = if (advanced) "收起" else "并发与重试") { advanced = !advanced }
-            if (advanced) DownloadAdvancedOptions(vm)
-        }
     }
     removing?.let { key ->
         AlertDialog(onDismissRequest = { removing = null }, title = { Text("移除文件夹？") },
@@ -258,20 +254,6 @@ internal fun FolderSheet(vm: WaterfallViewModel, downloadSettings: Boolean, dism
     }
 }
 
-@Composable
-private fun DownloadAdvancedOptions(vm: WaterfallViewModel) {
-    val center = vm.center
-    val queue = center.queue
-    @Composable fun choices(title: String, range: IntRange, value: Int, select: (Int) -> Unit) {
-        Text(title, modifier = Modifier.padding(start = 20.dp, top = 8.dp), color = TextSecondary,
-            style = MaterialTheme.typography.bodyMedium)
-        LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(range.toList()) { n -> FilterChipPill(if (n == 0) "不重试" else n.toString(), n == value) { select(n) } }
-        }
-    }
-    choices("同时下载任务数", 1..4, queue.concurrency) { center.configure(limit = it) }
-    choices("网络失败自动重试次数", 0..3, queue.retries) { center.configure(retries = it) }
-}
 
 @Composable
 internal fun DuplicatesScreen(vm: WaterfallViewModel, back: () -> Unit, play: (LocalMediaItem) -> Unit) {

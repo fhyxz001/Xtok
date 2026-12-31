@@ -31,7 +31,7 @@ internal class DownloadCenter(app: TwApp) {
     }
     var wifiOnly by mutableStateOf(prefs.getBoolean("wifi", false))
         private set
-    init { queue.configure(prefs.getInt("limit", 2), prefs.getInt("retries", 2)) }
+    init { queue.configure(2, 2) }
 
     fun configure(limit: Int = queue.concurrency, retries: Int = queue.retries, wifi: Boolean = wifiOnly) {
         prefs.edit().putInt("limit", limit).putInt("retries", retries).putBoolean("wifi", wifi).apply()

@@ -42,15 +42,15 @@ class PlaybackBehaviorTest {
         assertEquals(0, PlayMode.RANDOM.next(0, 1))
     }
 
-    @Test fun gestureDirectionAndIndependentEdgeSwitchesPreserveMiddlePaging() {
+    @Test fun gestureDirectionPreservesMiddlePagingAndGesturesAreAlwaysOn() {
         val prefs = PlayerPrefs()
         assertEquals(DragAction.PAGE, dragAction(.5f, 12f, -90f, prefs))
         assertEquals(DragAction.SEEK, dragAction(.1f, -90f, 10f, prefs))
         assertEquals(DragAction.BRIGHTNESS, dragAction(.1f, 12f, -90f, prefs))
         assertEquals(DragAction.VOLUME, dragAction(.9f, 12f, 90f, prefs))
-        assertEquals(DragAction.PAGE, dragAction(.1f, 12f, -90f, prefs.copy(brightnessGesture = false)))
-        assertEquals(DragAction.PAGE, dragAction(.9f, 12f, 90f, prefs.copy(volumeGesture = false)))
-        assertEquals(DragAction.IGNORE, dragAction(.1f, -90f, 10f, prefs.copy(seekGesture = false)))
+        assertEquals(DragAction.BRIGHTNESS, dragAction(.1f, 12f, -90f, prefs.copy(brightnessGesture = false)))
+        assertEquals(DragAction.VOLUME, dragAction(.9f, 12f, 90f, prefs.copy(volumeGesture = false)))
+        assertEquals(DragAction.SEEK, dragAction(.1f, -90f, 10f, prefs.copy(seekGesture = false)))
         assertEquals(DragAction.SEEK, dragAction(.1f, -90f, 10f, prefs, homeFeed = true))
     }
 

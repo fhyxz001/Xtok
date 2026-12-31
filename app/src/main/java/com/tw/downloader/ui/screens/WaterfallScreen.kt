@@ -121,11 +121,8 @@ private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
                     TextButton(onClick = ::closeSearch) { Text("清除") }
                 }
             } else if (!selecting) {
-                val visibleTabs = FeedRange.visibleTabs
-                val activeRange = range.takeIf { it in visibleTabs } ?: FeedRange.DAILY
-                LaunchedEffect(range) { if (range !in visibleTabs) vm.changeRange(activeRange) }
-                SectionTabs(visibleTabs.map { it.label }, visibleTabs.indexOf(activeRange)) { index ->
-                    val next = visibleTabs[index]
+                SectionTabs(FeedRange.entries.map { it.label }, range.ordinal) { index ->
+                    val next = FeedRange.entries[index]
                     if (range == next) {
                         if (grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 0) {
                             scope.launch { grid.animateScrollToItem(0) }

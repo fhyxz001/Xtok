@@ -23,10 +23,10 @@ import kotlin.math.roundToInt
 internal enum class DragAction { SEEK, BRIGHTNESS, VOLUME, PAGE, ZOOM, IGNORE }
 
 internal fun dragAction(xFraction: Float, dx: Float, dy: Float, prefs: PlayerPrefs, homeFeed: Boolean = false): DragAction = when {
-    abs(dx) > abs(dy) -> if (prefs.seekGesture) DragAction.SEEK else DragAction.IGNORE
+    abs(dx) > abs(dy) -> DragAction.SEEK
     homeFeed -> DragAction.PAGE
-    xFraction < .22f && prefs.brightnessGesture -> DragAction.BRIGHTNESS
-    xFraction > .78f && prefs.volumeGesture -> DragAction.VOLUME
+    xFraction < .22f -> DragAction.BRIGHTNESS
+    xFraction > .78f -> DragAction.VOLUME
     else -> DragAction.PAGE
 }
 
@@ -78,7 +78,7 @@ internal fun Modifier.playerGestures(
                     break
                 }
                 if (boosting() || action == DragAction.PAGE) break
-                if (fingers >= 2 && prefs.zoomGesture) {
+                if (fingers >= 2) {
                     action = DragAction.ZOOM
                     target = null
                 }

@@ -24,15 +24,15 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
-internal fun StorageOptions(vm: WaterfallViewModel, open: Boolean, onClose: () -> Unit) {
+internal fun StorageRows(vm: WaterfallViewModel) {
     val context = LocalContext.current
     val app = context.applicationContext as TwApp
     val settings = app.personal
     var backup by remember { mutableStateOf(false) }
     var clear by remember { mutableStateOf(false) }
     var cacheSize by remember { mutableStateOf("计算中…") }
-    LaunchedEffect(open, vm.clearingCache) {
-        if (open) cacheSize = if (vm.clearingCache) "清理中…" else withContext(Dispatchers.IO) {
+    LaunchedEffect(vm.clearingCache) {
+        cacheSize = if (vm.clearingCache) "清理中…" else withContext(Dispatchers.IO) {
             FormatUtils.fmtFileSize(context.cacheDir.walkTopDown()
                 .filter(File::isFile).sumOf(File::length)).ifBlank { "0 B" }
         }
@@ -58,13 +58,11 @@ internal fun StorageOptions(vm: WaterfallViewModel, open: Boolean, onClose: () -
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) perform("备份文件不可读、版本不支持或内容无效") { pending = readBackup(app, uri) }
     }
-    if (open) ActionSheet("存储与备份", onClose) {
-        ActionRow(Icons.Rounded.CleaningServices, "清除缓存", detail = cacheSize) {
-            if (!vm.clearingCache) { onClose(); clear = true }
-        }
-        ActionRow(Icons.Rounded.Backup, "数据备份与恢复", detail = if (busy) "处理中…" else "") {
-            if (!busy) { onClose(); backup = true }
-        }
+    ActionRow(Icons.Rounded.CleaningServices, "清除缓存", detail = cacheSize) {
+        if (!vm.clearingCache) clear = true
+    }
+    ActionRow(Icons.Rounded.Backup, "数据备份与恢复", detail = if (busy) "处理中…" else "") {
+        if (!busy) backup = true
     }
     if (clear) AlertDialog(onDismissRequest = { clear = false }, title = { Text("清除缓存？") },
         text = { Text("清理视频和图片缓存，保留已下载的视频、喜欢记录和自定义封面。") },

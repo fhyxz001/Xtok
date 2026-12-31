@@ -34,10 +34,9 @@ class HomeTimelineTest {
         assertEquals("author", timeline.resolve(updated, items).single().tweetAccount)
     }
 
-    @Test fun discoveryShowsFourBoardsAndDailyIsNamedDaily() {
-        assertEquals(listOf(com.tw.downloader.data.model.FeedRange.FOR_YOU, com.tw.downloader.data.model.FeedRange.DAILY,
-            com.tw.downloader.data.model.FeedRange.WEEKLY, com.tw.downloader.data.model.FeedRange.TREASURE),
-            com.tw.downloader.data.model.FeedRange.visibleTabs)
+    @Test fun discoveryShowsAllEightBoardsAndDailyIsNamedDaily() {
+        assertEquals(listOf("推荐", "日榜", "周榜", "月榜", "总榜", "宝藏发掘", "飙升", "随机"),
+            com.tw.downloader.data.model.FeedRange.entries.map { it.label })
         assertEquals("日榜", com.tw.downloader.data.model.FeedRange.DAILY.label)
     }
 
@@ -55,8 +54,7 @@ class HomeTimelineTest {
             assertEquals(DragAction.SEEK, dragAction(x, -100f, 4f, prefs, homeFeed = true))
             assertEquals(DragAction.SEEK, dragAction(x, 100f, 4f, prefs, homeFeed = true))
             assertEquals(DragAction.SEEK, dragAction(x, 88f, 4f, prefs))
-            assertEquals(DragAction.IGNORE, dragAction(x, 88f, 4f, prefs.copy(seekGesture = false), homeFeed = true))
-            assertEquals(DragAction.IGNORE, dragAction(x, 88f, 4f, prefs.copy(seekGesture = false)))
+            assertEquals(DragAction.SEEK, dragAction(x, 88f, 4f, prefs.copy(seekGesture = false), homeFeed = true))
         }
         assertEquals(DragAction.VOLUME, dragAction(.92f, 0f, 80f, prefs))
     }

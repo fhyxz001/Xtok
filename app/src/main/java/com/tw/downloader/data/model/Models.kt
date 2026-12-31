@@ -53,8 +53,6 @@ enum class FeedRange(val code: String, val label: String, val isDiscover: Boolea
     companion object {
         val rankingTabs = listOf(DAILY, WEEKLY, MONTHLY, ALL)
         val discoverTabs = listOf(TREASURE, TRENDING, RANDOM)
-        /** Four visible discovery boards: recommendation, daily, weekly and curated treasure. */
-        val visibleTabs = listOf(FOR_YOU, DAILY, WEEKLY, TREASURE)
 
         fun fromCode(code: String?): FeedRange =
             entries.firstOrNull { it.code == code } ?: DAILY

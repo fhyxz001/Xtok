@@ -27,7 +27,7 @@ import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
 import com.tw.downloader.viewmodel.WaterfallViewModel
 
-private enum class SettingsPanel { RESUME, GESTURES, THEME, HISTORY, NETWORK, PREVIEW, STORAGE, ABOUT, UPDATE_ROUTE }
+private enum class SettingsPanel { RESUME, THEME, UPDATE_ROUTE }
 
 @Composable
 fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Unit, onPreferences: () -> Unit) {
@@ -43,29 +43,46 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
         LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
             item {
                 SettingsGroup("播放") {
-                    SettingSwitch(AppIcons.Muted, "静音播放", vm.playerPrefs.muted) { muted ->
-                        vm.updatePlayerPrefs(vm.playerPrefs.copy(muted = muted))
-                    }
                     ActionRow(Icons.Rounded.PlayCircleOutline, "再次打开视频时", detail = vm.playerPrefs.resumePolicy.label) { panel = SettingsPanel.RESUME }
-                    ActionRow(AppIcons.Filter, "播放手势") { panel = SettingsPanel.GESTURES }
+                    SettingsNote("播放手势：上下滑切换视频；横滑快进/快退；左侧竖滑调亮度、右侧竖滑调音量；双指缩放；长按中间打开菜单，长按两侧倍速播放；双击点赞。")
                 }
             }
             item {
                 SettingsGroup("浏览") {
                     ActionRow(Icons.Rounded.Palette, "主题", detail = personal.theme.label) { panel = SettingsPanel.THEME }
                     ActionRow(AppIcons.Filter, "内容偏好", onClick = onPreferences)
+                    SettingSwitch(Icons.Rounded.MotionPhotosOn, "动态封面预览", personal.previews != PreviewPolicy.OFF,
+                        "仅 Wi-Fi 和本地时，长按封面可预览") { on ->
+                        personal.preview(if (on) PreviewPolicy.WIFI else PreviewPolicy.OFF)
+                    }
                 }
             }
             item {
-                SettingsGroup("隐私与网络") {
-                    ActionRow(AppIcons.History, "播放历史", detail = if (history.persistent) "保存在此设备" else "仅本次使用") { panel = SettingsPanel.HISTORY }
-                    ActionRow(Icons.Rounded.Wifi, "网络与流量") { panel = SettingsPanel.NETWORK }
+                SettingsGroup("数据与网络") {
+                    SettingSwitch(AppIcons.History, "保留播放历史", history.persistent,
+                        if (history.persistent) "保存在此设备，下次可继续观看" else "仅本次使用，重启后不保留") { keep ->
+                        if (keep) vm.playbackStore.setPersistence(true) else disableHistory = true
+                    }
+                    if (vm.playbackStore.storageError) SettingsNote("播放记录读写失败，请检查设备存储空间。")
+                    SettingSwitch(Icons.Rounded.Wifi, "仅 Wi-Fi 时下载和预加载", vm.center.wifiOnly,
+                        "限制下载与后台预加载，不影响手动播放") { only ->
+                        vm.center.configure(wifi = only)
+                        vm.updatePlayerPrefs(vm.playerPrefs.copy(wifiOnly = only))
+                    }
+                    val proxy = vm.proxyConfig.takeIf { it.enabled }?.let { cfg -> cfg.schemes.find { it.id == cfg.selectedId } }
+                    ActionRow(Icons.Rounded.Language, "代理设置", detail = proxy?.name ?: "直连", onClick = onProxy)
+                    StorageRows(vm)
                 }
             }
             item {
-                SettingsGroup("应用维护") {
-                    ActionRow(Icons.Rounded.Storage, "存储与备份") { panel = SettingsPanel.STORAGE }
-                    ActionRow(Icons.Rounded.Info, "关于与更新", detail = vm.currentVersionName) { panel = SettingsPanel.ABOUT }
+                SettingsGroup("更新") {
+                    ActionRow(Icons.Rounded.SystemUpdate, "检查更新",
+                        detail = if (vm.checkingUpdate) "检查中…" else vm.currentVersionName) {
+                        if (!vm.checkingUpdate) vm.checkUpdate()
+                    }
+                    ActionRow(Icons.Rounded.Public, "更换更新线路", detail = vm.mirrorSelection.displayLabel()) {
+                        routeFromError = false; panel = SettingsPanel.UPDATE_ROUTE
+                    }
                 }
             }
         }
@@ -79,64 +96,15 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
                 }
             }
         }
-        SettingsPanel.GESTURES -> ActionSheet("播放手势", ::close) {
-            SettingsNote("上下滑切换视频；横滑快进/快退；左侧竖滑调亮度、右侧竖滑调音量；双指缩放；长按中间打开菜单，长按两侧倍速播放；双击点赞。")
-            val prefs = vm.playerPrefs
-            SettingSwitch(AppIcons.Filter, "横滑快进/快退", prefs.seekGesture) {
-                vm.updatePlayerPrefs(prefs.copy(seekGesture = it))
-            }
-            SettingSwitch(Icons.Rounded.BrightnessMedium, "左侧竖滑调亮度", prefs.brightnessGesture) {
-                vm.updatePlayerPrefs(prefs.copy(brightnessGesture = it))
-            }
-            SettingSwitch(AppIcons.Sound, "右侧竖滑调音量", prefs.volumeGesture) {
-                vm.updatePlayerPrefs(prefs.copy(volumeGesture = it))
-            }
-            SettingSwitch(Icons.Rounded.ZoomIn, "双指缩放", prefs.zoomGesture) {
-                vm.updatePlayerPrefs(prefs.copy(zoomGesture = it))
-            }
-        }
         SettingsPanel.THEME -> ActionSheet("主题", ::close) {
             AppTheme.choices.forEach { theme ->
                 ChoiceRow(theme.label, personal.theme == theme) { personal.choose(theme); close() }
             }
         }
-        SettingsPanel.HISTORY -> ActionSheet("播放历史", ::close) {
-            SettingSwitch(AppIcons.History, "保留播放历史", history.persistent,
-                if (history.persistent) "保存在此设备，下次可继续观看" else "仅本次使用，重启后不保留") { keep ->
-                if (keep) vm.playbackStore.setPersistence(true) else { close(); disableHistory = true }
-            }
-            if (vm.playbackStore.storageError) Text("播放记录读写失败，请检查设备存储空间。", color = Error, modifier = Modifier.padding(16.dp))
-        }
-        SettingsPanel.NETWORK -> ActionSheet("网络与流量", ::close) {
-            ActionRow(Icons.Rounded.MotionPhotosOn, "动态封面预览", detail = personal.previews.label) { panel = SettingsPanel.PREVIEW }
-            SettingSwitch(Icons.Rounded.Wifi, "仅 Wi-Fi 时预加载视频", vm.playerPrefs.wifiOnly,
-                "限制后台提前加载，不影响手动播放和下载") { only ->
-                vm.updatePlayerPrefs(vm.playerPrefs.copy(wifiOnly = only))
-            }
-            val proxy = vm.proxyConfig.takeIf { it.enabled }?.let { cfg -> cfg.schemes.find { it.id == cfg.selectedId } }
-            ActionRow(Icons.Rounded.Language, "代理设置", detail = proxy?.name ?: "直连") { close(); onProxy() }
-            SettingsNote("如需限制文件下载，请在「下载中心 → 下载设置」中开启「仅 Wi-Fi 下载」。")
-        }
-        SettingsPanel.PREVIEW -> ActionSheet("动态封面预览", { panel = SettingsPanel.NETWORK }) {
-            SettingsNote("点击封面的预览按钮才会播放预览，不影响正常播放或下载。")
-            PreviewPolicy.entries.forEach { policy ->
-                ChoiceRow(policy.label, personal.previews == policy) { personal.preview(policy); panel = SettingsPanel.NETWORK }
-            }
-        }
-        SettingsPanel.ABOUT -> ActionSheet("关于与更新", ::close) {
-            SettingsNote("当前版本：${vm.currentVersionName} (build ${vm.currentVersionCode})")
-            ActionRow(Icons.Rounded.SystemUpdate, "检查更新", detail = if (vm.checkingUpdate) "检查中…" else "") {
-                if (!vm.checkingUpdate) { close(); vm.checkUpdate() }
-            }
-            ActionRow(Icons.Rounded.Public, "更换更新线路", detail = vm.mirrorSelection.displayLabel()) {
-                routeFromError = false; panel = SettingsPanel.UPDATE_ROUTE
-            }
-        }
-        SettingsPanel.UPDATE_ROUTE -> UpdateRouteSheet(vm) { panel = if (routeFromError) null else SettingsPanel.ABOUT }
-        SettingsPanel.STORAGE, null -> Unit
+        SettingsPanel.UPDATE_ROUTE -> UpdateRouteSheet(vm) { panel = null }
+        null -> Unit
     }
 
-    StorageOptions(vm, open = panel == SettingsPanel.STORAGE, onClose = ::close)
     if (disableHistory) AlertDialog(onDismissRequest = { disableHistory = false },
         title = { Text("改为仅本次使用？") },
         text = { Text("这会清除设备上保存的播放历史、续播进度和已看记录。本次使用仍可查看，重启后不再保留。喜欢和已下载文件不受影响。") },

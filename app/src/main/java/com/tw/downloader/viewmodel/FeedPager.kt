@@ -25,6 +25,7 @@ internal class FeedPager(
 ) {
     private var active: Job? = null
     private var query: FeedQuery? = null
+    val initialized get() = query != null
     private var page = 0
     var items by mutableStateOf(emptyList<MediaItem>())
         private set

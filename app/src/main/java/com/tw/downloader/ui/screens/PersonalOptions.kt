@@ -62,7 +62,7 @@ internal fun PersonalOptions(vm: WaterfallViewModel) {
             vm.playbackHistory.incognito -> "无痕暂停"
             else -> "开启"
         }) { interests.enable(!interests.enabled) }
-        Text("仅用于「推荐」频道，参考喜欢、收藏、下载、看完和快速划过的作者，不上传偏好。",
+        Text("仅用于「推荐」频道，参考喜欢、下载、看完和快速划过的作者，不上传偏好。",
             Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
         ActionRow(Icons.Rounded.RestartAlt, "清除推荐偏好") { option = Option.RESET }
         ActionRow(Icons.Rounded.Backup, "数据备份与恢复", detail = if (busy) "处理中…" else "JSON") {
@@ -83,11 +83,11 @@ internal fun PersonalOptions(vm: WaterfallViewModel) {
             }
         }
         Option.RESET -> AlertDialog(onDismissRequest = ::close, title = { Text("清除推荐偏好？") },
-            text = { Text("删除本机学习的作者权重和完播偏好，保留喜欢、收藏、关注和观看历史。") },
+            text = { Text("删除本机学习的作者权重和完播偏好，保留喜欢、关注和观看历史。") },
             confirmButton = { TextButton({ interests.clear(); close() }) { Text("清除", color = Error) } },
             dismissButton = { TextButton(::close) { Text("取消") } })
         Option.BACKUP -> ActionSheet("数据备份与恢复", ::close) {
-            Text("明文文件包含喜欢、合集、书签、搜索记录、最近播放进度、主题和播放器设置，可能含视频链接及文件名。无痕时不导出搜索和播放记录。请妥善保管，仅导入可信备份。",
+            Text("明文文件包含喜欢、历史合集数据、书签、搜索记录、最近播放进度、主题和播放器设置，可能含视频链接及文件名。无痕时不导出搜索和播放记录。请妥善保管，仅导入可信备份。",
                 Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
             Text("不包含视频文件、NAS 连接、密码、代理、应用锁或推荐偏好。仅恢复能匹配本机已有连接的 NAS 条目。",
                 Modifier.padding(20.dp), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
@@ -98,7 +98,7 @@ internal fun PersonalOptions(vm: WaterfallViewModel) {
     }
     pending?.let { data ->
         AlertDialog(onDismissRequest = { pending = null }, title = { Text("确认合并备份？") },
-            text = { Text("${data.library.albums.size} 个合集、${data.likes.size} 个喜欢、${data.library.marks.values.sumOf { it.size }} 个书签。保留本机已有记录，恢复备份中的主题和播放器设置。") },
+            text = { Text("${data.library.albums.size} 个历史合集、${data.likes.size} 个喜欢、${data.library.marks.values.sumOf { it.size }} 个书签。保留本机已有记录，恢复备份中的主题和播放器设置。") },
             confirmButton = { TextButton({
                 pending = null
                 perform("未能全部恢复，已写入的记录会保留，可重新合并") {

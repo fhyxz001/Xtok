@@ -65,6 +65,8 @@ import com.tw.downloader.data.model.PlayMode
 import com.tw.downloader.data.model.VideoFit
 import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.viewmodel.WatchClock
+import com.tw.downloader.viewmodel.HomeTimeline
+import kotlinx.coroutines.CancellationException
 import com.tw.downloader.data.player.PlaybackRequest
 import com.tw.downloader.data.player.VideoCacheManager
 import com.tw.downloader.ui.components.HeartBurst
@@ -106,7 +108,13 @@ internal fun PlayerScreen(
     // Only switch once a swipe commits. An aborted drag must not restart the video or change its progress.
     val page = pager.settledPage.coerceIn(videos.indices)
     val entry = videos[page]
-    LaunchedEffect(entry.id) { home?.onPage?.invoke(entry.id) }
+    val timeline = home?.feed?.timeline
+    val generation = timeline?.generation
+    val restored = remember(entry.likeKey, entry.src) { timeline?.playback?.takeIf { it.id == entry.id } }
+    SideEffect {
+        timeline?.currentId = entry.id
+        timeline?.playback = null
+    }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     // The shuffled queue is already randomized. Walk it once without changing the global preference.
     var playShuffled by remember { mutableStateOf(shuffled) }
@@ -123,13 +131,18 @@ internal fun PlayerScreen(
     var clean by remember { mutableStateOf(false) }
     var panel by remember { mutableStateOf<PlayerPanel?>(null) }
     var boosting by remember { mutableStateOf(false) }
-    var requested by remember(entry.src) { mutableStateOf(true) }
+    var requested by remember(entry.likeKey, entry.src) { mutableStateOf(restored?.playing ?: true) }
+    val latestRequested by rememberUpdatedState(requested)
     var rendered by remember { mutableStateOf<String?>(null) }
     var ended by remember { mutableStateOf<String?>(null) }
     var buffering by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var expiredUrl by remember { mutableStateOf<String?>(null) }
     var slow by remember { mutableStateOf(false) }
+    var stalled by remember { mutableStateOf(false) }
+    var transientError by remember { mutableStateOf(false) }
+    var retried by remember(entry.likeKey, entry.src) { mutableStateOf(false) }
+    var canRestart by remember { mutableStateOf(false) }
     var resumeHint by remember { mutableStateOf("") }
     val bursts = remember { mutableStateListOf<HeartBurst>() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -206,8 +219,8 @@ internal fun PlayerScreen(
         home?.fullscreen?.invoke(immersive)
         onDispose { home?.fullscreen?.invoke(false) }
     }
-    val collecting = vm.collecting != null || home?.paused == true
-    val resumeOnStart by rememberUpdatedState { prepared && requested && panel == null && !collecting }
+    val homePaused = home?.paused == true
+    val resumeOnStart by rememberUpdatedState { prepared && requested && panel == null && !homePaused }
     DisposableEffect(lifecycle, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -262,11 +275,14 @@ internal fun PlayerScreen(
                 if (!playWhenReady && reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) cancelPlay()
             }
             override fun onPlayerError(failure: PlaybackException) {
-                if (fallback()) return
-                val missing = failure.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
-                    generateSequence<Throwable>(failure) { it.cause }.filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
-                        .any { it.responseCode == 404 || it.responseCode == 410 }
                 val key = currentVideo.likeKey
+                if (exoPlayer.currentMediaItem?.mediaId != key || fallback()) return
+                val status = generateSequence<Throwable>(failure) { it.cause }
+                    .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+                    .firstOrNull()?.responseCode
+                val missing = failure.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND || status == 404 || status == 410
+                transientError = !currentVideo.isLocal && (failure.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    failure.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT || status in listOf(502, 503, 504))
                 if (idolQueue && missing && exoPlayer.currentMediaItem?.mediaId == key) {
                     vm.discovery.itemMissing(currentVideo.src)
                     expiredUrl = currentVideo.src
@@ -274,17 +290,30 @@ internal fun PlayerScreen(
                 if (!privateMode && missing && exoPlayer.currentMediaItem?.mediaId == key) {
                     vm.library.update { it.availability(key, true) }
                 }
-                error = when (failure.errorCode) {
-                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连接失败，请检查网络后重试"
-                    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "文件不存在或已被移动"
-                    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "设备不支持此视频格式"
+                error = when {
+                    status == 401 || status == 403 -> if (currentVideo.isNas) "无权访问，请检查 NAS 账号和目录权限" else "播放链接已失效或无权访问"
+                    missing && currentVideo.isLocal -> "文件已移动或删除，请重新扫描本地目录"
+                    missing && currentVideo.isNas -> "找不到 NAS 文件，请检查源目录"
+                    missing -> "视频已下架或链接失效"
+                    status == 429 -> "访问过于频繁，请稍后再试"
+                    transientError -> if (currentVideo.isNas) "无法连接 NAS，请检查网络或服务器" else "网络连接失败，请检查网络或代理"
+                    failure.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "设备不支持此视频格式"
+                    failure.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> "读取权限不足，请重新授权文件夹"
                     else -> "无法播放此视频（${failure.errorCode}）"
                 }
             }
         }
         exoPlayer.addListener(listener)
-        onDispose { exoPlayer.removeListener(listener); exoPlayer.release() }
+        onDispose {
+            // Persist this channel's exact position even for short clips not yet in watch history.
+            if (timeline != null && timeline.generation == generation &&
+                exoPlayer.currentMediaItem?.mediaId == currentVideo.likeKey) {
+                val position = if (exoPlayer.playbackState == Player.STATE_ENDED) 0L else exoPlayer.currentPosition.coerceAtLeast(0L)
+                timeline.playback = HomeTimeline.Playback(currentVideo.id, position, latestRequested)
+            }
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
     }
     // Count only actual playback, never the saved offset, a drag or time spent buffering.
     fun checkpoint(completed: Boolean = false) {
@@ -341,33 +370,48 @@ internal fun PlayerScreen(
         rendered = null
         ended = null
         error = ""
+        transientError = false
         boosting = false
-        val resume = request.positionMs ?: vm.playbackHistory.find(entry)?.resumeMs ?: 0L
+        resumeHint = ""
+        canRestart = false
+        val resume = request.positionMs ?: restored?.positionMs ?: vm.playbackHistory.find(entry)?.resumeMs ?: 0L
         if (request.positionMs == null) {
             // Let another fling cancel this page before doing a disk lookup or creating a decoder.
             if (page != initialIndex) delay(70)
             snapshotFlow { pager.isScrollInProgress }.first { !it }
         }
-        val offline = if (entry.isNas && !request.onlineOnly) offlineUri(entry) else null
-        if (entry.isNas && playbackFactory == null && offline == null) {
-            error = "原 NAS 连接不可用，请检查连接或密码"
+        val uri = try {
+            val offline = if (entry.isNas && !request.onlineOnly) offlineUri(entry) else null
+            if (entry.isNas && playbackFactory == null && offline == null) {
+                error = "原 NAS 连接不可用，请检查连接或密码"
+                return@LaunchedEffect
+            }
+            offline ?: request.resolve(entry, vm::localSource)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            error = "读取播放来源失败，请检查文件或访问权限"
             return@LaunchedEffect
         }
-        val uri = offline ?: request.resolve(entry, vm::localSource)
         if (pager.settledPage.coerceIn(videos.indices) != page) return@LaunchedEffect
         playingDownload = uri != entry.src
-        if (request.positionMs != null && !request.onlineOnly && !playingDownload) vm.showToast("未找到可读取的本地文件")
-        exoPlayer.setMediaItem(entry.toPlayerMediaItem(uri), resume)
-        exoPlayer.prepare()
+        try {
+            exoPlayer.setMediaItem(entry.toPlayerMediaItem(uri), resume)
+            exoPlayer.prepare()
+        } catch (_: RuntimeException) {
+            error = "无法打开播放来源，请重试或切换视频"
+            return@LaunchedEffect
+        }
         prepared = true
-        exoPlayer.playWhenReady = visible && resumeOnStart()
+        exoPlayer.playWhenReady = visible && requested && panel == null && !homePaused
+        canRestart = resume > 0 && request.positionMs == null
         resumeHint = listOfNotNull(
             if (uri != entry.src) "本地播放" else if (privateMode) "无痕播放" else null,
-            if (resume > 0 && request.positionMs == null) "已续播至 " + FormatUtils.fmtDurationMs(resume) else null,
+            if (canRestart) "已续播至 " + FormatUtils.fmtDurationMs(resume) else null,
         ).joinToString(" · ")
     }
-    LaunchedEffect(exoPlayer, entry.src, visible, requested, panel, prepared, collecting) {
-        exoPlayer.playWhenReady = prepared && visible && requested && panel == null && !collecting
+    LaunchedEffect(exoPlayer, entry.src, visible, requested, panel, prepared, homePaused) {
+        exoPlayer.playWhenReady = prepared && visible && requested && panel == null && !homePaused
     }
     LaunchedEffect(exoPlayer, prefs, mode, boosting) {
         exoPlayer.volume = if (prefs.muted) 0f else 1f
@@ -384,17 +428,17 @@ internal fun PlayerScreen(
         val next = (page + 1 until videos.size).firstOrNull { videos[it].src !in vm.discovery.unavailable }
         if (next != null && pager.settledPage == page) pager.scrollToPage(next)
     }
-    LaunchedEffect(entry.src, videos.size, visible, panel, rendered, scrolling, buffering, error, nextPage, collecting) {
+    LaunchedEffect(entry.src, videos.size, visible, panel, rendered, scrolling, buffering, error, nextPage, homePaused) {
         vm.stopPrefetch()
-        if (!visible || panel != null || collecting || scrolling || buffering || rendered != entry.likeKey || error.isNotEmpty() ||
+        if (!visible || panel != null || homePaused || scrolling || buffering || rendered != entry.likeKey || error.isNotEmpty() ||
             privateMode || entry.isLocal || (entry.isNas && playingDownload)) return@LaunchedEffect
         delay(450)
         val indices = listOfNotNull(nextPage) + (page + 1..page + 4)
         val neighbors = indices.distinct().filter { it != page }.mapNotNull { videos.getOrNull(it) }
         vm.prefetchVideos(neighbors.filter { it.nasSourceKey == entry.nasSourceKey }, playbackFactory)
     }
-    LaunchedEffect(ended, visible, panel, nextPage, page, requested, collecting) {
-        if (ended != entry.likeKey || !visible || panel != null || collecting || !requested) return@LaunchedEffect
+    LaunchedEffect(ended, visible, panel, nextPage, page, requested, homePaused) {
+        if (ended != entry.likeKey || !visible || panel != null || homePaused || !requested) return@LaunchedEffect
         // Do not key this effect on scrolling: the animation would cancel itself on its first frame.
         snapshotFlow { pager.isScrollInProgress }.first { !it }
         if (pager.settledPage != page) return@LaunchedEffect
@@ -410,12 +454,31 @@ internal fun PlayerScreen(
         view.keepScreenOn = visible && requested && panel == null && ended == null && error.isBlank()
         onDispose { view.keepScreenOn = previous }
     }
-    LaunchedEffect(entry.src, buffering, rendered, error) {
+    fun retryPlayback() {
+        val position = if (prepared && exoPlayer.currentMediaItem?.mediaId == entry.likeKey)
+            exoPlayer.currentPosition.coerceAtLeast(0L) else request.positionMs
+        requested = true
+        request = PlaybackRequest(onlineOnly = request.onlineOnly, positionMs = position)
+    }
+    val retryPending = transientError && !retried && error.isNotEmpty() && visible && requested && !homePaused && panel == null && !scrolling
+    LaunchedEffect(entry.src, request, retryPending) {
+        if (!retryPending) return@LaunchedEffect
+        delay(1_800)
+        retried = true
+        retryPlayback()
+    }
+    LaunchedEffect(entry.src, request, buffering, rendered, error, requested, visible, homePaused) {
         slow = false
-        if (error.isEmpty() && (buffering || rendered != entry.likeKey)) { delay(500); slow = true }
+        stalled = false
+        if (visible && requested && !homePaused && error.isEmpty() && (buffering || rendered != entry.likeKey)) {
+            delay(500)
+            slow = true
+            delay(7_500)
+            stalled = true
+        }
     }
     LaunchedEffect(entry.src, rendered, resumeHint) {
-        if (rendered == entry.likeKey && resumeHint.isNotEmpty()) { delay(1800); resumeHint = "" }
+        if (rendered == entry.likeKey && resumeHint.isNotEmpty()) { delay(if (canRestart) 4_000L else 1_800L); resumeHint = "" }
     }
 
     fun rotate() {
@@ -434,7 +497,7 @@ internal fun PlayerScreen(
     BackHandler(enabled = home == null || panel != null || clean || forcedLandscape) { back() }
     fun togglePlay() {
         when {
-            error.isNotEmpty() -> { error = ""; exoPlayer.prepare(); requested = true }
+            error.isNotEmpty() -> retryPlayback()
             exoPlayer.playbackState == Player.STATE_ENDED -> { exoPlayer.seekTo(0); requested = true }
             else -> requested = !requested
         }
@@ -442,8 +505,6 @@ internal fun PlayerScreen(
     val tap by rememberUpdatedState { if (clean) clean = false else togglePlay() }
     val playing = requested && ended != entry.likeKey && error.isEmpty()
     val canBoost by rememberUpdatedState(playing && panel == null)
-    val swipeChannel by rememberUpdatedState(home?.onSwipe)
-    val channelSwipe: ((Int) -> Unit)? = if (home == null || landscape || clean) null else remember { { step -> swipeChannel?.invoke(step) } }
     Box(Modifier.fillMaxSize().background(PlayerBg)) {
         // Keep one TextureView alive while changing pages, even while the next poster is covering it.
         Box(Modifier.fillMaxSize().graphicsLayer {
@@ -481,7 +542,8 @@ internal fun PlayerScreen(
             val active = page == index
             val ready = active && rendered == video.likeKey && error.isEmpty()
             Box(Modifier.fillMaxSize().background(if (ready) Color.Transparent else PlayerBg)
-                .playerGestures(active && prepared, activity, exoPlayer, prefs, transform, channelSwipe) { boosting }
+                .playerGestures(active && prepared, activity, exoPlayer, prefs, transform,
+                    homeFeed = home != null && !landscape && !clean) { boosting }
                 .pointerInput(video.src, active) {
                     if (!active) return@pointerInput
                     detectTapGestures(
@@ -506,11 +568,22 @@ internal fun PlayerScreen(
         if (cast != null) Text("正在投屏至 ${cast.name}", color = PureWhite, modifier = Modifier.align(Alignment.Center))
         bursts.forEach { burst -> key(burst.id) { HeartBurstItem(burst) { id -> bursts.removeAll { it.id == id } } } }
         when {
-            error.isNotBlank() -> Column(Modifier.align(Alignment.Center).padding(24.dp).background(Surface, posterShape).padding(18.dp),
+            error.isNotBlank() || stalled -> Column(Modifier.align(Alignment.Center).padding(horizontal = 32.dp)
+                .background(Color.Black.copy(.8f), posterShape).padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(error, color = TextPrimary, textAlign = TextAlign.Center)
-                Spacer(Modifier.height(10.dp))
-                Button(onClick = ::togglePlay) { Text("重新播放") }
+                Text(error.ifBlank { "加载时间较长，请检查网络" }, color = PureWhite, textAlign = TextAlign.Center)
+                if (retryPending) Text("即将自动重试…", style = MaterialTheme.typography.bodySmall, color = PureWhite.copy(.75f))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { retryPlayback() }) { Text("重新加载", color = Cyan) }
+                    val next = (page + 1 until videos.size).firstOrNull { !idolQueue || videos[it].src !in vm.discovery.unavailable }
+                    when {
+                        next != null -> TextButton(onClick = { scope.launch { pager.animateScrollToPage(next) } }) { Text("下一个", color = PureWhite) }
+                        home != null && home.feed.pager.hasNext -> TextButton(onClick = { home.feed.pager.more(true) },
+                            enabled = !home.feed.pager.loadingMore) { Text("加载更多", color = PureWhite) }
+                        home != null -> TextButton(onClick = home.feed::refresh) { Text("换一批", color = PureWhite) }
+                        else -> TextButton(onClick = ::back) { Text("返回列表", color = PureWhite) }
+                    }
+                }
             }
             slow -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(36.dp), strokeWidth = 3.dp)
             !playing -> Box(Modifier.align(Alignment.Center).size(64.dp).background(Color.Black.copy(.5f), CircleShape), Alignment.Center) {
@@ -522,19 +595,26 @@ internal fun PlayerScreen(
                 onPanel = { panel = it }, onPlay = ::togglePlay, onLike = { vm.likes.toggle(entry) },
                 homeHeader = home?.header)
         }
-        if (home != null && !clean && !landscape && page == videos.lastIndex && vm.hasNext &&
-            (vm.home.following || vm.loadMoreError.isNotEmpty())) {
-            TextButton(onClick = { vm.loadMore(true) }, enabled = !vm.loadingMore,
+        if (home != null && !clean && !landscape && page == videos.lastIndex && home.feed.pager.hasNext &&
+            home.feed.pager.loadMoreError.isNotEmpty() && error.isEmpty() && !stalled && resumeHint.isEmpty()) {
+            TextButton(onClick = { home.feed.pager.more(true) }, enabled = !home.feed.pager.loadingMore,
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp)
                     .background(Color.Black.copy(.6f), CircleShape)) {
-                Text(if (vm.loadingMore) "加载中…" else "继续加载", color = PureWhite)
+                Text(if (home.feed.pager.loadingMore) "加载中…" else "加载更多失败 · 重试", color = PureWhite)
             }
         }
         GestureHint(transform)
-        if (boosting || (resumeHint.isNotEmpty() && rendered == entry.likeKey && !clean)) {
-            Text(if (boosting) "快进中  2×" else resumeHint, style = MaterialTheme.typography.labelLarge, color = PureWhite,
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 66.dp)
-                    .background(Color.Black.copy(.7f), CircleShape).padding(horizontal = 16.dp, vertical = 8.dp))
+        if (boosting || (resumeHint.isNotEmpty() && rendered == entry.likeKey && error.isEmpty() && !clean)) {
+            Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 66.dp)
+                .background(Color.Black.copy(.75f), CircleShape).padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(if (boosting) "快进中  2×" else resumeHint, style = MaterialTheme.typography.labelLarge, color = PureWhite)
+                if (canRestart && !boosting && exoPlayer.isCurrentMediaItemSeekable) {
+                    TextButton(onClick = { exoPlayer.seekTo(0); requested = true; resumeHint = "" }) {
+                        Text("从头播放", color = Cyan)
+                    }
+                }
+            }
         }
     }
     val close = { panel = null }
@@ -563,7 +643,7 @@ internal fun PlayerScreen(
                     vm.showToast("屏幕保护已启用或投屏不可用")
                 } else panel = PlayerPanel.CAST
             },
-            onOptions = { panel = PlayerPanel.OPTIONS }, onSpeed = { panel = PlayerPanel.SPEED },
+            onOptions = { panel = PlayerPanel.OPTIONS },
             usingLocal = playingDownload,
             switchSource = if (entry.isLocal || entry.isNas || (!playingDownload && !vm.isDownloaded(entry.id, entry.urlCd))) null else ({
                 request = PlaybackRequest(onlineOnly = playingDownload, positionMs = exoPlayer.currentPosition)

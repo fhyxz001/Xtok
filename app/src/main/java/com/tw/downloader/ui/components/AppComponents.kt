@@ -44,31 +44,41 @@ internal val barHeight = 54.dp
 val pageGutter = 16.dp
 
 enum class MainTab(val route: String, val label: String) {
-    HOME("home", "首页"), DISCOVER("waterfall", "发现"), LOCAL("local", "本地"), MANAGER("manager", "我"),
+    HOME("home", "首页"), DISCOVER("waterfall", "发现"),
+    DOWNLOADS("downloads", "下载"), LOCAL("local", "本地"), MANAGER("manager", "我"),
 }
 
 @Composable
-fun AppBottomBar(currentRoute: String, onCreate: () -> Unit, onSelect: (MainTab) -> Unit) {
+fun AppBottomBar(currentRoute: String, downloadProgress: Int?, failures: Int, onSelect: (MainTab) -> Unit) {
     val immersive = currentRoute == MainTab.HOME.route
     val ink = if (immersive) PureWhite else TextPrimary
     Row(Modifier.fillMaxWidth().background(if (immersive) Color.Black else BottomBarBg).navigationBarsPadding()
         .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
         .height(barHeight).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-        MainTab.entries.forEachIndexed { index, tab ->
-            if (index == 2) {
-                Box(Modifier.weight(1f).fillMaxHeight().clickable(role = Role.Button, onClick = onCreate), Alignment.Center) {
-                    val shape = RoundedCornerShape(9.dp)
-                    Box(Modifier.offset(x = (-4).dp).size(39.dp, 30.dp).background(Cyan, shape))
-                    Box(Modifier.offset(x = 4.dp).size(39.dp, 30.dp).background(Heart, shape))
-                    Box(Modifier.size(39.dp, 30.dp).background(ink, shape), Alignment.Center) {
-                        Icon(Icons.Rounded.Add, "快捷操作", tint = if (immersive) Color.Black else BottomBarBg, modifier = Modifier.size(25.dp))
-                    }
-                }
-            }
+        MainTab.entries.forEach { tab ->
             val selected = currentRoute == tab.route || (currentRoute == "nas" && tab == MainTab.LOCAL)
-            val color by animateColorAsState(if (selected) ink else ink.copy(.58f), label = "navigation")
+            val color by animateColorAsState(if (selected) ink else ink.copy(.68f), label = "navigation")
             Box(Modifier.weight(1f).fillMaxHeight().selectable(selected, role = Role.Tab) { onSelect(tab) }, Alignment.Center) {
-                Text(tab.label, color = color, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                if (tab == MainTab.DOWNLOADS) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        BadgedBox(badge = {
+                            if (failures > 0) Badge(containerColor = Heart, contentColor = PureWhite) {
+                                Text(if (failures > 99) "99+" else failures.toString())
+                            }
+                        }) {
+                            Box(Modifier.size(25.dp), contentAlignment = Alignment.Center) {
+                                if (downloadProgress != null) CircularProgressIndicator(
+                                    progress = { downloadProgress / 100f }, modifier = Modifier.fillMaxSize(),
+                                    strokeWidth = 2.dp, color = if (immersive) Cyan else Accent, trackColor = color.copy(.22f))
+                                Icon(Icons.Rounded.FileDownload, null, tint = color,
+                                    modifier = Modifier.size(if (downloadProgress == null) 24.dp else 18.dp))
+                            }
+                        }
+                        Text(if (downloadProgress == null) tab.label else "下载 $downloadProgress%", color = color,
+                            fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                    }
+                } else Text(tab.label, color = color, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     fontSize = 16.sp, maxLines = 1)
             }
         }

@@ -37,14 +37,15 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WaterfallScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onDownloads: () -> Unit,
+fun WaterfallScreen(vm: WaterfallViewModel, onSearch: () -> Unit,
                     onIdolPlayer: (List<MediaItem>, Int) -> Unit,
                     onNavigateToPlayer: (List<MediaItem>, Int) -> Unit) {
     val grid = rememberLazyGridState()
     if (vm.discovery.source != DiscoverySource.PEKTINO) {
-        AlternativeSources(vm, onDownloads, onIdolPlayer)
+        AlternativeSources(vm, onIdolPlayer)
         return
     }
+    LaunchedEffect(vm) { vm.ensureDiscovery() }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     var searching by rememberSaveable { mutableStateOf(vm.searchQuery.isNotEmpty()) }
@@ -128,7 +129,6 @@ fun WaterfallScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onDownloads: (
                     items(filters.labels()) { (label, reset) -> FilterChipPill("$label  ×", true) { vm.applyFilters(reset) } }
                 }
             }
-            if (!selecting && vm.downloads.tasks.isNotEmpty()) DownloadShortcut(vm, onDownloads)
             PullToRefreshBox(isRefreshing = vm.loading && vm.items.isNotEmpty(), onRefresh = ::refresh,
                 modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
@@ -157,17 +157,10 @@ fun WaterfallScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onDownloads: (
                             val select: (() -> Unit)? = { vm.toggleSelect(item.id) }
                             val more = { menuId = item.id }
                             if (index == 0 && spotlight) {
-                                val status = when {
-                                    item.downloaded -> "已下载"
-                                    item.deletedBefore -> "曾删除"
-                                    else -> vm.downloadProgress(item.id)?.let { "下载 ${it.percent.coerceIn(0, 100)}%" }.orEmpty()
-                                }
+                                val status = vm.downloadBadge(item) ?: if (item.deletedBefore) "曾删除" else ""
                                 Spotlight(video, range, liked, like, play, select, more, status)
                             } else {
-                                val transfer = vm.downloadProgress(item.id)
-                                val badge = when {
-                                    transfer != null -> "下载 ${transfer.percent.coerceIn(0, 100)}%"
-                                    item.downloaded -> "已下载"
+                                val badge = vm.downloadBadge(item) ?: when {
                                     item.ignored -> "已忽略"
                                     item.authorRelation == AuthorRelation.BLOCK -> "已屏蔽"
                                     item.deletedBefore -> "曾删除"
@@ -258,8 +251,8 @@ private fun MoreResults(vm: WaterfallViewModel) {
 internal fun FeedMenu(vm: WaterfallViewModel, item: MediaItem, idol: Boolean = false, dismiss: () -> Unit) {
     val context = LocalContext.current
     ActionSheet(item.title.ifBlank { item.id }, dismiss) {
-        if (!item.downloaded) ActionRow(Icons.Rounded.Download,
-            if (vm.downloadProgress(item.id) != null) "暂停下载" else "下载到本地") { vm.downloadSingle(item.toVideoEntry()); dismiss() }
+        val download = vm.downloadState(item.id, item.urlCd)
+        ActionRow(download.stage.icon, download.stage.action) { vm.downloadSingle(item.toVideoEntry()); dismiss() }
         if (!idol) ActionRow(Icons.Rounded.Checklist, "批量选择") { vm.toggleSelect(item.id); dismiss() }
         if (item.tweetAccount.isNotBlank()) {
             if (!idol) ActionRow(Icons.Rounded.PersonSearch, "只看 @${item.tweetAccount}") {

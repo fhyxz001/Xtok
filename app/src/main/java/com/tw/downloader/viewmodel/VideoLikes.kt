@@ -43,6 +43,13 @@ internal class VideoLikes(
     fun toggle(video: VideoEntry) = update(video, null)
     fun setLiked(video: VideoEntry, liked: Boolean) = update(video, liked)
 
+    fun restoreLike(record: LikeRecord) = serialized {
+        if (!loaded) restore()
+        if (isLiked(record.video)) return@serialized
+        save(record, true)
+        byKey[record.video.likeKey] = record
+    }
+
     private fun update(video: VideoEntry, desired: Boolean?) = serialized {
         if (!loaded) restore()
         val current = byKey[video.likeKey]

@@ -46,6 +46,13 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.Request
 
+internal class ActionNotice(val message: String, val label: String, val action: () -> Unit)
+internal enum class DownloadTab { TASKS, COMPLETED, FAILED, DELETED }
+internal enum class DownloadStage(val action: String) {
+    NEW("下载到本地"), WAITING("暂停下载"), DOWNLOADING("暂停下载"), PAUSED("继续下载"), FAILED("重试下载"), SAVED("查看已下载")
+}
+internal data class DownloadState(val stage: DownloadStage, val label: String)
+
 @androidx.annotation.OptIn(UnstableApi::class)
 class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     private val tw = app as TwApp
@@ -56,7 +63,6 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     internal val catalog = tw.catalog
     internal val center = tw.downloadCenter
     internal val downloads = center.queue
-    internal var collecting by mutableStateOf<VideoEntry?>(null)
     var localFolder by mutableStateOf<String?>(null)
         private set
     var unavailableFolders by mutableStateOf(emptySet<String>())
@@ -73,7 +79,6 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Remote feed state ──
     private var history by mutableStateOf(HistorySnapshot())
-    internal val home = HomeTimeline()
     internal val discovery = DiscoverySession(
         scope = viewModelScope,
         fetchClips = repo.twiClip::load,
@@ -82,14 +87,16 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         fetchSfmCompile = repo.sfmCompile::load,
     )
     internal fun withHistory(item: MediaItem) = history.enrich(item)
+    private suspend fun fetchPage(query: FeedQuery, page: Int): WaterfallPage {
+        val privateAtStart = playbackHistory.incognito
+        return repo.fetchMedia(query.range, page, query.perPage, query.category, query.sort).also { result ->
+            if (!privateAtStart && !playbackHistory.incognito) index(result.items)
+        }
+    }
+
     private val feed: FeedPager = FeedPager(
         scope = viewModelScope,
-        fetch = { query, page ->
-            val privateAtStart = playbackHistory.incognito
-            repo.fetchMedia(query.range, page, query.perPage, query.category, query.sort).also { result ->
-                if (!privateAtStart && !playbackHistory.incognito) index(result.items)
-            }
-        },
+        fetch = ::fetchPage,
         visibleCount = { if (searchQuery.isBlank()) visibleItems.size else items.size },
         onRefreshFailed = { showToast("刷新失败，保留原列表：$it") },
     )
@@ -111,10 +118,31 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         private set
     internal val playbackStore = (app as TwApp).playbackStore
     internal val playbackHistory = playbackStore.history
+
+    private val homeHidden by derivedStateOf { playbackHistory.hiddenIds(SeenFilter.WATCHED, SeenPeriod.WEEK) }
+    private val homeFeeds = listOf(FeedRange.DAILY, FeedRange.FOR_YOU).associateWith { range ->
+        HomeFeed(range, viewModelScope, ::fetchPage, { perPage }, ::withHistory, recommendations::rank,
+            { homeHidden }, { if (homeRange == range) showToast("刷新失败，保留原列表：$it") })
+    }
+    private var homeRange by mutableStateOf(FeedRange.FOR_YOU)
+    internal val home: HomeFeed get() = homeFeeds.getValue(homeRange)
+    internal fun chooseHome(range: FeedRange) {
+        if (range !in homeFeeds || range == homeRange) return
+        homeRange = range
+        home.ensureLoaded()
+    }
+    internal fun ensureDiscovery() {
+        if (!feed.initialized) loadData()
+    }
+    internal val onlineItems by derivedStateOf { items + homeFeeds.values.flatMap { it.items } }
+    internal fun findOnline(entry: VideoEntry): MediaItem? =
+        onlineItems.firstOrNull { it.id == entry.id && it.url == entry.src }
+            ?: discovery.findMediaItem(entry.id, entry.src)?.let(::withHistory)
+
     fun setIncognito(enabled: Boolean) {
         prefetchJob?.cancel()
         discovery.close()
-        home.reset()
+        homeFeeds.values.forEach { it.timeline.reset() }
         searchQuery = ""
         localSearchQuery = ""
         playbackStore.setIncognito(enabled)
@@ -131,6 +159,36 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     var selectedIds by mutableStateOf(emptySet<String>())
         private set
     private val downloadStore = DownloadStore(app, repo)
+    internal var downloadTab by mutableStateOf(DownloadTab.TASKS)
+    internal var openDownloads by mutableStateOf(false)
+    internal var downloadFocus by mutableStateOf<String?>(null)
+    internal fun showDownloads(tab: DownloadTab, id: String? = null) {
+        downloadTab = tab
+        downloadFocus = id
+        openDownloads = true
+    }
+
+    internal fun downloadState(id: String, alias: String): DownloadState {
+        if (isDownloaded(id, alias)) return DownloadState(DownloadStage.SAVED, "已下载")
+        val task = downloads.taskFor(id, alias) ?: return DownloadState(DownloadStage.NEW, "下载")
+        return when {
+            task.failure.isNotBlank() -> DownloadState(DownloadStage.FAILED, "重试")
+            task.paused -> DownloadState(DownloadStage.PAUSED, "继续")
+            !downloads.online -> DownloadState(DownloadStage.WAITING, if (center.wifiOnly) "等 Wi-Fi" else "等网络")
+            !downloads.running(task.id) -> DownloadState(DownloadStage.WAITING, "排队中")
+            else -> DownloadState(DownloadStage.DOWNLOADING, "${downloads.info(task).percent.coerceIn(0, 100)}%")
+        }
+    }
+    internal fun downloadBadge(item: MediaItem): String? {
+        val state = downloadState(item.id, item.urlCd)
+        return when (state.stage) {
+            DownloadStage.NEW -> null
+            DownloadStage.PAUSED -> "已暂停"
+            DownloadStage.FAILED -> "下载失败"
+            DownloadStage.DOWNLOADING -> "下载 ${state.label}"
+            else -> state.label
+        }
+    }
     fun downloadProgress(id: String) = downloads[id]
     fun isDownloaded(id: String, urlCd: String) =
         history.statuses[id] == VideoStatus.DOWNLOADED || history.statuses[urlCd] == VideoStatus.DOWNLOADED
@@ -168,6 +226,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         VideoLikes(viewModelScope, store::load, { record, liked ->
             store.save(record, liked)
             recommendations.signal(record.video, if (liked) 5 else -5)
+            if (!liked) offerLikeUndo(record)
         }, ::showToast)
     }
     val historyStats get() = history.stats
@@ -216,6 +275,19 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     private var updateJob: Job? = null
     val currentVersionName: String = runCatching { AppUpdater.currentVersionName(app) }.getOrDefault("")
     val currentVersionCode: Long = runCatching { AppUpdater.currentVersionCode(app) }.getOrDefault(0L)
+
+    internal var notice by mutableStateOf<ActionNotice?>(null)
+        private set
+    internal fun dismissNotice(value: ActionNotice) {
+        if (notice === value) notice = null
+    }
+    private fun offerLikeUndo(record: LikeRecord) {
+        notice = ActionNotice("已取消喜欢", "撤销") { likes.restoreLike(record) }
+    }
+    private fun downloadNotice(message: String, tab: DownloadTab) {
+        // A background transfer must not replace an undo the user is about to tap.
+        if (notice?.label != "撤销") notice = ActionNotice(message, "查看") { showDownloads(tab) }
+    }
 
     // Transient UI toast message
     var toastMessage by mutableStateOf<String?>(null)
@@ -270,13 +342,24 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
             snapshotFlow { downloads.completed }.collect { count ->
                 if (count != last) {
                     last = count
+                    downloadNotice("视频已保存到本地", DownloadTab.COMPLETED)
                     refreshHistoryState()
                     loadLocalVideos()
                 }
             }
         }
+        viewModelScope.launch {
+            var previous = downloads.tasks
+            snapshotFlow { downloads.tasks }.collect { current ->
+                val queued = previous.filter { it.queued }.mapTo(hashSetOf()) { it.token }
+                if (current.any { it.token in queued && it.failure.isNotBlank() }) {
+                    downloadNotice("下载失败，可在下载中心重试", DownloadTab.FAILED)
+                }
+                previous = current
+            }
+        }
         refreshHistoryState()
-        loadData()
+        home.ensureLoaded()
     }
 
     // ── Proxy ──
@@ -288,6 +371,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         repo.saveProxyConfig(newConfig)
         repo.refreshApi()
         if (loading || loadError.isNotEmpty()) loadData()
+        homeFeeds.values.filter { it.pager.loading || it.pager.loadError.isNotEmpty() }.forEach { it.refresh() }
     }
 
     fun testProxyConnectivity(scheme: ProxyScheme? = null, schemeTag: String? = null) {
@@ -342,7 +426,6 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         repo.saveOnlyUndownloaded(next.onlyUndownloaded)
         repo.saveSeenFilter(next.seenFilter, next.seenPeriod)
         if (reload) loadData() else {
-            home.reset()
             refillIfNeeded(filtersChanged = true)
         }
     }
@@ -360,11 +443,10 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         if (value !in ALLOWED_PER_PAGE || value == perPage) return
         perPage = value
         repo.savePerPage(value)
-        loadData()
+        if (feed.initialized) loadData()
     }
 
     fun loadData() {
-        home.reset()
         prefetchJob?.cancel()
         clearSelection()
         feed.refresh(filters.query(currentRange, perPage))
@@ -383,7 +465,8 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 val info = repo.fetchMovieSourceInfo(item.urlCd)
                 if (info.tweetUrl.isNotEmpty() || info.authorUrl.isNotEmpty()) {
                     feed.updateSource(item, info)
-                    if (!playbackHistory.incognito) index(feed.items.filter { it.id == item.id })
+                    homeFeeds.values.forEach { it.pager.updateSource(item, info) }
+                    if (!playbackHistory.incognito) index(onlineItems.filter { it.id == item.id }.distinctBy { it.id })
                     showToast("已补全原帖与作者链接")
                 } else {
                     showToast("未找到原帖或作者链接")
@@ -468,18 +551,29 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setAuthorRelation(handle: String, relation: AuthorRelation, note: String = "") {
+        changeAuthor(handle, relation, note, offerUndo = true)
+    }
+
+    private fun changeAuthor(handle: String, relation: AuthorRelation, note: String, offerUndo: Boolean) {
         val clean = handle.trim().trimStart('@')
         if (clean.isEmpty()) return
+        val previous = (follows + blocks).firstOrNull { it.handle.equals(clean, ignoreCase = true) }
+        val oldRelation = previous?.let { AuthorRelation.fromKey(it.relation) } ?: AuthorRelation.NONE
         editHistory({ historyDb.setAuthorRelation(clean, relation, note) }) {
             val lower = historyDb.normalizeHandle(clean)
             localItems = localItems.map {
                 if (historyDb.normalizeHandle(it.tweetAccount) == lower) it.copy(authorRelation = relation) else it
             }
-            showToast(when (relation) {
+            val message = when (relation) {
                 AuthorRelation.FOLLOW -> "已关注 @$clean"
                 AuthorRelation.BLOCK -> "已屏蔽 @$clean"
-                AuthorRelation.NONE -> "已取消对 @$clean 的标记"
-            })
+                AuthorRelation.NONE -> if (oldRelation == AuthorRelation.BLOCK) "已解除屏蔽 @$clean" else "已取消关注 @$clean"
+            }
+            if (offerUndo && oldRelation != relation) {
+                notice = ActionNotice(message, "撤销") {
+                    changeAuthor(previous?.displayHandle ?: clean, oldRelation, previous?.note.orEmpty(), offerUndo = false)
+                }
+            } else showToast(if (offerUndo) message else "已撤销")
         }
     }
 
@@ -499,8 +593,14 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         }) {
             recommendations.signal(item.toVideoEntry(), if (nextIgnored) -10 else 10)
             if (nextIgnored) selectedIds = selectedIds - item.id
-            showToast(if (nextIgnored) "已忽略（可在「我的」的下载记录中恢复）" else "已恢复显示")
+            if (nextIgnored) {
+                notice = ActionNotice("已隐藏此视频", "撤销") { toggleIgnore(item.copy(ignored = true)) }
+            } else showToast("已恢复显示")
         }
+    }
+
+    internal fun restoreIgnored(record: HistoryRecord) {
+        editHistory({ historyDb.restoreIgnored(record.id, record.urlCd) }) { showToast("已恢复显示") }
     }
 
     fun removeHistoryRecord(id: String) {
@@ -537,20 +637,28 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadSingle(entry: VideoEntry) {
-        if (downloads[entry.id] != null) {
-            downloads.pause(entry.id)
-            showToast("已暂停，可在下载中心继续")
-        } else downloadVideos(listOf(entry))
+        if (isDownloaded(entry.id, entry.urlCd)) {
+            val record = completedDownloads.firstOrNull { it.id == entry.id ||
+                (entry.urlCd.isNotBlank() && (it.urlCd == entry.urlCd || it.id == entry.urlCd)) }
+            showDownloads(DownloadTab.COMPLETED, record?.id ?: entry.id)
+            return
+        }
+        val task = downloads.taskFor(entry.id, entry.urlCd)
+        when {
+            task == null -> downloadVideos(listOf(entry))
+            task.queued -> downloads.pause(task.id)
+            else -> downloads.resume(task.id)
+        }
     }
 
     fun downloadVideos(videos: List<VideoEntry>) {
-        val current = items.associateBy { it.id }
+        val current = onlineItems.associateBy { it.id to it.url }
         val candidates = videos.filter {
             !it.isLocal && !it.isNas && !isDownloaded(it.id, it.urlCd) && it.id.isNotBlank() &&
-                it.src.isNotBlank() && downloads[it.id] == null
+                it.src.isNotBlank() && downloads.taskFor(it.id, it.urlCd)?.queued != true
         }.map { entry ->
             // A matching tweet in the Pektino feed may point to a different video or rendition.
-            current[entry.id]?.takeIf { it.url == entry.src } ?: MediaItem(
+            current[entry.id to entry.src] ?: MediaItem(
                 id = entry.id, url = entry.src, thumbnail = entry.poster, title = entry.title,
                 duration = entry.durationSec, favorite = entry.favorite, pv = entry.pv,
                 commentCount = entry.commentCount, postedAt = entry.postedAt, tweetUrl = entry.tweetUrl,
@@ -560,7 +668,20 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         if (candidates.isEmpty()) return showToast("没有需要下载的在线视频")
         val folder = folders.destination
         val learn = recommendations.enabled && !playbackHistory.incognito
-        val start = { downloads.enqueue(candidates, folder, learn); showToast("已加入下载中心") }
+        val start: () -> Unit = {
+            val job = downloads.enqueue(candidates, folder, learn)
+            viewModelScope.launch {
+                job.join()
+                if (downloads.error.isEmpty()) {
+                    val count = candidates.mapNotNull { downloads.taskFor(it.id, it.urlCd)?.token }.distinct().size
+                    if (count > 0) {
+                        val skipped = videos.size - count
+                        val detail = if (skipped > 0) "，已跳过 $skipped 个" else ""
+                        downloadNotice("已加入 $count 个下载任务$detail", DownloadTab.TASKS)
+                    }
+                }
+            }
+        }
         if (folder.isEmpty()) withStorageAccess(start) else start()
     }
 

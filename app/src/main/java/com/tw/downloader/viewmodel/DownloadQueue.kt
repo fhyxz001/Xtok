@@ -49,6 +49,10 @@ internal class DownloadQueue(
         if (task.total > 0) (task.bytes * 100.0 / task.total).toInt().coerceIn(0, 99) else 0,
         0, task.bytes, task.total,
     )
+    fun taskFor(id: String, alias: String) = tasks.firstOrNull { task ->
+        task.id == id || (task.item.urlCd.isNotBlank() && task.item.urlCd == id) ||
+            (alias.isNotBlank() && (task.id == alias || task.item.urlCd == alias))
+    }
     operator fun get(id: String) = tasks.firstOrNull { it.id == id && it.queued }?.let(::info)
 
     fun configure(limit: Int, attempts: Int) {

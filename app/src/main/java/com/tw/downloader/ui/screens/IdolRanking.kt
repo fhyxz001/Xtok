@@ -29,7 +29,12 @@ internal fun ColumnScope.IdolRanking(
     val session = vm.discovery
     val board = session.idolBoard
     val grid = rememberLazyGridState()
-    LaunchedEffect(board) { grid.scrollToItem(0) }
+    var previousBoard by remember { mutableStateOf(board) }
+    LaunchedEffect(board) {
+        val current = board
+        if (previousBoard != current) grid.scrollToItem(0)
+        previousBoard = current
+    }
 
     SectionTabs(IdolBoard.entries.map { it.label }, board.ordinal) { index ->
         val next = IdolBoard.entries[index]
@@ -92,7 +97,7 @@ internal fun ColumnScope.IdolRanking(
                         val status = when {
                             item.downloaded -> "已下载"
                             item.url in session.unavailable -> "链接失效"
-                            else -> vm.downloadProgress(item.id)?.let { "下载 ${it.percent}%" } ?: "#${index + 1}"
+                            else -> vm.downloadBadge(item) ?: "#${index + 1}"
                         }
                         val subtitle = item.tweetAccount.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
                         VideoCard(

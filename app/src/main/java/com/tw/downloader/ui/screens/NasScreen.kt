@@ -38,7 +38,6 @@ internal fun NasScreen(
     vm: NasViewModel,
     likes: VideoLikes,
     history: PlaybackHistory,
-    onCollect: (VideoEntry) -> Unit,
     onAddConnection: () -> Unit,
     onEditConnection: (NasConnection) -> Unit,
     onSave: (() -> Unit) -> Unit,

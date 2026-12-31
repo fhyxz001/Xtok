@@ -19,6 +19,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tw.downloader.data.model.LocalMediaItem
+import com.tw.downloader.data.model.HistoryRecord
+import com.tw.downloader.data.model.VideoStatus
+import com.tw.downloader.viewmodel.DownloadTab
 import com.tw.downloader.data.repository.*
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
@@ -29,57 +32,57 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun DownloadShortcut(vm: WaterfallViewModel, open: () -> Unit) {
+internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Unit) {
     val queue = vm.downloads
-    val queued = queue.tasks.count { it.queued }
-    val failed = queue.tasks.count { it.failure.isNotBlank() }
-    val summary = when {
-        queue.error.isNotBlank() -> "查看异常"
-        queued > 0 -> "$queued 个任务 · ${queue.percent}%  ${FormatUtils.fmtFileSize(queue.speed).let { if (it.isNotBlank()) "$it/s" else "" }}"
-        failed > 0 -> "$failed 个失败 · 点击重试"
-        queue.tasks.isNotEmpty() -> "${queue.tasks.size} 个已暂停"
-        else -> "已完成 ${vm.completedDownloads.size}"
-    }
-    Column(Modifier.fillMaxWidth().padding(horizontal = pageGutter).clip(posterShape).background(Surface)) {
-        ActionRow(Icons.Rounded.Downloading, "下载中心", Accent, summary, open)
-        if (queued > 0) LinearProgressIndicator({ queue.percent / 100f }, Modifier.fillMaxWidth())
-    }
-}
-
-@Composable
-internal fun DownloadScreen(vm: WaterfallViewModel, back: () -> Unit, play: (LocalMediaItem) -> Unit) {
-    val queue = vm.downloads
-    val tasks = queue.tasks
-    val failed = tasks.filter { it.failure.isNotEmpty() }
-    val pending = tasks.filter { it.failure.isEmpty() }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val failed = queue.tasks.filter { it.failure.isNotEmpty() }
+    val pending = queue.tasks.filter { it.failure.isEmpty() }
+    val tab = vm.downloadTab
+    val completed = vm.completedDownloads
     var settings by remember { mutableStateOf(false) }
     var cancel by remember { mutableStateOf<DownloadTask?>(null) }
+    var remove by remember { mutableStateOf<HistoryRecord?>(null) }
     LaunchedEffect(Unit) { vm.refreshHistoryState(); vm.loadLocalVideos() }
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { SubpageHeader("下载中心", back) }
+    TabPage {
+        PageHeader("下载中心") {
             ToolButton(Icons.Rounded.Settings, "下载设置") { settings = true }
         }
-        SectionTabs(listOf("下载中 ${pending.size}", "已完成 ${vm.completedDownloads.size}", "失败 ${failed.size}"), tab) { tab = it }
-        if (queue.error.isNotBlank()) ActionRow(Icons.Rounded.Refresh, queue.error, Error, "重试") { queue.restore() }
-        if (tab == 0) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
-                Text("${queue.activeCount} 个正在下载", Modifier.weight(1f), color = TextSecondary)
-                TextButton(onClick = { queue.pause() }, enabled = queue.pending) { Text("全部暂停") }
-                TextButton(onClick = { queue.resume() }, enabled = pending.any { it.paused }) { Text("全部开始") }
-            }
-        } else if (tab == 2 && failed.isNotEmpty()) {
-            TextButton(onClick = { queue.retryFailed() }, modifier = Modifier.align(Alignment.End)) { Text("重试全部失败任务") }
+        SectionTabs(listOf("任务 ${pending.size}", "已完成 ${completed.size}", "失败 ${failed.size}", "已删除"), tab.ordinal) {
+            vm.downloadTab = DownloadTab.entries[it]
+            vm.downloadFocus = null
         }
-        if (tab == 1) {
+        if (queue.error.isNotBlank()) ActionRow(Icons.Rounded.Refresh, queue.error, Error, "重试") { queue.restore() }
+        if (tab == DownloadTab.TASKS && pending.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
+                val speed = FormatUtils.fmtFileSize(queue.speed)
+                Text(if (queue.activeCount > 0) "${queue.activeCount} 个下载中 · $speed/s" else "${pending.size} 个任务",
+                    Modifier.weight(1f), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { queue.pause() }, enabled = queue.pending) { Text("全部暂停") }
+                TextButton(onClick = { queue.resume() }, enabled = pending.any { it.paused }) { Text("全部继续") }
+            }
+            LinearProgressIndicator({ queue.percent / 100f }, Modifier.fillMaxWidth())
+        } else if (tab == DownloadTab.FAILED && failed.isNotEmpty()) {
+            TextButton(onClick = { queue.retryFailed(); vm.downloadTab = DownloadTab.TASKS },
+                modifier = Modifier.align(Alignment.End)) { Text("重试全部失败任务") }
+        }
+        if (tab == DownloadTab.DELETED) {
+            HistoryRecords(vm, VideoStatus.DELETED)
+        } else if (tab == DownloadTab.COMPLETED) {
             val byUri = remember(vm.localItems) { vm.localItems.associateBy { it.uri } }
-            if (vm.completedDownloads.isEmpty()) EmptyPanel(Icons.Rounded.DownloadDone, "还没有已完成的下载", "保存成功后可在这里直接播放。")
-            LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
-                items(vm.completedDownloads, key = { it.id }) { record ->
+            val listState = rememberLazyListState()
+            val focus = vm.downloadFocus
+            LaunchedEffect(focus, completed) {
+                if (focus == null) return@LaunchedEffect
+                val index = completed.indexOfFirst { it.id == focus }
+                if (index >= 0) listState.scrollToItem(index)
+                vm.downloadFocus = null
+            }
+            if (completed.isEmpty()) EmptyPanel(Icons.Rounded.DownloadDone, "还没有已完成的下载", "保存成功后可在这里直接播放。")
+            LazyColumn(state = listState, contentPadding = gridPadding, verticalArrangement = gridGap) {
+                items(completed, key = { it.id }) { record ->
                     val local = byUri[record.filePath]
                     Row(Modifier.fillMaxWidth().clip(posterShape).background(Surface).clickable {
-                        if (local == null) vm.showToast("文件已移除或无权读取，请检查文件夹授权") else play(local)
+                        if (local != null) play(local) else if (vm.localLoading) vm.showToast("正在检查本地文件")
+                        else vm.showToast("文件已移除或无权读取，请检查文件夹授权")
                     }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         VideoPoster(local?.coverPath ?: record.thumbnail, Modifier.size(54.dp, 68.dp).clip(posterShape))
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
@@ -88,18 +91,20 @@ internal fun DownloadScreen(vm: WaterfallViewModel, back: () -> Unit, play: (Loc
                                 color = TextTertiary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (local != null) ToolButton(Icons.Rounded.PlayArrow, "播放", Accent) { play(local) }
+                        ToolButton(Icons.Rounded.Close, "移除下载记录", TextTertiary) { remove = record }
                     }
                 }
             }
-        } else {
-            val rows = if (tab == 0) pending else failed
-            if (rows.isEmpty()) EmptyPanel(Icons.Rounded.Download, if (tab == 0) "暂无下载任务" else "暂无失败任务",
+        } else key(tab) {
+            val rows = if (tab == DownloadTab.TASKS) pending else failed
+            if (rows.isEmpty()) EmptyPanel(Icons.Rounded.Download, if (tab == DownloadTab.TASKS) "暂无下载任务" else "暂无失败任务",
                 "保存位置 · ${folderName(vm.folders.destination)}", "下载设置", { settings = true })
             LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
                 items(rows, key = { it.token }) { task -> DownloadRow(vm, task) { cancel = task } }
             }
         }
     }
+    remove?.let { record -> RemoveRecordDialog(vm, record) { remove = null } }
     cancel?.let { task ->
         AlertDialog(onDismissRequest = { cancel = null }, title = { Text("取消下载？") },
             text = { Text("将丢弃此任务已下载的分片，不影响其他视频。") },
@@ -139,7 +144,12 @@ private fun DownloadRow(vm: WaterfallViewModel, task: DownloadTask, cancel: () -
             Text(status, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                 color = if (task.failure.isBlank()) TextSecondary else Error)
             if (!active && task.queued) TextButton(onClick = { queue.prioritize(task.id) }) { Text("优先") }
-            TextButton(onClick = { if (task.queued) queue.pause(task.id) else queue.resume(task.id) }) {
+            TextButton(onClick = {
+                if (task.queued) queue.pause(task.id) else {
+                    queue.resume(task.id)
+                    if (task.failure.isNotBlank()) vm.downloadTab = DownloadTab.TASKS
+                }
+            }) {
                 Text(if (task.queued) "暂停" else if (task.paused) "继续" else "重试")
             }
             ToolButton(Icons.Rounded.Close, "取消下载", TextTertiary, action = cancel)

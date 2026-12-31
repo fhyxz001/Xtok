@@ -1,8 +1,8 @@
 package com.tw.downloader.ui.screens
 
 import androidx.compose.foundation.border
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import com.tw.downloader.viewmodel.DownloadTab
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -52,14 +52,14 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 private enum class LibraryTab(val label: String) {
-    LIKES("喜欢"), RECENT("最近播放"), HISTORY("下载记录"), AUTHORS("作者")
+    LIKES("喜欢"), RECENT("最近播放"), AUTHORS("关注作者")
 }
 
 @Composable
-fun ManagerScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onLibrary: () -> Unit, onSettings: () -> Unit, onPlay: (VideoEntry, List<VideoEntry>) -> Unit) {
-    val pager = rememberPagerState { LibraryTab.entries.size }
-    val scope = rememberCoroutineScope()
-    fun select(tab: LibraryTab) { scope.launch { pager.animateScrollToPage(tab.ordinal) } }
+fun ManagerScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onAuthor: (String) -> Unit,
+                  onSettings: () -> Unit, onPlay: (VideoEntry, List<VideoEntry>) -> Unit) {
+    var selected by rememberSaveable { mutableStateOf(LibraryTab.LIKES) }
+    val pages = rememberSaveableStateHolder()
     var confirmClear by remember { mutableStateOf(false) }
     if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false }, title = { Text("清空最近播放？") },
         text = { Text("同时清除续播进度和已看去重记录，不影响喜欢和下载的视频。") },
@@ -67,22 +67,21 @@ fun ManagerScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onLibrary: () ->
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } })
     LaunchedEffect(Unit) { vm.refreshHistoryState() }
     TabPage {
-        ProfileHeader(vm, onSearch, onLibrary, onSettings, ::select)
-        SectionTabs(LibraryTab.entries.map { it.label }, pager.currentPage) { select(LibraryTab.entries[it]) }
+        ProfileHeader(vm, onSearch, onSettings) { selected = it }
+        SectionTabs(LibraryTab.entries.map { it.label }, selected.ordinal) { selected = LibraryTab.entries[it] }
         HorizontalDivider(color = Border)
-        HorizontalPager(pager, modifier = Modifier.fillMaxWidth().weight(1f)) { index ->
-            Column(Modifier.fillMaxSize()) {
-                ProfileTab(LibraryTab.entries[index], vm, { confirmClear = true }, onPlay)
+        pages.SaveableStateProvider(selected.name) {
+            Column(Modifier.fillMaxWidth().weight(1f)) {
+                ProfileTab(selected, vm, { confirmClear = true }, onPlay, onAuthor)
             }
         }
     }
 }
 
 @Composable
-private fun ProfileHeader(vm: WaterfallViewModel, search: () -> Unit, library: () -> Unit, settings: () -> Unit,
+private fun ProfileHeader(vm: WaterfallViewModel, search: () -> Unit, settings: () -> Unit,
                           select: (LibraryTab) -> Unit) {
     val compact = LocalConfiguration.current.screenHeightDp < 540
-    val favorites = vm.library.state.albums.flatMap { it.videos }.distinctBy { it.likeKey }.size
     Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Accent.copy(.14f), Background)))) {
         Row(Modifier.fillMaxWidth().padding(start = pageGutter, end = 6.dp, top = if (compact) 0.dp else 18.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -106,7 +105,7 @@ private fun ProfileHeader(vm: WaterfallViewModel, search: () -> Unit, library: (
                     color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
             }
             ToolButton(Icons.Rounded.Search, "全局搜索", action = search)
-            ToolButton(Icons.Rounded.Menu, "打开设置", action = settings)
+            ToolButton(Icons.Rounded.Settings, "打开设置", action = settings)
         }
         if (!compact) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp)) {
             @Composable fun RowScope.stat(title: String, count: Int, action: () -> Unit) {
@@ -116,16 +115,16 @@ private fun ProfileHeader(vm: WaterfallViewModel, search: () -> Unit, library: (
                     Text(title, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 }
             }
+            stat("喜欢", vm.likes.count) { select(LibraryTab.LIKES) }
             stat("关注", vm.follows.size) { select(LibraryTab.AUTHORS) }
-            stat("喜欢", vm.likes.records.size) { select(LibraryTab.LIKES) }
-            stat("已下载", vm.historyStats.downloaded) { select(LibraryTab.HISTORY) }
+            stat("已下载", vm.historyStats.downloaded) { vm.showDownloads(DownloadTab.COMPLETED) }
         }
     }
 }
 
 @Composable
 private fun ProfileTab(tab: LibraryTab, vm: WaterfallViewModel, clear: () -> Unit,
-                       onPlay: (VideoEntry, List<VideoEntry>) -> Unit) {
+                       onPlay: (VideoEntry, List<VideoEntry>) -> Unit, onAuthor: (String) -> Unit) {
     when (tab) {
         LibraryTab.LIKES, LibraryTab.RECENT -> {
             val recent = tab == LibraryTab.RECENT
@@ -175,61 +174,67 @@ private fun ProfileTab(tab: LibraryTab, vm: WaterfallViewModel, clear: () -> Uni
                 }
             }
         }
-        LibraryTab.HISTORY -> DownloadHistory(vm)
-        LibraryTab.AUTHORS -> Authors(vm)
+        LibraryTab.AUTHORS -> Authors(vm, onAuthor)
     }
 }
 
 @Composable
-private fun DownloadHistory(vm: WaterfallViewModel) {
+internal fun ContentPreferences(vm: WaterfallViewModel, back: () -> Unit) {
+    var blocked by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().background(Background)) {
+        SubpageHeader("内容偏好", back)
+        SectionTabs(listOf("不感兴趣 ${vm.historyStats.ignored}", "屏蔽作者 ${vm.blocks.size}"),
+            if (blocked) 1 else 0) { blocked = it == 1 }
+        if (blocked) Authors(vm, null) else HistoryRecords(vm, VideoStatus.IGNORED)
+    }
+}
+
+@Composable
+internal fun HistoryRecords(vm: WaterfallViewModel, status: String) {
+    val ignored = status == VideoStatus.IGNORED
+    LaunchedEffect(status) { vm.setHistoryFilter(status) }
+    val records = vm.historyRecords.filter { it.status == status }
     val context = LocalContext.current
-    val stats = vm.historyStats
     var pending by remember { mutableStateOf<HistoryRecord?>(null) }
-    pending?.let { record ->
-        AlertDialog(onDismissRequest = { pending = null }, title = { Text("移除下载记录？") },
-            text = { Text("只移除这条记录，不删除本地文件。之后可以重新下载。") },
-            confirmButton = { TextButton(onClick = { vm.removeHistoryRecord(record.id); pending = null }) { Text("移除", color = Error) } },
-            dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } })
-    }
-    LazyRow(contentPadding = PaddingValues(horizontal = pageGutter), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(listOf(null to "全部", VideoStatus.DOWNLOADED to "已下载 ${stats.downloaded}",
-            VideoStatus.DELETED to "已删除 ${stats.deleted}", VideoStatus.IGNORED to "已忽略 ${stats.ignored}")) { (status, title) ->
-            FilterChipPill(title, vm.historyStatusFilter == status) { vm.setHistoryFilter(status) }
-        }
-    }
-    if (vm.historyRecords.isEmpty()) EmptyPanel(Icons.Rounded.History, "暂无记录", "下载、删除或忽略视频后可以在这里管理。")
-    else LazyColumn(contentPadding = gridPadding) {
-        items(vm.historyRecords, key = { it.id }) { record ->
-            val ignored = record.status == VideoStatus.IGNORED
-            val state = when (record.status) {
-                VideoStatus.DOWNLOADED -> "已下载"
-                VideoStatus.DELETED -> "已删除"
-                else -> "已忽略"
-            }
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    pending?.let { record -> RemoveRecordDialog(vm, record) { pending = null } }
+    if (records.isEmpty()) {
+        EmptyPanel(if (ignored) Icons.Rounded.VisibilityOff else Icons.Rounded.History,
+            if (ignored) "没有隐藏的视频" else "没有已删除的记录",
+            if (ignored) "在视频菜单中标记不感兴趣后，可在这里恢复。" else "已删除的下载只保留记录，不包含视频文件。")
+    } else LazyColumn(contentPadding = gridPadding) {
+        items(records, key = { it.id }) { record ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 VideoPoster(record.thumbnail, Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)))
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(record.title.ifBlank { record.id }, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("$state  ${record.updatedAt.take(10)}", style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1)
+                    Text(record.title.ifBlank { record.id }, style = MaterialTheme.typography.titleSmall,
+                        color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(record.updatedAt.take(10), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
                 }
-                if (FormatUtils.safeHttpUrl(record.tweetUrl) != null) ToolButton(Icons.AutoMirrored.Rounded.OpenInNew, "原帖", TextSecondary) { openExternalUrl(context, record.tweetUrl) }
-                TextButton(onClick = { if (ignored) vm.removeHistoryRecord(record.id) else pending = record }) { Text(if (ignored) "恢复" else "移除") }
+                if (FormatUtils.safeHttpUrl(record.tweetUrl) != null) ToolButton(Icons.AutoMirrored.Rounded.OpenInNew,
+                    "原帖", TextSecondary) { openExternalUrl(context, record.tweetUrl) }
+                TextButton(onClick = { if (ignored) vm.restoreIgnored(record) else pending = record }) {
+                    Text(if (ignored) "恢复" else "移除记录")
+                }
             }
         }
     }
 }
 
 @Composable
-private fun Authors(vm: WaterfallViewModel) {
+internal fun RemoveRecordDialog(vm: WaterfallViewModel, record: HistoryRecord, close: () -> Unit) {
+    AlertDialog(onDismissRequest = close, title = { Text("移除下载记录？") },
+        text = { Text("只移除这条记录，不删除本地文件。之后可以重新下载。") },
+        confirmButton = { TextButton(onClick = { vm.removeHistoryRecord(record.id); close() }) { Text("移除", color = Error) } },
+        dismissButton = { TextButton(onClick = close) { Text("取消") } })
+}
+
+@Composable
+private fun Authors(vm: WaterfallViewModel, onAuthor: ((String) -> Unit)?) {
     val focus = LocalFocusManager.current
     val context = LocalContext.current
-    var following by rememberSaveable { mutableStateOf(true) }
+    val following = onAuthor != null
     var name by rememberSaveable { mutableStateOf("") }
     val authors = if (following) vm.follows else vm.blocks
-    Row(Modifier.padding(horizontal = pageGutter), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        FilterChipPill("关注 ${vm.follows.size}", following) { following = true }
-        FilterChipPill("屏蔽 ${vm.blocks.size}", !following) { following = false }
-    }
     Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(name, { name = it }, singleLine = true, modifier = Modifier.weight(1f), shape = posterShape,
             placeholder = { Text("输入作者账号", color = TextTertiary) }, prefix = { Text("@") })
@@ -244,7 +249,12 @@ private fun Authors(vm: WaterfallViewModel) {
         items(authors, key = { it.handle }) { author ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("@${author.displayHandle}", color = TextPrimary, modifier = Modifier.weight(1f)
-                    .clickable { openExternalUrl(context, "https://x.com/${author.displayHandle}") }.padding(vertical = 14.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    .then(if (onAuthor != null) Modifier.clickable(onClickLabel = "查看本机收录的视频") {
+                        onAuthor(author.handle)
+                    } else Modifier).padding(vertical = 14.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                ToolButton(Icons.AutoMirrored.Rounded.OpenInNew, "打开作者主页", TextSecondary) {
+                    openExternalUrl(context, "https://x.com/${author.displayHandle}")
+                }
                 TextButton(onClick = { vm.setAuthorRelation(author.handle, AuthorRelation.NONE) }) { Text(if (following) "取消关注" else "解除屏蔽") }
             }
         }
@@ -252,7 +262,7 @@ private fun Authors(vm: WaterfallViewModel) {
 }
 
 @Composable
-fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Unit) {
+fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Unit, onPreferences: () -> Unit) {
     val context = LocalContext.current
     var clear by remember { mutableStateOf(false) }
     var speed by remember { mutableStateOf(false) }
@@ -367,6 +377,9 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
     Column(Modifier.fillMaxSize().background(Background).safeDrawingPadding()) {
         SubpageHeader("设置", onBack)
         LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
+            item {
+                ActionRow(Icons.Rounded.Tune, "内容偏好", detail = "不感兴趣与屏蔽作者", onClick = onPreferences)
+            }
             item { PersonalOptions(vm) }
             item {
                 Column(Modifier.background(Surface, posterShape)) {

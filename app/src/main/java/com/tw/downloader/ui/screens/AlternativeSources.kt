@@ -83,7 +83,6 @@ internal fun SourcePickerTitle(session: DiscoverySession) {
 @Composable
 internal fun AlternativeSources(
     vm: WaterfallViewModel,
-    onDownloads: () -> Unit,
     play: (List<MediaItem>, Int) -> Unit,
 ) {
     val session = vm.discovery
@@ -141,7 +140,6 @@ internal fun AlternativeSources(
                         DiscoverySource.PEKTINO -> Unit
                     }
                 }
-                ToolButton(Icons.Rounded.Download, "下载管理", action = onDownloads)
                 ToolButton(Icons.Rounded.Info, "数据源说明与原站") { showInfo = true }
                 ToolButton(Icons.Rounded.Close, "关闭扩展源并清空本次浏览列表", action = session::close)
             }
@@ -190,7 +188,12 @@ private fun ColumnScope.ClipRanking(
     val board = session.clipBoard
     val sort = session.clipSort
     val grid = rememberLazyGridState()
-    LaunchedEffect(board, sort) { grid.scrollToItem(0) }
+    var previousBoard by remember { mutableStateOf(board to sort) }
+    LaunchedEffect(board, sort) {
+        val current = board to sort
+        if (previousBoard != current) grid.scrollToItem(0)
+        previousBoard = current
+    }
 
     SectionTabs(ClipBoard.entries.map { it.label }, board.ordinal) { index ->
         val next = ClipBoard.entries[index]
@@ -234,12 +237,8 @@ private fun ColumnScope.ClipRanking(
         val media = vm.withHistory(clip.toMediaItem())
         val video = media.toVideoEntry()
         ActionSheet(media.title, { menu = null }) {
-            if (!media.downloaded) {
-                ActionRow(
-                    Icons.Rounded.Download,
-                    if (vm.downloadProgress(media.id) != null) "暂停下载" else "下载到本地",
-                ) { vm.downloadSingle(video); menu = null }
-            }
+            val download = vm.downloadState(media.id, media.urlCd)
+            ActionRow(download.stage.icon, download.stage.action) { vm.downloadSingle(video); menu = null }
             if (clip.tweetUrl.isNotEmpty()) {
                 ActionRow(Icons.AutoMirrored.Rounded.OpenInNew, "打开 X 原帖") {
                     menu = null; openExternalUrl(context, clip.tweetUrl)
@@ -315,7 +314,7 @@ private fun ColumnScope.ClipRanking(
                         val status = when {
                             media.downloaded -> "已下载"
                             media.url in session.unavailable -> "链接失效"
-                            else -> vm.downloadProgress(media.id)?.let { "下载 ${it.percent}%" } ?: "#${clip.rank}"
+                            else -> vm.downloadBadge(media) ?: "#${clip.rank}"
                         }
                         val meta = listOfNotNull(
                             clip.author.takeIf { it.isNotBlank() }?.let { "@$it" },
@@ -371,7 +370,12 @@ private fun ColumnScope.SimpleMediaFeed(
 ) {
     val session = vm.discovery
     val grid = rememberLazyGridState()
-    LaunchedEffect(selectedTab) { grid.scrollToItem(0) }
+    var previousBoard by remember { mutableStateOf(selectedTab) }
+    LaunchedEffect(selectedTab) {
+        val current = selectedTab
+        if (previousBoard != current) grid.scrollToItem(0)
+        previousBoard = current
+    }
 
     SectionTabs(tabs, selectedTab) { index ->
         if (index != selectedTab) onSelectTab(index)
@@ -429,7 +433,7 @@ private fun ColumnScope.SimpleMediaFeed(
                         val status = when {
                             media.downloaded -> "已下载"
                             media.url in session.unavailable -> "链接失效"
-                            else -> vm.downloadProgress(media.id)?.let { "下载 ${it.percent}%" }
+                            else -> vm.downloadBadge(media)
                         }
                         val meta = listOfNotNull(
                             media.tweetAccount.takeIf { it.isNotBlank() }?.let { "@$it" },

@@ -25,6 +25,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.TextButton
+import com.tw.downloader.ui.components.barHeight
+import com.tw.downloader.viewmodel.DownloadTab
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -66,7 +71,7 @@ object Routes {
     const val WATERFALL = "waterfall"
     const val DOWNLOADS = "downloads"
     const val DUPLICATES = "duplicates"
-    const val LIBRARY = "library"
+    const val PREFERENCES = "preferences"
     const val SEARCH = "search"
     const val LOCAL = "local"
     const val NAS = "nas"
@@ -130,11 +135,10 @@ fun TwNavGraph(navController: NavHostController) {
     }
     fun playFile(item: LocalMediaItem) = openPlayer(PlaybackQueue.Local(listOf(item.uri), 0))
     fun back() { navController.popBackStack() }
-    fun downloads() { navController.navigate(Routes.DOWNLOADS) }
-    fun library() { navController.navigate(Routes.LIBRARY) }
-    fun search() { navController.navigate(Routes.SEARCH) }
+    var searchAuthor by remember { mutableStateOf("") }
+    fun search() { searchAuthor = ""; navController.navigate(Routes.SEARCH) }
+    fun authorVideos(handle: String) { searchAuthor = handle; navController.navigate(Routes.SEARCH) }
 
-    vm.collecting = null
     LaunchedEffect(vm.library.error) {
         if (vm.library.error.isNotBlank()) { vm.showToast(vm.library.error); vm.library.error = "" }
     }
@@ -191,18 +195,18 @@ fun TwNavGraph(navController: NavHostController) {
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: Routes.HOME
-    var quickActions by remember { mutableStateOf<Boolean?>(null) }
+    var drawerOpen by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
     fun switchTab(tab: MainTab) {
-        if (tab.route == currentRoute) {
-            if (tab == MainTab.HOME && !vm.loading) vm.loadData()
-            return
-        }
+        if (tab.route == navController.currentDestination?.route) return
         if (currentRoute == Routes.NAS && tab == MainTab.LOCAL && navController.previousBackStackEntry?.destination?.route == Routes.LOCAL) {
             navController.popBackStack()
             return
         }
-        if (tab == MainTab.HOME) vm.updateSearchQuery("")
+        if (tab == MainTab.HOME) {
+            navController.popBackStack(Routes.HOME, inclusive = false, saveState = true)
+            return
+        }
         navController.navigate(tab.route) {
             popUpTo(Routes.HOME) { saveState = true }
             launchSingleTop = true
@@ -210,24 +214,16 @@ fun TwNavGraph(navController: NavHostController) {
         }
     }
     fun nas() { if (currentRoute != Routes.NAS) navController.navigate(Routes.NAS) }
-    if (quickActions == true) {
-        val dismiss = { quickActions = null }
-        ActionSheet("快捷操作", dismiss) {
-            val current = if (currentRoute == Routes.HOME) vm.items.find { it.id == vm.home.currentId } else null
-            if (current != null) {
-                if (!current.downloaded) ActionRow(Icons.Rounded.Download,
-                    if (vm.downloadProgress(current.id) == null) "下载当前视频" else "暂停当前下载") {
-                    dismiss(); vm.downloadSingle(current.toVideoEntry())
-                }
-            }
-            ActionRow(Icons.Rounded.FileDownload, "下载管理") { dismiss(); downloads() }
-            ActionRow(Icons.Rounded.Dns, "NAS 视频") { dismiss(); nas() }
-            if (!nasVm.readingConfig && !nasVm.configError) ActionRow(Icons.Rounded.AddToDrive, "添加连接") {
-                dismiss(); editingConnection = null; nasVm.resetSaveError(); navController.navigate(Routes.NAS_EDIT)
-            }
+    LaunchedEffect(vm.openDownloads) {
+        if (!vm.openDownloads) return@LaunchedEffect
+        vm.openDownloads = false
+        // Do not save a transient player or search screen as a tab's return destination.
+        while (navController.currentDestination?.route in setOf(Routes.PLAYER, Routes.SEARCH, Routes.DUPLICATES)) {
+            if (!navController.popBackStack()) break
         }
+        switchTab(MainTab.DOWNLOADS)
     }
-    val showBottomBar = currentRoute in setOf(Routes.HOME, Routes.WATERFALL, Routes.LOCAL, Routes.NAS, Routes.MANAGER) &&
+    val showBottomBar = currentRoute in setOf(Routes.HOME, Routes.WATERFALL, Routes.DOWNLOADS, Routes.LOCAL, Routes.NAS, Routes.MANAGER) &&
         !(currentRoute == Routes.HOME && fullscreen) &&
         !(currentRoute == Routes.WATERFALL && (vm.selectMode || vm.selectedIds.isNotEmpty())) &&
         !(currentRoute == Routes.LOCAL && (vm.localSelectMode || vm.localSelectedUris.isNotEmpty()))
@@ -265,8 +261,8 @@ fun TwNavGraph(navController: NavHostController) {
             ) {
                 composable(Routes.HOME, enterTransition = { tabEnter }, exitTransition = { tabExit },
                     popEnterTransition = { tabEnter }) {
-                    HomeScreen(vm, active = currentRoute == Routes.HOME && quickActions == null,
-                        onMenu = { quickActions = false }, onSearch = ::search,
+                    HomeScreen(vm, active = currentRoute == Routes.HOME && !drawerOpen,
+                        onMenu = { drawerOpen = true }, onSearch = ::search,
                         onDiscover = { switchTab(MainTab.DISCOVER) },
                         fullscreen = fullscreen, setFullscreen = { fullscreen = it })
                 }
@@ -277,7 +273,7 @@ fun TwNavGraph(navController: NavHostController) {
                     popEnterTransition = { tabEnter },
                 ) {
                     WaterfallScreen(
-                        vm = vm, onSearch = ::search, onDownloads = ::downloads,
+                        vm = vm, onSearch = ::search,
                         onIdolPlayer = { items, index ->
                             openPlayer(PlaybackQueue.Discovery(items.map { it.toVideoEntry() }, index))
                         },
@@ -294,7 +290,7 @@ fun TwNavGraph(navController: NavHostController) {
                     popEnterTransition = { tabEnter },
                 ) {
                     LocalVideosScreen(
-                        vm = vm, onDownloads = ::downloads, onLibrary = ::library,
+                        vm = vm,
                         onNas = ::nas, onDuplicates = { navController.navigate(Routes.DUPLICATES) },
                         onNavigateToPlayer = { localList, index ->
                             openPlayer(PlaybackQueue.Local(localList.map { it.uri }, index))
@@ -311,7 +307,6 @@ fun TwNavGraph(navController: NavHostController) {
                     NasScreen(
                         vm = nasVm,
                         likes = vm.likes,
-                        onCollect = { vm.collecting = it },
                         history = vm.playbackHistory,
                         onAddConnection = {
                             editingConnection = null
@@ -357,20 +352,18 @@ fun TwNavGraph(navController: NavHostController) {
                     popEnterTransition = { tabEnter },
                 ) {
                     ManagerScreen(
-                        vm = vm, onSearch = ::search, onLibrary = ::library,
+                        vm = vm, onSearch = ::search, onAuthor = ::authorVideos,
                         onSettings = { navController.navigate(Routes.SETTINGS) },
                         onPlay = ::playSaved,
                     )
                 }
 
-                composable(Routes.DOWNLOADS) { DownloadScreen(vm, ::back, ::playFile) }
+                composable(Routes.DOWNLOADS, enterTransition = { tabEnter }, exitTransition = { tabExit },
+                    popEnterTransition = { tabEnter }) { DownloadScreen(vm, ::playFile) }
                 composable(Routes.DUPLICATES) { DuplicatesScreen(vm, ::back, ::playFile) }
-                composable(Routes.LIBRARY) { LibraryScreen(vm, nasVm, null, ::back, ::playMixed) }
-                composable("library/{album}") { entry ->
-                    LibraryScreen(vm, nasVm, entry.arguments?.getString("album"), ::back, ::playMixed)
-                }
+                composable(Routes.PREFERENCES) { ContentPreferences(vm, ::back) }
                 composable(Routes.SEARCH) {
-                    GlobalSearchScreen(vm, nasVm, ::back, { navController.navigate("library/$it") }) { video, videos ->
+                    GlobalSearchScreen(vm, nasVm, ::back, searchAuthor) { video, videos ->
                         playMixed(video, videos, false)
                     }
                 }
@@ -444,8 +437,8 @@ fun TwNavGraph(navController: NavHostController) {
                             val local = remember(vm.localItems) { vm.localItems.associateBy { it.uri } }
                             session.uris.mapNotNull { uri -> local[uri]?.toVideoEntry(vm.localThumbOverrides[uri].orEmpty()) }
                         }
-                        is PlaybackQueue.Saved -> remember(session, vm.items, vm.localItems) {
-                            val current = vm.items.associateBy { it.toVideoEntry().likeKey }
+                        is PlaybackQueue.Saved -> remember(session, vm.onlineItems, vm.localItems) {
+                            val current = vm.onlineItems.associateBy { it.toVideoEntry().likeKey }
                             val local = vm.localItems.associateBy { it.uri }
                             session.videos.mapNotNull { video ->
                                 when {
@@ -491,7 +484,8 @@ fun TwNavGraph(navController: NavHostController) {
                     enterTransition = { pushEnter }, exitTransition = { pushExit },
                     popEnterTransition = { popEnter }, popExitTransition = { popExit },
                 ) {
-                    SettingsScreen(vm, onBack = { navController.popBackStack() }, onProxy = { navController.navigate(Routes.PROXY) })
+                    SettingsScreen(vm, onBack = { navController.popBackStack() }, onProxy = { navController.navigate(Routes.PROXY) },
+                        onPreferences = { navController.navigate(Routes.PREFERENCES) })
                 }
 
                 composable(
@@ -552,11 +546,39 @@ fun TwNavGraph(navController: NavHostController) {
                 animationSpec = tween(200, easing = AppEaseOut),
             ) + fadeOut(tween(180)),
         ) {
-            AppBottomBar(currentRoute, onCreate = { quickActions = true }, onSelect = ::switchTab)
+            val queue = vm.downloads
+            val failures = queue.tasks.count { it.failure.isNotBlank() }
+            AppBottomBar(currentRoute, if (queue.pending) queue.percent else null, failures) { tab ->
+                if (tab == MainTab.DOWNLOADS && currentRoute != Routes.DOWNLOADS) {
+                    vm.downloadTab = when {
+                        queue.pending -> DownloadTab.TASKS
+                        failures > 0 -> DownloadTab.FAILED
+                        queue.tasks.isNotEmpty() -> DownloadTab.TASKS
+                        vm.completedDownloads.isNotEmpty() -> DownloadTab.COMPLETED
+                        else -> DownloadTab.TASKS
+                    }
+                }
+                switchTab(tab)
+            }
         }
 
-        val drawerOpen = quickActions == false
-        val dismissDrawer = { quickActions = null }
+        vm.notice?.let { notice ->
+            LaunchedEffect(notice) {
+                delay(5_000)
+                vm.dismissNotice(notice)
+            }
+            Snackbar(
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, bottom = if (showBottomBar) barHeight + 10.dp else 16.dp),
+                action = {
+                    TextButton(onClick = { vm.dismissNotice(notice); notice.action() }) {
+                        Text(notice.label, color = MaterialTheme.colorScheme.inversePrimary)
+                    }
+                },
+            ) { Text(notice.message) }
+        }
+
+        val dismissDrawer = { drawerOpen = false }
         BackHandler(enabled = drawerOpen) { dismissDrawer() }
         AnimatedVisibility(
             visible = drawerOpen,
@@ -608,8 +630,10 @@ fun TwNavGraph(navController: NavHostController) {
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                 )
                 HorizontalDivider(color = TextPrimary.copy(alpha = 0.08f), modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-                ActionRow(Icons.Rounded.GridView, "发现与数据源") { dismissDrawer(); switchTab(MainTab.DISCOVER) }
-                ActionRow(Icons.Rounded.FileDownload, "下载管理") { dismissDrawer(); downloads() }
+                ActionRow(Icons.Rounded.Refresh, "换一批视频", detail = "刷新当前频道") {
+                    dismissDrawer(); vm.home.refresh()
+                }
+                ActionRow(Icons.Rounded.Tune, "内容偏好") { dismissDrawer(); navController.navigate(Routes.PREFERENCES) }
                 ActionRow(Icons.Rounded.Dns, "NAS 视频") { dismissDrawer(); nas() }
                 Spacer(Modifier.weight(1f))
                 HorizontalDivider(color = TextPrimary.copy(alpha = 0.08f), modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))

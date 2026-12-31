@@ -39,11 +39,12 @@ private fun highlight(value: String, words: List<String>) = buildAnnotatedString
 
 @Composable
 internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back: () -> Unit,
-                                openAlbum: (String) -> Unit, play: (VideoEntry, List<VideoEntry>) -> Unit) {
+                                initialAuthor: String, play: (VideoEntry, List<VideoEntry>) -> Unit) {
     val privateMode = vm.playbackHistory.incognito
     val scope = rememberCoroutineScope()
-    var query by if (privateMode) remember { mutableStateOf("") } else rememberSaveable { mutableStateOf("") }
-    var tab by rememberSaveable { mutableStateOf(SearchScope.ALL) }
+    val scopes = remember { SearchScope.entries.filterNot { it == SearchScope.SAVED } }
+    var query by if (privateMode) remember { mutableStateOf(initialAuthor) } else rememberSaveable { mutableStateOf(initialAuthor) }
+    var tab by rememberSaveable { mutableStateOf(if (initialAuthor.isBlank()) SearchScope.ALL else SearchScope.AUTHOR) }
     val words = remember(query) { searchTerms(query) }
     val store = vm.library
     val library = store.state
@@ -64,8 +65,8 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
     LaunchedEffect(nasConnections, nasIndexes) {
         nasIndex = withContext(Dispatchers.Default) { nas.media.allVideos(nasConnections) }
     }
-    val catalog = remember(nasIndex, indexed, vm.items, nas.entries, nas.connection, vm.likes.records, vm.playbackHistory.records, vm.completedDownloads) {
-        vm.items.map { it.toVideoEntry() } + nas.playableEntries.mapNotNull(nas::videoEntry) + nasIndex + indexed +
+    val catalog = remember(nasIndex, indexed, vm.onlineItems, nas.entries, nas.connection, vm.likes.records, vm.playbackHistory.records, vm.completedDownloads) {
+        vm.onlineItems.map { it.toVideoEntry() } + nas.playableEntries.mapNotNull(nas::videoEntry) + nasIndex + indexed +
             vm.likes.records.map { it.video } + vm.playbackHistory.records.map { it.video } +
             vm.completedDownloads.filter { it.url.isNotBlank() }.map {
                 VideoEntry(id = it.id, src = it.url, title = it.title, poster = it.thumbnail, tweetAccount = it.tweetAccount,
@@ -84,10 +85,7 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
         hits = withContext(Dispatchers.Default) { searchLibrary(text, category, library, local, catalog) }
         searching = false
     }
-    val albums = if (tab == SearchScope.ALL || tab == SearchScope.SAVED) library.albums.filter { album ->
-        words.all { album.name.contains(it, true) }
-    } else emptyList()
-    val authors = if (tab == SearchScope.ALL || tab == SearchScope.AUTHOR) (vm.follows + vm.blocks).filter { author ->
+    val authors = if (tab == SearchScope.ALL) vm.follows.filter { author ->
         words.all { author.handle.contains(it, true) || author.note.contains(it, true) }
     } else emptyList()
     fun save() {
@@ -95,8 +93,8 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
         if (!privateMode && words.isNotEmpty()) store.update { it.rememberSearch(text, privateMode) }
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-        SearchHeader(query, "全局搜索 · 视频、作者、文件名、合集", { query = it.take(120) }, back, ::save)
-        SectionTabs(SearchScope.entries.map { it.label }, tab.ordinal) { tab = SearchScope.entries[it] }
+        SearchHeader(query, "搜索本机索引 · 视频、作者、文件名", { query = it.take(120) }, back, ::save)
+        SectionTabs(scopes.map { it.label }, scopes.indexOf(tab)) { tab = scopes[it] }
         if (words.isEmpty()) {
             LazyColumn(contentPadding = gridPadding) {
                 item {
@@ -122,14 +120,11 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
             }
         } else if (searching || reading || vm.localLoading) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
-        } else if (hits.isEmpty() && albums.isEmpty() && authors.isEmpty()) {
+        } else if (hits.isEmpty() && authors.isEmpty()) {
             EmptyPanel(Icons.Rounded.SearchOff, "未找到结果", "仅搜索本机已索引或可用的内容。试试其他关键词或分类。")
         } else key(tab, query) {
             val playlist = remember(hits) { hits.map { it.video } }
             LazyColumn(contentPadding = gridPadding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(albums) { album -> ActionRow(Icons.Rounded.Bookmark, album.name, Accent, "${album.videos.size} 个") {
-                    save(); openAlbum(album.id)
-                } }
                 items(authors) { author -> ActionRow(Icons.Rounded.Person, "@${author.displayHandle}", detail = author.note) {
                     save(); query = author.handle; tab = SearchScope.AUTHOR
                 } }
@@ -143,7 +138,7 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             Text(highlight(video.title.ifBlank { video.id }, words), maxLines = 2, overflow = TextOverflow.Ellipsis)
                             val detail = listOf(video.source.label, video.tweetAccount.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty(),
-                                hit.albums.joinToString(" / "), hit.file, video.id, video.urlCd).filter { it.isNotBlank() }.distinct()
+                                hit.file, video.id, video.urlCd).filter { it.isNotBlank() }.distinct()
                             Text(highlight(detail.joinToString(" · "), words), maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodySmall, color = TextTertiary)
                         }

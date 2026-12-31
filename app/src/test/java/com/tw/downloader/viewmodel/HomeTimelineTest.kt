@@ -34,23 +34,19 @@ class HomeTimelineTest {
         assertEquals("author", timeline.resolve(updated, items).single().tweetAccount)
     }
 
-    @Test fun followingOnlyShowsTrackedAuthorsAndNeverLeaksIntoRecommendations() {
+    @Test fun followedAuthorsRespectTheSameRankingAsOtherAuthors() {
         val timeline = HomeTimeline()
         val loaded = listOf(item("a"), item("b").copy(authorRelation = AuthorRelation.FOLLOW))
-        timeline.reset(onlyFollowing = true)
-        val followed = timeline.resolve(loaded, emptyList())
-        assertEquals("b", followed.single().id)
-        timeline.rememberOrder(followed)
-        assertTrue(timeline.resolve(listOf(item("a"), item("b")), loaded).isEmpty())
-        timeline.reset(onlyFollowing = false)
-        assertEquals("a", timeline.resolve(loaded, listOf(item("a"))).single().id)
+        assertEquals("a", timeline.resolve(loaded, loaded.take(1)).single().id)
+        assertEquals(listOf("b", "a"), timeline.resolve(loaded, loaded.reversed()).map { it.id })
     }
 
-    @Test fun homeUsesTheWholeScreenForPagingAndHorizontalChannelSwitches() {
+    @Test fun homePagesVerticallyAcrossTheScreenAndIgnoresHorizontalDrags() {
         val prefs = PlayerPrefs()
         for (x in listOf(.02f, .5f, .98f)) {
-            assertEquals(DragAction.PAGE, dragAction(x, 4f, -100f, prefs, channels = true))
-            assertEquals(DragAction.CHANNEL, dragAction(x, -100f, 4f, prefs, channels = true))
+            assertEquals(DragAction.PAGE, dragAction(x, 4f, -100f, prefs, homeFeed = true))
+            assertEquals(DragAction.IGNORE, dragAction(x, -100f, 4f, prefs, homeFeed = true))
+            assertEquals(DragAction.IGNORE, dragAction(x, 100f, 4f, prefs, homeFeed = true))
         }
         assertEquals(DragAction.SEEK, dragAction(.5f, 88f, 4f, prefs))
         assertEquals(DragAction.VOLUME, dragAction(.92f, 0f, 80f, prefs))

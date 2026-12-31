@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -108,8 +107,8 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
     if (sorting) ActionSheet("排序方式", { sorting = false }) {
         LocalSort.entries.forEach { order ->
             val selected = vm.localSort == order
-            ActionRow(if (selected) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.Sort, order.label,
-                if (selected) Accent else TextPrimary) { vm.updateLocalSort(order); sorting = false }
+            ActionRow(if (selected) Icons.Rounded.Check else AppIcons.Sort, order.label,
+                if (selected) ActionInk else TextPrimary) { vm.updateLocalSort(order); sorting = false }
         }
     }
     menu?.let { item ->
@@ -125,11 +124,11 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
                 vm.filterLocal(LocalFilter.ALL)
                 vm.filterFolder(item.folder)
             }
-            ActionRow(Icons.Rounded.Checklist, "批量选择") { menu = null; vm.toggleLocalSelect(item.uri) }
+            ActionRow(AppIcons.Select, "批量选择") { menu = null; vm.toggleLocalSelect(item.uri) }
             if (FormatUtils.safeHttpUrl(item.tweetUrl) != null) ActionRow(Icons.AutoMirrored.Rounded.OpenInNew, "打开原帖") {
                 openExternalUrl(context, item.tweetUrl); menu = null
             }
-            if (FormatUtils.safeHttpUrl(item.authorUrl) != null) ActionRow(Icons.Rounded.Person, "作者主页") {
+            if (FormatUtils.safeHttpUrl(item.authorUrl) != null) ActionRow(AppIcons.Profile, "作者主页") {
                 openExternalUrl(context, item.authorUrl); menu = null
             }
             ActionRow(Icons.Rounded.DeleteOutline, "删除文件", Error) { menu = null; deletion = listOf(item) }
@@ -144,22 +143,23 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
                 }
                 searching -> SearchHeader(vm.localSearchQuery, "搜索文件名、标题或 @作者", vm::updateLocalSearch, ::closeSearch)
                 else -> PageHeader("本地", summary) {
-                    ToolButton(Icons.Rounded.Search, "搜索本地视频") { searching = true }
-                    ToolButton(Icons.AutoMirrored.Rounded.Sort, "排序：${vm.localSort.label}", if (vm.localSort == LocalSort.TIME_DESC) TextPrimary else Accent) { sorting = true }
-                    ToolButton(Icons.Rounded.Checklist, "多选", enabled = items.isNotEmpty()) { vm.toggleLocalSelectMode() }
+                    ToolButton(AppIcons.Search, "搜索本地视频") { searching = true }
+                    ToolButton(AppIcons.Sort, "排序：${vm.localSort.label}", if (vm.localSort == LocalSort.TIME_DESC) TextPrimary else Accent) { sorting = true }
+                    ToolButton(AppIcons.Select, "多选", enabled = items.isNotEmpty()) { vm.toggleLocalSelectMode() }
                 }
             }
             if (!selecting) {
                 if (!searching) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { folders = true }, modifier = Modifier.weight(1f)) {
+                        val colors = ButtonDefaults.textButtonColors(contentColor = TextPrimary)
+                        TextButton(onClick = { folders = true }, modifier = Modifier.weight(1f), colors = colors) {
                             Icon(Icons.Rounded.Folder, null, modifier = Modifier.size(19.dp))
                             Text("  " + (vm.localFolder?.let(::folderName) ?: "全部文件夹"), maxLines = 1,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                             Icon(Icons.Rounded.ArrowDropDown, "选择文件夹")
                         }
-                        TextButton(onClick = onNas) { Text("NAS 文件") }
-                        TextButton(onClick = onDuplicates) { Text("查找重复") }
+                        TextButton(onClick = onNas, colors = colors) { Text("NAS 文件") }
+                        TextButton(onClick = onDuplicates, colors = colors) { Text("查找重复") }
                     }
                 }
                 SectionTabs(LocalFilter.entries.map { it.label }, vm.localFilter.ordinal) { vm.filterLocal(LocalFilter.entries[it]) }
@@ -188,8 +188,8 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
                     items.isEmpty() -> EmptyPanel(Icons.Rounded.VideoLibrary, if (vm.localError.isEmpty()) "还没有本地视频" else "无法读取视频",
                         vm.localError.ifBlank { "可添加已有视频的文件夹，或从发现页下载视频。" },
                         if (hasAccess) "重新扫描" else if (denied) "打开权限设置" else "授权读取视频", ::accessVideos)
-                    else -> LazyVerticalGrid(videoColumns(), state = grid, contentPadding = gridPadding,
-                        horizontalArrangement = gridGap, verticalArrangement = gridGap, modifier = Modifier.fillMaxSize()) {
+                    else -> LazyVerticalGrid(videoColumns(), state = grid, contentPadding = videoGridPadding,
+                        horizontalArrangement = videoGridGap, verticalArrangement = gridGap, modifier = Modifier.fillMaxSize()) {
                         itemsIndexed(items, key = { _, item -> item.uri }) { index, item ->
                             val cover = vm.localThumbOverrides[item.uri].orEmpty()
                             val video = remember(item, cover) { item.toVideoEntry(cover) }

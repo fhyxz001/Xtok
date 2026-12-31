@@ -52,14 +52,14 @@ internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Un
     LaunchedEffect(Unit) { vm.refreshHistoryState(); vm.loadLocalVideos() }
     TabPage {
         PageHeader("下载中心") {
-            ToolButton(Icons.Rounded.Settings, "下载设置") { settings = true }
+            ToolButton(AppIcons.Settings, "下载设置") { settings = true }
         }
         SectionTabs(downloadDestinations, 0) { if (it == 1) vm.nasDownloadTab = true }
-        SectionTabs(listOf("任务 ${pending.size}", "已完成 ${completed.size}", "失败 ${failed.size}", "已删除"), tab.ordinal) {
+        FilterTabs(listOf("任务 ${pending.size}", "已完成 ${completed.size}", "失败 ${failed.size}", "已删除"), tab.ordinal) {
             vm.downloadTab = DownloadTab.entries[it]
             vm.downloadFocus = null
         }
-        if (queue.error.isNotBlank()) ActionRow(Icons.Rounded.Refresh, queue.error, Error, "重试") { queue.restore() }
+        if (queue.error.isNotBlank()) ActionRow(AppIcons.Refresh, queue.error, Error, "重试") { queue.restore() }
         if (tab == DownloadTab.TASKS && pending.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
                 val speed = FormatUtils.fmtFileSize(queue.speed)
@@ -68,7 +68,7 @@ internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Un
                 TextButton(onClick = { queue.pause() }, enabled = queue.pending) { Text("全部暂停") }
                 TextButton(onClick = { queue.resume() }, enabled = pending.any { it.paused }) { Text("全部继续") }
             }
-            LinearProgressIndicator({ queue.percent / 100f }, Modifier.fillMaxWidth())
+            DownloadProgress(queue.percent)
         } else if (tab == DownloadTab.FAILED && failed.isNotEmpty()) {
             TextButton(onClick = { queue.retryFailed(); vm.downloadTab = DownloadTab.TASKS },
                 modifier = Modifier.align(Alignment.End)) { Text("重试全部失败任务") }
@@ -99,14 +99,14 @@ internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Un
                             Text(local?.let { folderName(it.folder) } ?: if (vm.localLoading) "正在检查…" else "文件不可用",
                                 color = TextTertiary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (local != null) ToolButton(Icons.Rounded.PlayArrow, "播放", Accent) { play(local) }
-                        ToolButton(Icons.Rounded.Close, "移除下载记录", TextTertiary) { remove = record }
+                        if (local != null) ToolButton(AppIcons.Play, "播放", Accent) { play(local) }
+                        ToolButton(AppIcons.Close, "移除下载记录", TextTertiary) { remove = record }
                     }
                 }
             }
         } else key(tab) {
             val rows = if (tab == DownloadTab.TASKS) pending else failed
-            if (rows.isEmpty()) EmptyPanel(Icons.Rounded.Download, if (tab == DownloadTab.TASKS) "暂无手机下载任务" else "暂无失败任务",
+            if (rows.isEmpty()) EmptyPanel(AppIcons.Download, if (tab == DownloadTab.TASKS) "暂无手机下载任务" else "暂无失败任务",
                 "保存位置 · ${folderName(vm.folders.destination)}", "下载设置", { settings = true })
             LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
                 items(rows, key = { it.token }) { task -> DownloadRow(vm, task) { cancel = task } }
@@ -121,6 +121,13 @@ internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Un
             dismissButton = { TextButton(onClick = { cancel = null }) { Text("保留任务") } })
     }
     if (settings) FolderSheet(vm, downloadSettings = true) { settings = false }
+}
+
+@Composable
+private fun DownloadProgress(percent: Int) {
+    LinearProgressIndicator(progress = { percent.coerceIn(0, 100) / 100f },
+        modifier = Modifier.fillMaxWidth().height(3.dp), color = Success, trackColor = Fill,
+        gapSize = 0.dp, drawStopIndicator = {})
 }
 
 @Composable
@@ -144,7 +151,7 @@ private fun DownloadRow(vm: WaterfallViewModel, task: DownloadTask, cancel: () -
                 Text(FormatUtils.fmtFileSize(info.downloadedBytes).ifBlank { "0 B" } + " / " +
                     FormatUtils.fmtFileSize(info.totalBytes).ifBlank { "未知大小" } + "   ${info.percent}%",
                     style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                LinearProgressIndicator({ info.percent / 100f }, Modifier.fillMaxWidth())
+                DownloadProgress(info.percent)
                 Text(folderName(task.folder), color = TextTertiary, style = MaterialTheme.typography.bodySmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -161,7 +168,7 @@ private fun DownloadRow(vm: WaterfallViewModel, task: DownloadTask, cancel: () -
             }) {
                 Text(if (task.queued) "暂停" else if (task.paused) "继续" else "重试")
             }
-            ToolButton(Icons.Rounded.Close, "取消下载", TextTertiary, action = cancel)
+            ToolButton(AppIcons.Close, "取消下载", TextTertiary, action = cancel)
         }
     }
 }
@@ -213,7 +220,7 @@ internal fun FolderSheet(vm: WaterfallViewModel, downloadSettings: Boolean, dism
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
                     ActionRow(if (selected) Icons.Rounded.Check else Icons.Rounded.Folder, folderName(key),
-                        if (selected) Accent else TextPrimary, if (key in vm.unavailableFolders) "需授权" else groups[key] ?: "0 个") {
+                        if (selected) ActionInk else TextPrimary, if (key in vm.unavailableFolders) "需授权" else groups[key] ?: "0 个") {
                         if (downloadSettings) runCatching { folders.choose(key) }.onFailure { vm.showToast("请重新选择此目录以授予写入权限") }
                         else { vm.filterFolder(key); dismiss() }
                     }
@@ -221,7 +228,7 @@ internal fun FolderSheet(vm: WaterfallViewModel, downloadSettings: Boolean, dism
                 if (!downloadSettings && key.isNotEmpty()) ToolButton(Icons.Rounded.RemoveCircleOutline, "移除文件夹") { removing = key }
             }
         }
-        ActionRow(Icons.Rounded.CreateNewFolder, if (downloadSettings) "选择其他保存目录" else "添加或重新授权文件夹", Accent) { picker.launch(null) }
+        ActionRow(Icons.Rounded.CreateNewFolder, if (downloadSettings) "选择其他保存目录" else "添加或重新授权文件夹", ActionInk) { picker.launch(null) }
         if (downloadSettings) {
             ActionRow(if (advanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, "高级下载选项",
                 detail = if (advanced) "收起" else "并发与重试") { advanced = !advanced }
@@ -279,7 +286,7 @@ internal fun DuplicatesScreen(vm: WaterfallViewModel, back: () -> Unit, play: (L
             else LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
                 item { Text("$summary\n最多可节省 ${FormatUtils.fmtFileSize(space)} · 不会自动删除", color = TextSecondary) }
                 data.groups.forEachIndexed { index, group ->
-                    item { Text("第 ${index + 1} 组 · 每个 ${FormatUtils.fmtFileSize(group.first().sizeBytes)}", color = Accent) }
+                    item { Text("第 ${index + 1} 组 · 每个 ${FormatUtils.fmtFileSize(group.first().sizeBytes)}", color = ActionInk) }
                     items(group, key = { it.uri }) { item ->
                         Row(Modifier.fillMaxWidth().clip(posterShape).background(Surface).clickable { play(item) }.padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically) {

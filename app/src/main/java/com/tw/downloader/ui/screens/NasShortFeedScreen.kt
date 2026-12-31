@@ -13,15 +13,11 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -29,13 +25,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -62,9 +57,16 @@ import com.tw.downloader.data.nas.OpenListAuth
 import com.tw.downloader.data.nas.sourceKey
 import com.tw.downloader.data.player.PlaybackLoad
 import com.tw.downloader.data.player.StartupSource
+import com.tw.downloader.ui.components.AppIcons
 import com.tw.downloader.ui.components.PlaybackPoster
 import com.tw.downloader.ui.components.PlaybackWait
+import com.tw.downloader.ui.components.ToolButton
+import com.tw.downloader.ui.components.pageGutter
+import com.tw.downloader.ui.components.posterShape
 import com.tw.downloader.ui.components.rememberPlaybackWait
+import com.tw.downloader.ui.theme.Cyan
+import com.tw.downloader.ui.theme.PlayerBg
+import com.tw.downloader.ui.theme.PureWhite
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -110,18 +112,9 @@ internal fun NasShortFeedScreen(
 ) {
     BackHandler(enabled = routeActive, onBack = onClose)
     if (items.isEmpty()) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier
-                    .statusBarsPadding()
-                    .padding(8.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f)),
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = Color.White)
-            }
-            Text("暂无可浏览的视频或图片合集", color = Color.White, modifier = Modifier.align(Alignment.Center))
+        Box(Modifier.fillMaxSize().background(PlayerBg)) {
+            VideoHeader { ToolButton(AppIcons.Back, "返回", PureWhite, action = onClose) }
+            Text("暂无可浏览的视频或图片合集", color = PureWhite, modifier = Modifier.align(Alignment.Center))
         }
         return
     }
@@ -250,7 +243,7 @@ internal fun NasShortFeedScreen(
         exoPlayer.playWhenReady = prepared && routeActive && visible && !paused && errorMsg.isEmpty()
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().background(PlayerBg)) {
         VerticalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
@@ -279,47 +272,22 @@ internal fun NasShortFeedScreen(
             }
         }
 
-        // Top bar overlay
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f)),
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = Color.White)
-            }
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = "${connection.name} · 短视频",
-                color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            )
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = "${pagerState.currentPage + 1} / ${items.size}",
-                color = Color.White.copy(alpha = 0.9f),
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            )
+        VideoHeader {
+            ToolButton(AppIcons.Back, "返回", PureWhite, action = onClose)
+            Text("${connection.name} · 短视频", color = PureWhite, style = MaterialTheme.typography.titleMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text("${pagerState.currentPage + 1} / ${items.size}", color = PureWhite,
+                style = MaterialTheme.typography.titleSmall, maxLines = 1, modifier = Modifier.padding(horizontal = 10.dp))
         }
     }
+}
+
+@Composable
+private fun BoxScope.NasCaption(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
+        .background(Brush.verticalGradient(listOf(Color.Transparent, PlayerBg.copy(.57f), PlayerBg.copy(.85f))))
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+        .padding(horizontal = pageGutter).padding(top = 64.dp, bottom = 20.dp), content = content)
 }
 
 @OptIn(UnstableApi::class)
@@ -359,8 +327,8 @@ private fun NasShortVideoPage(
 
         if (errorMsg.isEmpty() && (wait == PlaybackWait.STARTING || wait == PlaybackWait.BUFFERING)) {
             CircularProgressIndicator(
-                color = Color.White,
-                strokeWidth = 2.5.dp,
+                color = Cyan,
+                strokeWidth = 3.dp,
                 modifier = Modifier.align(Alignment.Center).size(if (wait == PlaybackWait.BUFFERING) 24.dp else 36.dp),
             )
         }
@@ -377,48 +345,33 @@ private fun NasShortVideoPage(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(horizontal = 28.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black.copy(alpha = 0.7f))
+                    .clip(posterShape)
+                    .background(PlayerBg.copy(alpha = 0.7f))
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = PureWhite, modifier = Modifier.size(32.dp))
                 Spacer(Modifier.height(8.dp))
-                Text(message, color = Color.White, fontSize = 13.sp)
+                Text(message, color = PureWhite, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(6.dp))
-                TextButton(onClick = onRetry) { Text("重试", color = Color.White) }
+                TextButton(onClick = onRetry) { Text("重试", color = Cyan) }
             }
         } else if (paused) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(64.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.5f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = "播放", tint = Color.White, modifier = Modifier.size(38.dp))
-            }
+            PausedGlyph()
         }
 
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 20.dp),
-        ) {
+        NasCaption {
             Text(
                 text = entry.name,
-                color = Color.White,
+                color = PureWhite,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = if (paused) "已暂停 · 点击继续" else "点击暂停 · 上下滑动切换",
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = 12.sp,
+                color = PureWhite.copy(.88f),
+                style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
@@ -437,7 +390,7 @@ private fun NasImageAlbumPage(
     val images = album.images
     val horizontalPager = rememberPagerState(pageCount = { images.size })
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().background(PlayerBg)) {
         HorizontalPager(
             state = horizontalPager,
             modifier = Modifier.fillMaxSize(),
@@ -458,7 +411,7 @@ private fun NasImageAlbumPage(
             }
             if (resolvedUrl.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color.White.copy(alpha = 0.7f), strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+                    CircularProgressIndicator(color = Cyan, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
                 }
             } else {
                 val request = remember(resolvedUrl) {
@@ -478,39 +431,32 @@ private fun NasImageAlbumPage(
         }
 
         // Bottom caption + Douyin-style image indicator bar
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 20.dp),
-        ) {
+        NasCaption {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clip(MaterialTheme.shapes.extraSmall)
+                        .background(PlayerBg.copy(alpha = 0.55f))
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         Icons.Rounded.Collections,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = PureWhite,
                         modifier = Modifier.size(14.dp),
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
                         text = "${horizontalPager.currentPage + 1} / ${images.size}",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
+                        color = PureWhite,
+                        style = MaterialTheme.typography.labelMedium,
                     )
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = album.title,
-                    color = Color.White,
+                    color = PureWhite,
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -529,15 +475,15 @@ private fun NasImageAlbumPage(
                         modifier = Modifier
                             .weight(1f)
                             .height(2.5.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(if (i == activeDot) Color.White else Color.White.copy(alpha = 0.3f)),
+                            .clip(CircleShape)
+                            .background(if (i == activeDot) PureWhite else PureWhite.copy(alpha = 0.3f)),
                     )
                 }
             }
             Text(
                 text = "左右滑动查看图片合集 · 上下滑动切换内容",
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = 12.sp,
+                color = PureWhite.copy(.88f),
+                style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 6.dp),
             )
         }

@@ -22,6 +22,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.repository.TimeMark
+import com.tw.downloader.ui.components.AppIcons
 import com.tw.downloader.ui.components.ActionRow
 import com.tw.downloader.ui.components.ActionSheet
 import com.tw.downloader.ui.theme.*
@@ -51,7 +52,7 @@ internal fun TimeMarkSheet(vm: WaterfallViewModel, video: VideoEntry, player: Pl
     ActionSheet("视频书签 · ${video.title}", close) {
         OutlinedTextField(note, { note = it.take(60) }, label = { Text("备注（可选）") },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp), singleLine = true)
-        ActionRow(Icons.Rounded.BookmarkAdd, "保存当前时间点", Accent, FormatUtils.fmtDurationMs(position)) {
+        ActionRow(Icons.Rounded.BookmarkAdd, "保存当前时间点", ActionInk, FormatUtils.fmtDurationMs(position)) {
             val mark = TimeMark(position, note.trim().ifEmpty { "片段 ${marks.size + 1}" })
             vm.library.update { it.mark(key, mark) }
             note = ""
@@ -59,7 +60,7 @@ internal fun TimeMarkSheet(vm: WaterfallViewModel, video: VideoEntry, player: Pl
         marks.forEach { mark ->
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
-                    ActionRow(Icons.Rounded.PlayArrow, mark.note, detail = FormatUtils.fmtDurationMs(mark.positionMs)) {
+                    ActionRow(AppIcons.Play, mark.note, detail = FormatUtils.fmtDurationMs(mark.positionMs)) {
                         player.seekTo(mark.positionMs); close()
                     }
                 }

@@ -1,15 +1,11 @@
 package com.tw.downloader.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
@@ -20,9 +16,6 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,7 +60,6 @@ private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
     val selecting = vm.selectMode
     val query = vm.searchQuery
     val range = vm.currentRange
-    val spotlight = !searching && !filtered && !selecting
     val nearEnd by remember { derivedStateOf {
         val layout = grid.layoutInfo
         layout.totalItemsCount > 0 && (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= layout.totalItemsCount - 5
@@ -117,15 +109,15 @@ private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     SourcePickerTitle(vm.discovery, Modifier.weight(1f))
-                    ToolButton(Icons.Rounded.Search, "搜索当前列表或本机索引", action = onSearch)
-                    ToolButton(Icons.Rounded.Tune, "筛选和排序", if (filtered) Accent else TextPrimary) { filtering = true }
-                    ToolButton(Icons.Rounded.Checklist, "批量下载到手机", enabled = videos.isNotEmpty()) { vm.toggleSelectMode() }
+                    ToolButton(AppIcons.Search, "搜索当前列表或本机索引", action = onSearch)
+                    ToolButton(AppIcons.Filter, "筛选和排序", if (filtered) Accent else TextPrimary) { filtering = true }
+                    ToolButton(AppIcons.Select, "批量下载到手机", enabled = videos.isNotEmpty()) { vm.toggleSelectMode() }
                 }
             }
             if (!selecting && searching) {
                 Row(Modifier.fillMaxWidth().padding(start = pageGutter), verticalAlignment = Alignment.CenterVertically) {
                     Text("搜索：$query · ${videos.size} 个", modifier = Modifier.weight(1f), maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, color = Accent, style = MaterialTheme.typography.bodyMedium)
+                        overflow = TextOverflow.Ellipsis, color = ActionInk, style = MaterialTheme.typography.bodyMedium)
                     TextButton(onClick = ::closeSearch) { Text("清除") }
                 }
             } else if (!selecting) {
@@ -157,33 +149,23 @@ private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
                         if (vm.hasNext) MoreResults(vm)
                     }
                     else -> LazyVerticalGrid(
-                        columns = videoColumns(), state = grid, contentPadding = gridPadding,
-                        verticalArrangement = gridGap, horizontalArrangement = gridGap,
+                        columns = videoColumns(), state = grid, contentPadding = videoGridPadding,
+                        verticalArrangement = gridGap, horizontalArrangement = videoGridGap,
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        itemsIndexed(videos, key = { _, item -> item.id }, span = { index, _ ->
-                            GridItemSpan(if (spotlight && index == 0) maxLineSpan else 1)
-                        }) { index, item ->
+                        itemsIndexed(videos, key = { _, item -> item.id }) { index, item ->
                             val video = remember(item) { item.toVideoEntry() }
-                            val liked = vm.likes.isLiked(video)
-                            val play = { onNavigateToPlayer(videos, index) }
-                            val like = { vm.likes.toggle(video) }
-                            val select: (() -> Unit)? = { vm.toggleSelect(item.id) }
-                            val more = { menuId = item.id }
-                            if (index == 0 && spotlight) {
-                                val status = vm.downloadBadge(item) ?: if (item.deletedBefore) "曾删除" else ""
-                                Spotlight(video, range, liked, like, play, select, more, status)
-                            } else {
-                                val badge = vm.downloadBadge(item) ?: when {
-                                    item.ignored -> "已忽略"
-                                    item.authorRelation == AuthorRelation.BLOCK -> "已屏蔽"
-                                    item.deletedBefore -> "曾删除"
-                                    else -> ""
-                                }
-                                VideoCard(video, liked, like, play, subtitle = video.byline(), badge = badge,
-                                    selecting = selecting, checked = item.id in vm.selectedIds, onSelect = select,
-                                    onMore = more, progress = vm.playbackHistory.find(video)?.progress ?: 0f)
+                            val badge = vm.downloadBadge(item) ?: when {
+                                item.ignored -> "已忽略"
+                                item.authorRelation == AuthorRelation.BLOCK -> "已屏蔽"
+                                item.deletedBefore -> "曾删除"
+                                else -> ""
                             }
+                            VideoCard(video, vm.likes.isLiked(video), { vm.likes.toggle(video) },
+                                onPlay = { onNavigateToPlayer(videos, index) }, subtitle = video.byline(), badge = badge,
+                                selecting = selecting, checked = item.id in vm.selectedIds,
+                                onSelect = { vm.toggleSelect(item.id) }, onMore = { menuId = item.id },
+                                progress = vm.playbackHistory.find(video)?.progress ?: 0f)
                         }
                         item(span = { GridItemSpan(maxLineSpan) }) { MoreResults(vm) }
                     }
@@ -204,44 +186,6 @@ private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
 
 private fun VideoEntry.byline() = listOfNotNull(tweetAccount.takeIf { it.isNotBlank() }?.let { "@${it.trimStart('@')}" },
     FormatUtils.fmtRelativeTime(postedAt).takeIf { it.isNotEmpty() }).joinToString(" · ")
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun Spotlight(video: VideoEntry, range: FeedRange, liked: Boolean, onLike: () -> Unit,
-                      play: () -> Unit, select: (() -> Unit)?, more: () -> Unit, status: String) {
-    val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - pageGutter * 2
-    Box(Modifier.fillMaxWidth().height((width / 1.73f).coerceIn(176.dp, 288.dp)).clip(RoundedCornerShape(20.dp))
-        .combinedClickable(onClickLabel = "播放", onClick = play, onLongClick = select, onLongClickLabel = "多选")) {
-        PosterPreview(video)
-        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-            0f to Color.Black.copy(.25f), .32f to Color.Transparent, 1f to Color.Black.copy(.92f))))
-        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.background(Accent, RoundedCornerShape(8.dp)).padding(horizontal = 9.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Bolt, null, tint = OnAccent, modifier = Modifier.size(15.dp))
-                Text(if (range.isDiscover) range.label else "${range.label}精选", color = OnAccent, style = MaterialTheme.typography.labelMedium)
-            }
-            if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.labelSmall, color = PureWhite,
-                modifier = Modifier.padding(start = 8.dp).background(Color.Black.copy(.5f), CircleShape).padding(horizontal = 8.dp, vertical = 4.dp))
-            Spacer(Modifier.weight(1f))
-            LikeButton(liked, onLike)
-            ToolButton(Icons.Rounded.MoreHoriz, "更多操作", PureWhite, action = more)
-        }
-        Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(video.title.ifBlank { "视频 ${video.id}" }, style = MaterialTheme.typography.titleLarge, color = PureWhite,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val meta = listOf(video.byline(), video.pv?.let { "${FormatUtils.fmtCount(it)} 次播放" }.orEmpty(),
-                    FormatUtils.fmtDuration(video.durationSec)).filter { it.isNotBlank() }.joinToString("  ·  ")
-                if (meta.isNotEmpty()) Text(meta, style = MaterialTheme.typography.bodySmall, color = PureWhite.copy(.88f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
-            }
-            Box(Modifier.size(48.dp).background(Accent, CircleShape), Alignment.Center) {
-                Icon(Icons.Rounded.PlayArrow, null, tint = OnAccent, modifier = Modifier.size(31.dp))
-            }
-        }
-    }
-}
 
 @Composable
 private fun MoreResults(vm: WaterfallViewModel) {
@@ -274,7 +218,7 @@ internal fun FeedMenu(vm: WaterfallViewModel, item: MediaItem, idol: Boolean = f
             vm.downloadOnNas(entry)
             dismiss()
         }
-        if (!idol) ActionRow(Icons.Rounded.Checklist, "批量选择") { vm.toggleSelect(item.id); dismiss() }
+        if (!idol) ActionRow(AppIcons.Select, "批量选择") { vm.toggleSelect(item.id); dismiss() }
         if (item.tweetAccount.isNotBlank()) {
             if (!idol) ActionRow(Icons.Rounded.PersonSearch, "只看 @${item.tweetAccount}") {
                 vm.applyFilters(vm.filters.copy(author = item.tweetAccount.trimStart('@'))); dismiss()
@@ -359,8 +303,10 @@ private fun FilterSheet(initial: FeedFilters, range: FeedRange, onDismiss: () ->
                 if (draft.author.isNotBlank()) FilterChipPill("@${draft.author} ×", true) { draft = draft.copy(author = "") }
             }
             Row(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = { draft = FeedFilters() }, modifier = Modifier.weight(1f)) { Text("重置") }
-                Button(onClick = { apply(draft) }, modifier = Modifier.weight(1.7f)) { Text("应用筛选") }
+                OutlinedButton(onClick = { draft = FeedFilters() }, shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.weight(1f)) { Text("重置", color = TextPrimary) }
+                Button(onClick = { apply(draft) }, shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.weight(1.7f)) { Text("应用筛选") }
             }
         }
     }

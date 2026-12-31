@@ -11,7 +11,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.semantics.Role
@@ -86,18 +85,16 @@ internal fun HomeScreen(vm: WaterfallViewModel, active: Boolean, onMenu: () -> U
 
 @Composable
 private fun HomeHeader(active: FeedRange, choose: (FeedRange) -> Unit, menu: () -> Unit, search: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(.58f), Color.Transparent)))
-        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-        .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-        ToolButton(Icons.Rounded.Menu, "打开菜单", PureWhite, action = menu)
+    VideoHeader {
+        ToolButton(AppIcons.Menu, "打开菜单", PureWhite, action = menu)
         Row(Modifier.weight(1f).selectableGroup(), horizontalArrangement = Arrangement.Center) {
             listOf(FeedRange.DAILY to "热门", FeedRange.FOR_YOU to "推荐").forEach { (range, label) ->
                 val selected = active == range
-                Column(Modifier.selectable(selected, role = Role.Tab) { choose(range) }.widthIn(min = 56.dp)
-                    .heightIn(min = 48.dp).padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                Column(Modifier.selectable(selected, role = Role.Tab) { choose(range) }.widthIn(min = 62.dp)
+                    .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center) {
                     Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = if (selected) 18.sp else 16.sp, maxLines = 1,
+                        fontSize = if (selected) 18.sp else 17.sp, maxLines = 1,
                         style = MaterialTheme.typography.titleMedium.copy(shadow = Shadow(Color.Black.copy(.5f), blurRadius = 6f)),
                         color = PureWhite.copy(if (selected) 1f else .74f))
                     Spacer(Modifier.height(4.dp))
@@ -105,6 +102,6 @@ private fun HomeHeader(active: FeedRange, choose: (FeedRange) -> Unit, menu: () 
                 }
             }
         }
-        ToolButton(Icons.Rounded.Search, "全局搜索", PureWhite, action = search)
+        ToolButton(AppIcons.Search, "全局搜索", PureWhite, action = search)
     }
 }

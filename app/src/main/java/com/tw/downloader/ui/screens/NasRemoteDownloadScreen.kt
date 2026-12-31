@@ -6,18 +6,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,17 +44,17 @@ internal fun NasRemoteDownloadScreen(client: NasDownloadClient, showPhone: () ->
         }
     }
     TabPage {
-        PageHeader("NAS 下载任务") {
-            if (client.address.isNotBlank()) ToolButton(Icons.Rounded.Refresh, "刷新 NAS 下载", enabled = !client.loading) {
+        PageHeader("下载中心") {
+            if (client.address.isNotBlank()) ToolButton(AppIcons.Refresh, "刷新 NAS 下载", enabled = !client.loading) {
                 scope.launch { client.refresh() }
             }
-            ToolButton(Icons.Rounded.Settings, "NAS 下载连接设置") { settings = true }
+            ToolButton(AppIcons.Settings, "NAS 下载连接设置") { settings = true }
         }
         SectionTabs(downloadDestinations, 1) { if (it == 0) showPhone() }
         if (client.address.isBlank()) {
             EmptyPanel(Icons.Rounded.CloudDownload, "连接 NAS 下载服务", "下载在 NAS 上运行，不占手机存储。", "连接设置", { settings = true })
         } else {
-            if (client.error.isNotBlank()) ActionRow(Icons.Rounded.Settings, client.error, Error, "连接设置") { settings = true }
+            if (client.error.isNotBlank()) ActionRow(AppIcons.Settings, client.error, Error, "连接设置") { settings = true }
             if (client.loading && client.tasks.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (client.tasks.isEmpty() && client.error.isBlank() && !client.loading) {
                 EmptyPanel(Icons.Rounded.CloudDownload, "暂无 NAS 下载任务", "在 Pektino 视频的更多菜单中选择「下载到 NAS」。")
@@ -68,19 +63,17 @@ internal fun NasRemoteDownloadScreen(client: NasDownloadClient, showPhone: () ->
             val focused = rememberDownloadHighlight(focus, client.tasks.indexOfFirst { it.id == focus }, listState, onLocated)
             LazyColumn(state = listState, contentPadding = gridPadding, verticalArrangement = gridGap) {
                 items(client.tasks, key = { it.id }) { task ->
-                    Card {
-                        Row(
-                            Modifier.fillMaxWidth().background(if (focused == task.id) Accent.copy(alpha = .15f) else Color.Transparent).padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(task.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                                Text(task.label, color = if (task.status == "failed") Error else TextSecondary,
-                                    style = MaterialTheme.typography.bodySmall)
-                                if (task.error.isNotBlank()) Text(task.error, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                            }
-                            if (task.playable) ToolButton(Icons.Rounded.PlayArrow, "播放 NAS 上的文件", Accent) { client.video(task)?.let(play) }
+                    Row(
+                        Modifier.fillMaxWidth().background(if (focused == task.id) Accent.copy(.15f) else Surface, posterShape).padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(task.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                            Text(task.label, color = if (task.status == "failed") Error else TextSecondary,
+                                style = MaterialTheme.typography.bodySmall)
+                            if (task.error.isNotBlank()) Text(task.error, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         }
+                        if (task.playable) ToolButton(AppIcons.Play, "播放 NAS 上的文件", Accent) { client.video(task)?.let(play) }
                     }
                 }
             }
@@ -102,18 +95,13 @@ private fun NasRemoteSettings(client: NasDownloadClient, close: () -> Unit) {
         title = { Text("连接 NAS 下载服务") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(address, { address = it.take(300); error = "" }, Modifier.fillMaxWidth(),
-                    label = { Text("服务地址") }, placeholder = { Text("192.168.1.10:2617") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true, enabled = !saving)
-                OutlinedTextField(token, { token = it.take(512); error = "" }, Modifier.fillMaxWidth(),
-                    label = { Text("访问密钥") }, singleLine = true, enabled = !saving,
-                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                ConnectionField("服务地址", address, { address = it.take(300); error = "" },
+                    "192.168.1.10:2617", KeyboardType.Uri, enabled = !saving)
+                ConnectionField("访问密钥", token, { token = it.take(512); error = "" },
+                    "请输入访问密钥", KeyboardType.Password, PasswordVisualTransformation(), enabled = !saving)
                 Text(if (client.address.isBlank()) "使用容器配置的 Xtok 密钥。HTTP 仅用于可信局域网。" else "地址不变时，密钥留空可保留原配置。",
                     style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("支持的视频默认下载到 NAS", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    Switch(preferred, { preferred = it }, enabled = !saving)
-                }
+                ConnectionSwitch("支持的视频默认下载到 NAS", preferred, enabled = !saving) { preferred = it }
                 if (error.isNotBlank()) Text(error, color = Error, style = MaterialTheme.typography.bodySmall)
             }
         },

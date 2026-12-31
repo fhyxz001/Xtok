@@ -1,23 +1,22 @@
 package com.tw.downloader.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.tw.downloader.data.model.ProxyConfig
 import com.tw.downloader.data.model.ProxyScheme
+import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.viewmodel.WaterfallViewModel
 
@@ -57,238 +56,69 @@ fun ProxyScreen(
         )
     }
 
-    Scaffold(
-        containerColor = Background,
-        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-        topBar = {
-            Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
-                com.tw.downloader.ui.components.SubpageHeader("代理设置", onBack)
-            }
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding).imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // Global Proxy Toggle Card
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Surface)
-                    .border(0.5.dp, Border, RoundedCornerShape(12.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("全局 HTTP 代理", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                        Spacer(Modifier.height(2.dp))
-                        Text("开启后接口请求、封面、视频播放与下载均走选中代理", fontSize = 11.5.sp, color = TextSecondary)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Switch(
+    Column(Modifier.fillMaxSize().background(Background).safeDrawingPadding()) {
+        SubpageHeader("代理设置", onBack)
+        LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
+            item {
+                SettingsGroup("连接") {
+                    SettingSwitch(Icons.Rounded.Language, "全局 HTTP 代理",
                         checked = config.enabled && config.schemes.isNotEmpty(),
-                        enabled = config.schemes.isNotEmpty(),
-                        onCheckedChange = { enabled ->
-                            save(config.copy(enabled = enabled))
-                            vm.clearProbeResult()
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = OnAccent,
-                            checkedTrackColor = Accent,
-                            uncheckedThumbColor = TextSecondary,
-                            uncheckedTrackColor = Fill,
-                        ),
-                    )
-                }
-
-                HorizontalDivider(color = Border, thickness = 0.5.dp)
-
-                // Connectivity probe bar (matching reference /api/check-proxy)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        val res = vm.probeResult
-                        when {
-                            res == null -> Text("检测视频源连接", fontSize = 12.sp, color = TextTertiary)
-                            res.ok -> Text(
-                                "连接正常 · HTTP ${res.statusCode ?: 200} · ${res.elapsedMs}ms",
-                                fontSize = 12.sp,
-                                color = Success,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            else -> Text(
-                                "连接失败 · ${res.error.orEmpty()}",
-                                fontSize = 12.sp,
-                                color = Error,
-                                lineHeight = 16.sp,
-                            )
-                        }
+                        detail = if (config.schemes.isEmpty()) "请先添加代理方案" else "接口请求、封面、播放与下载均使用所选代理",
+                        enabled = config.schemes.isNotEmpty()) { enabled ->
+                        save(config.copy(enabled = enabled))
+                        vm.clearProbeResult()
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Accent)
-                            .clickable(enabled = !vm.probingProxy) { vm.testProxyConnectivity() }
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (vm.probingProxy && vm.probingSchemeId == null) {
-                            CircularProgressIndicator(
-                                color = OnAccent,
-                                strokeWidth = 1.8.dp,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        } else {
-                            Text(
-                                if (config.enabled && config.selectedId.isNotEmpty()) "检测连接" else "直连检测",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = OnAccent,
-                            )
+                    HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = Border)
+                    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val result = vm.probeResult
+                        val status = when {
+                            result == null -> "检测视频源连接"
+                            result.ok -> "连接正常 · HTTP ${result.statusCode ?: 200} · ${result.elapsedMs}ms"
+                            else -> "连接失败 · ${result.error.orEmpty()}"
                         }
+                        Text(status, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                            color = when (result?.ok) { true -> Success; false -> Error; null -> TextSecondary })
+                        ProbeButton(if (config.enabled && config.selectedId.isNotEmpty()) "检测连接" else "直连检测",
+                            vm.probingProxy, vm.probingSchemeId == null) { vm.testProxyConnectivity() }
                     }
                 }
             }
-
-            // Proxy Schemes List
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Surface)
-                    .border(0.5.dp, Border, RoundedCornerShape(12.dp)),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("代理方案", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Accent.copy(alpha = 0.16f))
-                            .clickable { onEditScheme(null) }
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                    ) {
-                        Text("+ 添加", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = Accent)
-                    }
-                }
-
-                HorizontalDivider(color = Border, thickness = 0.5.dp)
-
-                if (config.schemes.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text("暂无代理方案", fontSize = 14.sp, color = TextSecondary)
-                        Spacer(Modifier.height(4.dp))
-                        Text("点击右上角「添加」创建 HTTP 代理", fontSize = 12.sp, color = TextTertiary)
-                    }
-                } else {
-                    config.schemes.forEachIndexed { index, scheme ->
-                        val isSelected = config.selectedId == scheme.id
-                        val isTestingThis = vm.probingProxy && vm.probingSchemeId == scheme.id
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { save(config.copy(selectedId = scheme.id)) }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .border(
-                                        1.5.dp,
-                                        if (isSelected) Accent else TextTertiary,
-                                        CircleShape,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (isSelected) {
-                                    Box(Modifier.size(10.dp).clip(CircleShape).background(Accent))
-                                }
-                            }
-
-                            Spacer(Modifier.width(12.dp))
-
-                            Column(Modifier.weight(1f)) {
-                                Text(scheme.name, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
-                                Text("${scheme.host}:${scheme.port}", fontSize = 12.sp, color = TextSecondary)
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Fill)
-                                        .clickable(enabled = !vm.probingProxy) {
-                                            vm.testProxyConnectivity(scheme, schemeTag = scheme.id)
-                                        }
-                                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                                ) {
-                                    if (isTestingThis) {
-                                        CircularProgressIndicator(
-                                            color = Success,
-                                            strokeWidth = 1.6.dp,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                    } else {
-                                        Text("测试", fontSize = 11.5.sp, color = TextPrimary)
-                                    }
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Fill)
-                                        .clickable { onEditScheme(scheme) }
-                                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                                ) {
-                                    Text("编辑", fontSize = 11.5.sp, color = TextPrimary)
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Error.copy(alpha = 0.14f))
-                                        .clickable { showDeleteDialog = scheme.id }
-                                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                                ) {
-                                    Text("删除", fontSize = 11.5.sp, color = Error)
-                                }
-                            }
+            item {
+                ActionRow(AppIcons.Add, "添加代理方案", ActionInk, detail = "${config.schemes.size} 个方案") { onEditScheme(null) }
+            }
+            items(config.schemes, key = { it.id }) { scheme ->
+                val selected = scheme.id == config.selectedId
+                Column(Modifier.fillMaxWidth().background(Surface, posterShape)) {
+                    Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton) {
+                        save(config.copy(selectedId = scheme.id))
+                    }.heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(scheme.name, style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("${scheme.host}:${scheme.port}", style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (index < config.schemes.size - 1) {
-                            HorizontalDivider(
-                                color = Border,
-                                thickness = 0.5.dp,
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                            )
+                        RadioButton(selected, onClick = null)
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = Border)
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) {
+                        ProbeButton("测试", vm.probingProxy, vm.probingSchemeId == scheme.id) {
+                            vm.testProxyConnectivity(scheme, schemeTag = scheme.id)
                         }
+                        TextButton(onClick = { onEditScheme(scheme) }) { Text("编辑", color = TextPrimary) }
+                        TextButton(onClick = { showDeleteDialog = scheme.id }) { Text("删除", color = Error) }
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
         }
+    }
+}
+
+@Composable
+private fun ProbeButton(label: String, busy: Boolean, target: Boolean, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = !busy, colors = ButtonDefaults.textButtonColors(contentColor = ActionInk)) {
+        if (busy && target) CircularProgressIndicator(Modifier.size(18.dp), color = Success, strokeWidth = 2.dp)
+        else Text(label)
     }
 }

@@ -64,7 +64,7 @@ internal fun SourcePickerTitle(session: DiscoverySession, modifier: Modifier = M
                 DropdownMenuItem(
                     text = {
                         Column(Modifier.padding(vertical = 8.dp)) {
-                            Text(source.label, color = if (selected) Accent else TextPrimary)
+                            Text(source.label, color = if (selected) ActionInk else TextPrimary)
                             Text(when (source) {
                                 DiscoverySource.PEKTINO -> "综合推荐与热门榜单"
                                 DiscoverySource.TWI_IDOL -> "写真视频 · 下载榜与点赞榜"
@@ -99,7 +99,7 @@ internal fun AlternativeSources(
     var showActions by remember(source) { mutableStateOf(false) }
     if (showActions) ActionSheet(source.label, { showActions = false }) {
         ActionRow(Icons.Rounded.Info, "来源说明与原站") { showActions = false; showInfo = true }
-        ActionRow(Icons.Rounded.Close, "关闭扩展来源", detail = "清空本次浏览列表") {
+        ActionRow(AppIcons.Close, "关闭扩展来源", detail = "清空本次浏览列表") {
             showActions = false
             session.close()
         }
@@ -139,14 +139,14 @@ internal fun AlternativeSources(
         ) {
             SourcePickerTitle(session, Modifier.weight(1f))
             if (session.accepted) {
-                ToolButton(Icons.Rounded.Search, "搜索当前列表或本机索引", action = onSearch)
+                ToolButton(AppIcons.Search, "搜索当前列表或本机索引", action = onSearch)
                 val busy = when (source) {
                     DiscoverySource.TWI_IDOL -> session.idolLoading
                     DiscoverySource.TWI_CLIP -> session.loading
                     DiscoverySource.SFM_COMPILE -> session.sfmLoading
                     DiscoverySource.PEKTINO -> false
                 }
-                ToolButton(Icons.Rounded.Refresh, "刷新", enabled = !busy) {
+                ToolButton(AppIcons.Refresh, "刷新", enabled = !busy) {
                     when (source) {
                         DiscoverySource.TWI_IDOL -> session.loadIdols(refresh = true)
                         DiscoverySource.TWI_CLIP -> session.loadClips(refresh = true)
@@ -154,7 +154,7 @@ internal fun AlternativeSources(
                         DiscoverySource.PEKTINO -> Unit
                     }
                 }
-                ToolButton(Icons.Rounded.MoreHoriz, "来源选项") { showActions = true }
+                ToolButton(AppIcons.More, "来源选项") { showActions = true }
             }
         }
         if (!session.accepted) {
@@ -316,8 +316,8 @@ private fun ColumnScope.ClipRanking(
                 LazyVerticalGrid(
                     videoColumns(),
                     state = grid,
-                    contentPadding = gridPadding,
-                    horizontalArrangement = gridGap,
+                    contentPadding = videoGridPadding,
+                    horizontalArrangement = videoGridGap,
                     verticalArrangement = gridGap,
                     modifier = Modifier.fillMaxSize(),
                 ) {
@@ -436,8 +436,8 @@ private fun ColumnScope.SimpleMediaFeed(
                 LazyVerticalGrid(
                     videoColumns(),
                     state = grid,
-                    contentPadding = gridPadding,
-                    horizontalArrangement = gridGap,
+                    contentPadding = videoGridPadding,
+                    horizontalArrangement = videoGridGap,
                     verticalArrangement = gridGap,
                     modifier = Modifier.fillMaxSize(),
                 ) {

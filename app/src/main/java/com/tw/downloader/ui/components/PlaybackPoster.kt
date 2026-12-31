@@ -8,8 +8,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -86,7 +84,7 @@ internal fun PlaybackPoster(
         .background(Color(0xFF141820)), contentAlignment = Alignment.Center) {
         if (!loaded) Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Rounded.SmartDisplay, null, tint = Color.White.copy(alpha = .46f), modifier = Modifier.size(28.dp))
+            Icon(AppIcons.PlayOutline, null, tint = Color.White.copy(alpha = .46f), modifier = Modifier.size(28.dp))
             Spacer(Modifier.height(6.dp))
             Text(title, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = .78f),
                 maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)

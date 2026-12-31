@@ -21,7 +21,6 @@ import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -45,7 +44,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -210,10 +208,6 @@ internal fun PlayerScreen(
         val window = activity?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         val previous = controller?.systemBarsBehavior
-        val lightStatus = controller?.isAppearanceLightStatusBars
-        val lightNav = controller?.isAppearanceLightNavigationBars
-        controller?.isAppearanceLightStatusBars = false
-        controller?.isAppearanceLightNavigationBars = false
         if (clean || landscape) {
             controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller?.hide(WindowInsetsCompat.Type.systemBars())
@@ -221,8 +215,6 @@ internal fun PlayerScreen(
         onDispose {
             controller?.show(WindowInsetsCompat.Type.systemBars())
             if (previous != null) controller.systemBarsBehavior = previous
-            if (lightStatus != null) controller.isAppearanceLightStatusBars = lightStatus
-            if (lightNav != null) controller.isAppearanceLightNavigationBars = lightNav
         }
     }
     DisposableEffect(activity) {
@@ -634,11 +626,9 @@ internal fun PlayerScreen(
             }
             wait == PlaybackWait.STARTING || wait == PlaybackWait.BUFFERING -> {
                 val indicator = if (wait == PlaybackWait.BUFFERING) 24.dp else 36.dp
-                CircularProgressIndicator(Modifier.align(Alignment.Center).size(indicator), strokeWidth = 3.dp)
+                CircularProgressIndicator(Modifier.align(Alignment.Center).size(indicator), color = Cyan, strokeWidth = 3.dp)
             }
-            !playing -> Box(Modifier.align(Alignment.Center).size(64.dp).background(Color.Black.copy(.5f), CircleShape), Alignment.Center) {
-                Icon(Icons.Rounded.PlayArrow, "播放", tint = PureWhite, modifier = Modifier.size(42.dp))
-            }
+            !playing -> PausedGlyph()
         }
         if (inputLocked) {
             IconButton(onClick = { locked = false }, modifier = Modifier.align(Alignment.CenterStart)
@@ -685,6 +675,7 @@ internal fun PlayerScreen(
         PlayerPanel.CAST -> if (activity != null) CastSheet(activity, cast, { display = it; close() }, close, vm::showToast)
         PlayerPanel.MORE -> MoreSheet(entry, vm, mode, close,
             onMarks = { panel = PlayerPanel.MARKS },
+            onSpeed = { panel = PlayerPanel.SPEED },
             onPip = {
                 panel = null
                 display = null

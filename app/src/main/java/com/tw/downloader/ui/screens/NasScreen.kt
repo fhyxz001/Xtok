@@ -111,10 +111,10 @@ internal fun NasScreen(
         if (searching) SearchHeader(query, hint, ::updateQuery, ::closeSearch)
         else PageHeader("NAS 文件", connection?.name.orEmpty()) {
             if (connection != null) {
-                ToolButton(Icons.Rounded.Search, hint) { searching = true }
-                ToolButton(Icons.Rounded.Settings, "编辑连接") { onEditConnection(connection) }
+                ToolButton(AppIcons.Search, hint) { searching = true }
+                ToolButton(AppIcons.Settings, "编辑连接") { onEditConnection(connection) }
             }
-            ToolButton(Icons.Rounded.Add, "添加连接", Accent, action = onAddConnection)
+            ToolButton(AppIcons.Add, "添加连接", Accent, action = onAddConnection)
         }
         val inactive = media.inactiveCount(vm.connections)
         var clearInactive by remember { mutableStateOf(false) }
@@ -130,7 +130,7 @@ internal fun NasScreen(
             return@TabPage
         }
         if (vm.connections.size > 1 && !searching) {
-            SectionTabs(vm.connections.map { it.name }, vm.connections.indexOf(connection)) { vm.selectConnection(vm.connections[it].id) }
+            FilterTabs(vm.connections.map { it.name }, vm.connections.indexOf(connection)) { vm.selectConnection(vm.connections[it].id) }
         }
         if (removing.isNotEmpty()) AlertDialog(onDismissRequest = { removing = emptyList() },
             title = { Text("移除 ${removing.size} 个离线副本？") },
@@ -152,9 +152,9 @@ internal fun NasScreen(
                         more = null
                         if (cached) removing = batch else media.download(connection, batch, true, vm::invalidateThumbnails)
                     }
-                    ActionRow(Icons.Rounded.Download, "保存到手机", detail = "可用其他应用打开") { more = null; saveVideos(batch) }
+                    ActionRow(AppIcons.Download, "保存到手机", detail = "可用其他应用打开") { more = null; saveVideos(batch) }
                 }
-                ActionRow(Icons.Rounded.Checklist, "批量选择") { more = null; toggle(entry) }
+                ActionRow(AppIcons.Select, "批量选择") { more = null; toggle(entry) }
             }
         }
         if (locations) ActionSheet("${connection.name} · 快捷目录", { locations = false }) {
@@ -168,7 +168,7 @@ internal fun NasScreen(
             if (path.isNotEmpty()) {
                 val pinned = path in vm.pins
                 ActionRow(if (pinned) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                    if (pinned) "从常用移除当前目录" else "添加当前目录到常用", Accent, path.substringAfterLast('/')) {
+                    if (pinned) "从常用移除当前目录" else "添加当前目录到常用", ActionInk, path.substringAfterLast('/')) {
                     vm.togglePin(path)
                 }
             }
@@ -179,13 +179,13 @@ internal fun NasScreen(
             vm.pins.sorted().forEach { folder ->
                 Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
-                        ActionRow(Icons.Rounded.Folder, "/$folder", if (folder == path) Accent else TextPrimary) { openFolder(folder) }
+                        ActionRow(Icons.Rounded.Folder, "/$folder", if (folder == path) ActionInk else TextPrimary) { openFolder(folder) }
                     }
                     ToolButton(Icons.Rounded.Star, "移除常用目录 /$folder", TextPrimary) { vm.togglePin(folder) }
                 }
             }
             if (!history.incognito) vm.recent.filter { it.isNotBlank() && it != path && it !in vm.pins }.forEach { folder ->
-                ActionRow(Icons.Rounded.History, "/$folder", detail = "最近访问") { openFolder(folder) }
+                ActionRow(AppIcons.History, "/$folder", detail = "最近访问") { openFolder(folder) }
             }
         }
         val archive = media.archive
@@ -228,11 +228,11 @@ internal fun NasScreen(
                 ActionRow(Icons.Rounded.CloudOff, "关闭归档并取消待传", detail = "$server/${target.directory}") {
                     archive.configure(null); tools = false
                 }
-                if (archive.pending.isNotEmpty()) ActionRow(Icons.Rounded.Refresh, "重试归档", detail = "${archive.pending.size} 个") {
+                if (archive.pending.isNotEmpty()) ActionRow(AppIcons.Refresh, "重试归档", detail = "${archive.pending.size} 个") {
                     archive.retry(); tools = false
                 }
             }
-            if (index.roots.isNotEmpty()) ActionRow(Icons.Rounded.Refresh, "重新扫描全部索引", detail = "${index.roots.size} 个目录") {
+            if (index.roots.isNotEmpty()) ActionRow(AppIcons.Refresh, "重新扫描全部索引", detail = "${index.roots.size} 个目录") {
                 scan(); tools = false
             }
             index.roots.forEach { root ->
@@ -253,7 +253,7 @@ internal fun NasScreen(
             ToolButton(Icons.Rounded.Shuffle, "随机播放 · 本轮不重复", enabled = videos.isNotEmpty()) {
                 onPlay(videos.mapNotNull(vm::videoEntry), 0, true)
             }
-            ToolButton(Icons.Rounded.MoreHoriz, "索引、上传与归档", Accent, enabled = media.ready && !media.busy) { tools = true }
+            ToolButton(AppIcons.More, "索引、上传与归档", Accent, enabled = media.ready && !media.busy) { tools = true }
         }
         if (media.busy || media.result.isNotEmpty() || archive.active || archive.message.isNotEmpty()) {
             val status = media.progress.ifEmpty { media.result }.ifEmpty { if (archive.active) "自动归档中…" else archive.message }
@@ -302,7 +302,7 @@ internal fun NasScreen(
                         if (index > 0) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null,
                             tint = TextTertiary, modifier = Modifier.size(16.dp))
                         val current = index == crumbs.size
-                        Text(text, color = if (current) TextPrimary else Accent, style = MaterialTheme.typography.titleSmall,
+                        Text(text, color = if (current) TextPrimary else ActionInk, style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.clickable(enabled = !current) { vm.enterDirectory(crumbs.take(index).joinToString("/")) }
                                 .padding(horizontal = 6.dp, vertical = 12.dp))
                     }
@@ -322,11 +322,11 @@ internal fun NasScreen(
                         if (position >= 0) onPlay(playlist, position, false)
                         else onPlay(listOf(last.video), 0, false)
                     }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.PlayArrow, null, tint = Accent)
+                    Icon(AppIcons.Play, null, tint = Accent)
                     Text("继续观看 · ${last.video.title.ifBlank { last.video.nasPath.substringAfterLast('/') }}",
                         color = TextPrimary, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
-                    Text(FormatUtils.fmtDurationMs(last.resumeMs), color = Accent, style = MaterialTheme.typography.labelMedium)
+                    Text(FormatUtils.fmtDurationMs(last.resumeMs), color = ActionInk, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -347,7 +347,7 @@ internal fun NasScreen(
                 if (path.isEmpty()) "刷新" else "返回上一级", { if (path.isEmpty()) vm.refresh() else vm.goUp() })
             else -> key(connection.id, path, query, tab, selectedRoots) {
                 PullToRefreshBox(tab == 0 && vm.loading, refresh, modifier = Modifier.fillMaxSize()) {
-                    LazyVerticalGrid(videoColumns(), state = grid, contentPadding = gridPadding, horizontalArrangement = gridGap,
+                    LazyVerticalGrid(videoColumns(), state = grid, contentPadding = videoGridPadding, horizontalArrangement = videoGridGap,
                         verticalArrangement = gridGap, modifier = Modifier.fillMaxSize()) {
                         if (supportsShortMode && images.isNotEmpty()) {
                             item(key = "image_album_entry", span = { GridItemSpan(maxLineSpan) }) {

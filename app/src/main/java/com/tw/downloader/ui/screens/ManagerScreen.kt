@@ -12,7 +12,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -80,19 +79,19 @@ private fun ProfileHeader(vm: WaterfallViewModel, search: () -> Unit, settings: 
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    Icons.Rounded.Person,
+                    AppIcons.Profile,
                     null,
                     tint = TextPrimary,
                     modifier = Modifier.size(if (compact) 22.dp else 32.dp),
                 )
             }
             Column(Modifier.weight(1f).padding(start = 13.dp)) {
-                Text("我的主页", color = TextPrimary, style = MaterialTheme.typography.headlineLarge, maxLines = 1)
+                Text("我的主页", color = TextPrimary, style = MaterialTheme.typography.headlineLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!compact) Text(if (vm.playbackHistory.incognito) "无痕模式" else "Xtok · 本机资料",
                     color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
             }
-            ToolButton(Icons.Rounded.Search, "全局搜索", action = search)
-            ToolButton(Icons.Rounded.Settings, "打开设置", action = settings)
+            ToolButton(AppIcons.Search, "全局搜索", action = search)
+            ToolButton(AppIcons.Menu, "打开设置", action = settings)
         }
         if (!compact) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp)) {
             @Composable fun RowScope.stat(title: String, count: Int, action: () -> Unit) {
@@ -119,8 +118,8 @@ private fun ProfileTab(tab: LibraryTab, vm: WaterfallViewModel, clear: () -> Uni
             val hasLocal = videos.any { it.isLocal }
             LaunchedEffect(hasLocal) { if (hasLocal) vm.loadLocalVideos() }
             if (videos.isEmpty()) {
-                if (recent) EmptyPanel(Icons.Rounded.History, "还没有播放记录", if (vm.playbackHistory.incognito) "无痕模式下不记录播放历史。" else "实际播放满 2 秒的视频会显示在这里。")
-                else EmptyPanel(Icons.Rounded.FavoriteBorder, "还没有喜欢的视频", "轻点封面上的爱心，或在播放时双击画面。")
+                if (recent) EmptyPanel(AppIcons.History, "还没有播放记录", if (vm.playbackHistory.incognito) "无痕模式下不记录播放历史。" else "实际播放满 2 秒的视频会显示在这里。")
+                else EmptyPanel(AppIcons.LikeOutline, "还没有喜欢的视频", "轻点封面上的爱心，或在播放时双击画面。")
             } else key(tab) {
                 if (recent) Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
                     Text(when {
@@ -136,7 +135,7 @@ private fun ProfileTab(tab: LibraryTab, vm: WaterfallViewModel, clear: () -> Uni
                         Text("${videos.size} 个喜欢", color = TextTertiary, style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f))
                         TextButton(onClick = { confirmDownload = true }) {
-                            Icon(Icons.Rounded.Download, null, Modifier.size(18.dp))
+                            Icon(AppIcons.Download, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("批量下载到手机")
                         }
@@ -161,7 +160,8 @@ private fun ProfileTab(tab: LibraryTab, vm: WaterfallViewModel, clear: () -> Uni
                                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(.72f)))))
                             LikeButton(vm.likes.isLiked(video), { vm.likes.toggle(video) }, Modifier.align(Alignment.TopEnd))
                             Row(Modifier.fillMaxWidth().align(Alignment.BottomStart).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.PlayArrow, null, tint = PureWhite, modifier = Modifier.size(16.dp))
+                                Icon(AppIcons.PlayOutline, null, tint = PureWhite, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(3.dp))
                                 val label = when {
                                     record != null && record.resumeMs > 0 -> FormatUtils.fmtDurationMs(record.resumeMs)
                                     video.pv != null -> FormatUtils.fmtCount(video.pv)
@@ -173,8 +173,7 @@ private fun ProfileTab(tab: LibraryTab, vm: WaterfallViewModel, clear: () -> Uni
                                 Text(label, color = PureWhite, style = MaterialTheme.typography.labelMedium,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            if (record != null) LinearProgressIndicator(progress = { record.progress }, color = Heart,
-                                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp), trackColor = Fill)
+                            CoverProgress(record?.progress ?: 0f, Modifier.align(Alignment.BottomCenter))
                         }
                     }
                 }
@@ -219,7 +218,7 @@ internal fun HistoryRecords(vm: WaterfallViewModel, status: String) {
     var pending by remember { mutableStateOf<HistoryRecord?>(null) }
     pending?.let { record -> RemoveRecordDialog(vm, record) { pending = null } }
     if (records.isEmpty()) {
-        EmptyPanel(if (ignored) Icons.Rounded.VisibilityOff else Icons.Rounded.History,
+        EmptyPanel(if (ignored) Icons.Rounded.VisibilityOff else AppIcons.History,
             if (ignored) "没有隐藏的视频" else "没有已删除的记录",
             if (ignored) "在视频菜单中标记不感兴趣后，可在这里恢复。" else "已删除的下载只保留记录，不包含视频文件。")
     } else LazyColumn(contentPadding = gridPadding) {
@@ -263,7 +262,9 @@ private fun Authors(vm: WaterfallViewModel, onAuthor: ((String) -> Unit)?) {
         Button(onClick = {
             vm.setAuthorRelation(name, if (following) AuthorRelation.FOLLOW else AuthorRelation.BLOCK)
             focus.clearFocus(); name = ""
-        }, enabled = name.trim().trimStart('@').isNotBlank()) { Text(if (following) "关注" else "屏蔽") }
+        }, shape = MaterialTheme.shapes.small, enabled = name.trim().trimStart('@').isNotBlank()) {
+            Text(if (following) "关注" else "屏蔽")
+        }
     }
     if (authors.isEmpty()) EmptyPanel(Icons.Rounded.PeopleOutline, if (following) "还没有关注作者" else "没有屏蔽的作者", "也可以在播放页的更多菜单中管理作者。")
     else LazyColumn(contentPadding = gridPadding) {

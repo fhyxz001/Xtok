@@ -8,11 +8,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,6 +34,24 @@ internal enum class PlayerPanel { QUEUE, SPEED, MORE, OPTIONS, DELETE, MARKS, CA
 internal fun Float.rateLabel() = "${toString().removeSuffix(".0")}×"
 
 @Composable
+internal fun VideoHeader(content: @Composable RowScope.() -> Unit) {
+    // Hold the scrim behind the labels, then fade below them even on white frames.
+    Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(
+        0f to PlayerBg.copy(.74f), .62f to PlayerBg.copy(.60f), 1f to Color.Transparent))
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 18.dp),
+        verticalAlignment = Alignment.CenterVertically, content = content)
+}
+
+@Composable
+internal fun BoxScope.PausedGlyph() {
+    Box(Modifier.align(Alignment.Center).size(68.dp), contentAlignment = Alignment.Center) {
+        Icon(AppIcons.Play, null, tint = PlayerBg.copy(.2f), modifier = Modifier.offset(y = 2.dp).size(68.dp))
+        Icon(AppIcons.Play, "播放", tint = PureWhite.copy(.72f), modifier = Modifier.size(66.dp))
+    }
+}
+
+@Composable
 internal fun PlayerControls(
     player: Player, entry: VideoEntry, page: Int, count: Int, vm: WaterfallViewModel,
     landscape: Boolean, playing: Boolean, onBack: () -> Unit, onRotate: () -> Unit,
@@ -49,27 +63,25 @@ internal fun PlayerControls(
     val transfer = if (remote) vm.downloadProgress(entry.id) else null
     val muted = vm.playerPrefs.muted
     Box(Modifier.fillMaxSize()) {
-        if (homeHeader != null && !landscape) homeHeader() else Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(.65f), Color.Transparent)))
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-            ToolButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", PureWhite, action = onBack)
+        if (homeHeader != null && !landscape) homeHeader() else VideoHeader {
+            ToolButton(AppIcons.Back, "返回", PureWhite, action = onBack)
             if (!landscape) {
                 Text("${page + 1} / $count", color = PureWhite, style = MaterialTheme.typography.titleSmall)
             } else {
                 Box(Modifier.weight(1f)) {
                     Row(Modifier.clip(CircleShape).clickable { onPanel(PlayerPanel.QUEUE) }.heightIn(min = 48.dp)
                         .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.AutoMirrored.Rounded.QueueMusic, "播放列表", tint = PureWhite, modifier = Modifier.size(21.dp))
+                        Icon(AppIcons.Playlist, "播放列表", tint = PureWhite, modifier = Modifier.size(21.dp))
                         Text("  ${page + 1} / $count", style = MaterialTheme.typography.titleSmall, color = PureWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 TextButton(onClick = { onPanel(PlayerPanel.SPEED) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                     Text(vm.playerPrefs.playbackRate.rateLabel(), color = PureWhite)
                 }
-                ToolButton(if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                ToolButton(if (muted) AppIcons.Muted else AppIcons.Sound,
                     if (muted) "取消静音" else "静音", PureWhite, action = vm::togglePlayerMuted)
                 ToolButton(Icons.Rounded.Lock, "锁定播放操作", PureWhite, action = onLock)
-                ToolButton(Icons.Rounded.MoreHoriz, "更多操作", PureWhite) { onPanel(PlayerPanel.MORE) }
+                ToolButton(AppIcons.More, "更多操作", PureWhite) { onPanel(PlayerPanel.MORE) }
             }
         }
         if (!landscape) {
@@ -87,10 +99,10 @@ internal fun PlayerControls(
                         modifier = Modifier.clickable { onPanel(PlayerPanel.MORE) })
                     if (transfer != null) Text("正在下载 ${transfer.percent.coerceIn(0, 100)}%  " +
                         if (transfer.bytesPerSec > 0) "${FormatUtils.fmtFileSize(transfer.bytesPerSec)}/s" else "",
-                        style = MaterialTheme.typography.bodySmall, color = Accent)
+                        style = MaterialTheme.typography.bodySmall, color = Cyan)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    ToolButton(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    ToolButton(if (liked) AppIcons.Like else AppIcons.LikeOutline,
                         if (liked) "取消喜欢" else "喜欢", if (liked) Heart else PureWhite, action = onLike)
                 }
                 if (remote) {
@@ -122,9 +134,9 @@ private fun Timeline(player: Player, entry: VideoEntry, playing: Boolean, landsc
     }
     val fraction = scrub ?: (position.toFloat() / duration.coerceAtLeast(1L)).coerceIn(0f, 1f)
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        ToolButton(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "暂停" else "播放", PureWhite, action = onPlay)
+        ToolButton(if (playing) AppIcons.Pause else AppIcons.Play, if (playing) "暂停" else "播放", PureWhite, action = onPlay)
         Text(FormatUtils.fmtDurationMs((duration * fraction).toLong()), style = MaterialTheme.typography.labelMedium,
-            color = if (scrub != null) Accent else PureWhite)
+            color = if (scrub != null) Cyan else PureWhite)
         Slider(value = fraction, enabled = duration > 0 && seekable,
             onValueChange = { scrub = it }, onValueChangeFinished = {
                 scrub?.let { position = (it * duration).toLong(); player.seekTo(position) }
@@ -133,11 +145,11 @@ private fun Timeline(player: Player, entry: VideoEntry, playing: Boolean, landsc
             thumb = { Box(Modifier.size(if (scrub == null) 10.dp else 16.dp).background(PureWhite, CircleShape)) },
             track = {
                 Box(Modifier.fillMaxWidth().height(if (scrub == null) 3.dp else 5.dp).background(PureWhite.copy(.36f), CircleShape)) {
-                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Accent, CircleShape))
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(PureWhite.copy(.88f), CircleShape))
                 }
             })
         Text(FormatUtils.fmtDurationMs(duration), style = MaterialTheme.typography.labelMedium, color = PureWhite)
-        ToolButton(if (landscape) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, if (landscape) "退出横屏" else "横屏观看", PureWhite, action = onRotate)
+        ToolButton(if (landscape) AppIcons.ExitFullscreen else AppIcons.Fullscreen, if (landscape) "退出横屏" else "横屏观看", PureWhite, action = onRotate)
     }
 }
 
@@ -148,14 +160,14 @@ internal fun QueueSheet(videos: List<VideoEntry>, page: Int, close: () -> Unit, 
     ModalBottomSheet(onDismissRequest = close, containerColor = BackgroundElevated,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Text("播放列表 · ${videos.size}", style = MaterialTheme.typography.titleMedium, color = TextPrimary,
-            modifier = Modifier.padding(start = 20.dp, bottom = 10.dp))
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp))
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .58f).dp), state = state) {
             itemsIndexed(videos) { index, video ->
                 val selected = index == page
                 Row(Modifier.fillMaxWidth().background(if (selected) Accent.copy(.08f) else Color.Transparent)
                     .clickable { choose(index) }.padding(horizontal = 18.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                     VideoPoster(video.poster, Modifier.size(72.dp, 48.dp).clip(posterShape))
-                    Text(video.title.ifBlank { video.id }, style = MaterialTheme.typography.titleSmall, color = if (selected) Accent else TextPrimary,
+                    Text(video.title.ifBlank { video.id }, style = MaterialTheme.typography.titleSmall, color = if (selected) ActionInk else TextPrimary,
                         maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
                     if (selected) Icon(Icons.Rounded.Equalizer, "正在播放", tint = Accent)
                     else Text(FormatUtils.fmtDuration(video.durationSec), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
@@ -171,7 +183,7 @@ internal fun SpeedSheet(vm: WaterfallViewModel, close: () -> Unit) {
         PLAYBACK_SPEEDS.forEach { speed ->
             val selected = speed == vm.playerPrefs.playbackRate
             ActionRow(if (selected) Icons.Rounded.Check else Icons.Rounded.Speed,
-                if (speed == 1f) "1×  正常" else speed.rateLabel(), if (selected) Accent else TextPrimary) {
+                if (speed == 1f) "1×  正常" else speed.rateLabel(), if (selected) ActionInk else TextPrimary) {
                 vm.setPlayerRate(speed); close()
             }
         }
@@ -180,7 +192,7 @@ internal fun SpeedSheet(vm: WaterfallViewModel, close: () -> Unit) {
 
 @Composable
 internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode, onClose: () -> Unit, onClear: () -> Unit,
-                       onMarks: () -> Unit, onPip: () -> Unit, onCast: () -> Unit,
+                       onMarks: () -> Unit, onSpeed: () -> Unit, onPip: () -> Unit, onCast: () -> Unit,
                        onOptions: () -> Unit, usingLocal: Boolean, switchSource: (() -> Unit)?,
                        onCapture: () -> Unit, onDelete: () -> Unit, onSkip: () -> Unit) {
     val context = LocalContext.current
@@ -197,11 +209,12 @@ internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode
         if (item != null && !item.downloaded) ActionRow(Icons.Rounded.VisibilityOff, if (item.ignored) "恢复显示" else "不感兴趣") {
             vm.toggleIgnore(item); onClose(); if (!item.ignored) onSkip()
         }
-        ActionRow(Icons.Rounded.Bookmarks, "视频书签", detail = "${vm.library.state.marks[entry.likeKey].orEmpty().size} 个", onClick = onMarks)
+        ActionRow(Icons.Rounded.Speed, "播放速度", detail = vm.playerPrefs.playbackRate.rateLabel(), onClick = onSpeed)
+        ActionRow(AppIcons.Bookmark, "视频书签", detail = "${vm.library.state.marks[entry.likeKey].orEmpty().size} 个", onClick = onMarks)
         ActionRow(Icons.Rounded.PictureInPictureAlt, "画中画", onClick = onPip)
         ActionRow(Icons.Rounded.Cast, "投屏", onClick = onCast)
         ActionRow(Icons.Rounded.CropFree, "清屏", detail = "轻点画面恢复", onClick = onClear)
-        ActionRow(Icons.Rounded.Tune, "播放方式、画面和手势", detail = mode.label, onClick = onOptions)
+        ActionRow(AppIcons.Filter, "播放方式、画面和手势", detail = mode.label, onClick = onOptions)
         if (switchSource != null) ActionRow(Icons.Rounded.SwapHoriz, "播放来源",
             detail = if (usingLocal) "本地 · 切换在线" else "在线 · 切换本地", onClick = switchSource)
         if (entry.tweetAccount.isNotBlank()) {
@@ -211,7 +224,7 @@ internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode
             ActionRow(Icons.Rounded.PersonAdd, if (following) "取消关注" else "关注作者", detail = "@${entry.tweetAccount}") {
                 vm.setAuthorRelation(entry.tweetAccount, if (following) AuthorRelation.NONE else AuthorRelation.FOLLOW); onClose()
             }
-            if (FormatUtils.safeHttpUrl(entry.authorUrl) != null) ActionRow(Icons.Rounded.Person, "作者主页") {
+            if (FormatUtils.safeHttpUrl(entry.authorUrl) != null) ActionRow(AppIcons.Profile, "作者主页") {
                 openExternalUrl(context, entry.authorUrl); onClose()
             }
             ActionRow(Icons.Rounded.Block, if (blocked) "取消屏蔽" else "屏蔽作者") {

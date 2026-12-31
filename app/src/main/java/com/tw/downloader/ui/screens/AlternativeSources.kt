@@ -1,6 +1,5 @@
 package com.tw.downloader.ui.screens
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -18,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tw.downloader.data.model.AuthorRelation
 import com.tw.downloader.data.model.MediaItem
@@ -30,9 +30,9 @@ import com.tw.downloader.viewmodel.DiscoverySession
 import com.tw.downloader.viewmodel.WaterfallViewModel
 
 @Composable
-internal fun SourcePickerTitle(session: DiscoverySession) {
+internal fun SourcePickerTitle(session: DiscoverySession, modifier: Modifier = Modifier) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
+    Box(modifier) {
         Row(
             Modifier.clip(RoundedCornerShape(10.dp))
                 .clickable { expanded = true }
@@ -42,9 +42,10 @@ internal fun SourcePickerTitle(session: DiscoverySession) {
         ) {
             Text(
                 session.source.label,
-                style = MaterialTheme.typography.headlineLarge,
+                modifier = Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.titleLarge,
                 color = TextPrimary,
-                maxLines = 1,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Icon(
                 Icons.Rounded.KeyboardArrowDown,
@@ -62,10 +63,15 @@ internal fun SourcePickerTitle(session: DiscoverySession) {
                 val selected = source == session.source
                 DropdownMenuItem(
                     text = {
-                        Text(
-                            source.label,
-                            color = if (selected) Accent else TextPrimary,
-                        )
+                        Column(Modifier.padding(vertical = 8.dp)) {
+                            Text(source.label, color = if (selected) Accent else TextPrimary)
+                            Text(when (source) {
+                                DiscoverySource.PEKTINO -> "综合推荐与热门榜单"
+                                DiscoverySource.TWI_IDOL -> "写真视频 · 下载榜与点赞榜"
+                                DiscoverySource.TWI_CLIP -> "聚合视频 · 按热度、时长等排序"
+                                DiscoverySource.SFM_COMPILE -> "独立动画视频来源"
+                            }, color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                        }
                     },
                     trailingIcon = if (selected) {
                         { Icon(Icons.Rounded.Check, null, tint = Accent, modifier = Modifier.size(18.dp)) }
@@ -83,13 +89,21 @@ internal fun SourcePickerTitle(session: DiscoverySession) {
 @Composable
 internal fun AlternativeSources(
     vm: WaterfallViewModel,
+    onSearch: () -> Unit,
     play: (List<MediaItem>, Int) -> Unit,
 ) {
     val session = vm.discovery
     val context = LocalContext.current
     val source = session.source
     var showInfo by remember(source) { mutableStateOf(false) }
-    BackHandler { session.select(DiscoverySource.PEKTINO) }
+    var showActions by remember(source) { mutableStateOf(false) }
+    if (showActions) ActionSheet(source.label, { showActions = false }) {
+        ActionRow(Icons.Rounded.Info, "来源说明与原站") { showActions = false; showInfo = true }
+        ActionRow(Icons.Rounded.Close, "关闭扩展来源", detail = "清空本次浏览列表") {
+            showActions = false
+            session.close()
+        }
+    }
     if (showInfo) {
         val boardUrl = when (source) {
             DiscoverySource.TWI_IDOL -> session.idolBoard.webUrl
@@ -98,9 +112,9 @@ internal fun AlternativeSources(
             DiscoverySource.PEKTINO -> ""
         }
         val note = when (source) {
-            DiscoverySource.TWI_IDOL -> "TwiIdol 日本偶像/写真垂直补充池，列表直含 mp4；站内下载/点赞计数不冒充 X 原生播放/点赞数，播放就绪后自动回填时长。"
-            DiscoverySource.TWI_CLIP -> "TwiClip 多上游聚合池，点击卡片按需 302 跳转至 video.twimg.com 播放；≈ 表示估算点赞，原帖链接在菜单内按需查询。"
-            DiscoverySource.SFM_COMPILE -> "SFMCompile（sfmcompile.club）WordPress HTML 解析，每页 8 条，列表页直含自托管 mp4 链接；前置 Sucuri，请勿频繁刷新。"
+            DiscoverySource.TWI_IDOL -> "按下载量或点赞量浏览写真视频，数据来自 TwiIdol。播放后可查看视频时长。"
+            DiscoverySource.TWI_CLIP -> "汇集多个来源的视频。≈ 表示估算点赞数，可在更多菜单中查询原帖。"
+            DiscoverySource.SFM_COMPILE -> "此来源每次加载 8 条视频。若暂时无法访问，请稍后再试或切换来源。"
             DiscoverySource.PEKTINO -> ""
         }
         ActionSheet("${source.label} 说明", { showInfo = false }) {
@@ -123,9 +137,9 @@ internal fun AlternativeSources(
             Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = pageGutter, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SourcePickerTitle(session)
-            Spacer(Modifier.weight(1f))
+            SourcePickerTitle(session, Modifier.weight(1f))
             if (session.accepted) {
+                ToolButton(Icons.Rounded.Search, "搜索当前列表或本机索引", action = onSearch)
                 val busy = when (source) {
                     DiscoverySource.TWI_IDOL -> session.idolLoading
                     DiscoverySource.TWI_CLIP -> session.loading
@@ -140,8 +154,7 @@ internal fun AlternativeSources(
                         DiscoverySource.PEKTINO -> Unit
                     }
                 }
-                ToolButton(Icons.Rounded.Info, "数据源说明与原站") { showInfo = true }
-                ToolButton(Icons.Rounded.Close, "关闭扩展源并清空本次浏览列表", action = session::close)
+                ToolButton(Icons.Rounded.MoreHoriz, "来源选项") { showActions = true }
             }
         }
         if (!session.accepted) {

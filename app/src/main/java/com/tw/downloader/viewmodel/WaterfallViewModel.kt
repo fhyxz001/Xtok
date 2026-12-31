@@ -27,6 +27,7 @@ import com.tw.downloader.data.local.HistorySnapshot
 import com.tw.downloader.data.model.*
 import com.tw.downloader.data.network.readResponse
 import com.tw.downloader.data.player.VideoCacheManager
+import com.tw.downloader.data.repository.DiscoverySource
 import com.tw.downloader.data.repository.LocalMediaRepository
 import com.tw.downloader.data.repository.deleteVideos
 import com.tw.downloader.data.update.AppUpdater
@@ -47,6 +48,9 @@ import kotlinx.serialization.json.Json
 import okhttp3.Request
 
 internal class ActionNotice(val message: String, val label: String, val action: () -> Unit)
+internal enum class LocalFilter(val label: String) {
+    ALL("全部"), UNFINISHED("未看完"), LIKED("喜欢"), RECENT("近 7 天"), LARGE("大于 100 MB")
+}
 internal enum class DownloadTab { TASKS, COMPLETED, FAILED, DELETED }
 internal enum class DownloadStage(val action: String) {
     NEW("下载到本地"), WAITING("暂停下载"), DOWNLOADING("暂停下载"), PAUSED("继续下载"), FAILED("重试下载"), SAVED("查看已下载")
@@ -131,8 +135,27 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         homeRange = range
         home.ensureLoaded()
     }
+    private var discoveryOpened = false
     internal fun ensureDiscovery() {
-        if (!feed.initialized) loadData()
+        if (!discoveryOpened) {
+            discoveryOpened = true
+            if (!playbackHistory.incognito) discovery.restore(repo.discoverySelection())
+            viewModelScope.launch {
+                snapshotFlow { discovery.selection }.collect { selection ->
+                    if (!playbackHistory.incognito) repo.saveDiscoverySelection(selection)
+                }
+            }
+        }
+        if (discovery.source == DiscoverySource.PEKTINO && !feed.initialized) loadData()
+    }
+
+    internal val discoveryList: List<MediaItem> by derivedStateOf {
+        when (discovery.source) {
+            DiscoverySource.PEKTINO -> return@derivedStateOf unsearchedItems
+            DiscoverySource.TWI_CLIP -> discovery.clips?.items.orEmpty().map { it.toMediaItem() }
+            DiscoverySource.TWI_IDOL -> discovery.idols
+            DiscoverySource.SFM_COMPILE -> discovery.sfmItems
+        }.map(::withHistory).filterNot { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
     }
     internal val onlineItems by derivedStateOf { items + homeFeeds.values.flatMap { it.items } }
     internal fun findOnline(entry: VideoEntry): MediaItem? =
@@ -206,7 +229,10 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var localSearchQuery by mutableStateOf("")
         private set
-    var localSort by mutableStateOf(LocalSort.TIME_DESC)
+    internal var localFilter by mutableStateOf(LocalFilter.ALL)
+        private set
+    private var localNow by mutableStateOf(System.currentTimeMillis() / 1000L)
+    var localSort by mutableStateOf(repo.localSort())
         private set
     var localSelectMode by mutableStateOf(false)
         private set
@@ -309,8 +335,8 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     // ── Computed filtered/sorted views ──
 
     private val hiddenIds by derivedStateOf { playbackHistory.hiddenIds(filters.seenFilter, filters.seenPeriod) }
-    val visibleItems: List<MediaItem> by derivedStateOf {
-        val filtered = filters.applyTo(items, searchQuery, hiddenIds)
+    private val unsearchedItems: List<MediaItem> by derivedStateOf {
+        val filtered = filters.applyTo(items, "", hiddenIds)
         when {
             currentRange != FeedRange.FOR_YOU -> filtered
             filters.sort == WaterfallSort.DEFAULT -> recommendations.rank(filtered)
@@ -318,13 +344,33 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    val visibleItems: List<MediaItem> by derivedStateOf {
+        if (searchQuery.isBlank()) unsearchedItems else unsearchedItems.filter { it.matchesDiscovery(searchQuery) }
+    }
+
     fun refillIfNeeded(filtersChanged: Boolean = false) {
         if (searchQuery.isBlank() && !selectMode) feed.refill(filtersChanged)
     }
 
+    private val localPlayOrder by derivedStateOf {
+        if (playbackHistory.incognito) emptyMap() else playbackHistory.records
+            .mapIndexed { index, record -> record.video.likeKey to index }.toMap()
+    }
+    private val unfinishedKeys by derivedStateOf {
+        if (playbackHistory.incognito) emptySet() else playbackHistory.records
+            .filter { it.resumeMs > 0 }.mapTo(hashSetOf()) { it.video.likeKey }
+    }
     val visibleLocalItems by derivedStateOf {
-        val filtered = localItems.filter {
-            (localFolder == null || it.folder == localFolder) && matchesSearch(localSearchQuery, it.tweetAccount, it.title, it.displayName, it.id)
+        val filtered = localItems.filter { item ->
+            (localFolder == null || item.folder == localFolder) &&
+                matchesSearch(localSearchQuery, item.tweetAccount, item.title, item.displayName, item.id) &&
+                when (localFilter) {
+                    LocalFilter.ALL -> true
+                    LocalFilter.RECENT -> item.dateModifiedSec >= localNow - 7L * 86_400
+                    LocalFilter.LARGE -> item.sizeBytes > 100L * 1024 * 1024
+                    LocalFilter.LIKED -> likes.isLiked(item.toVideoEntry())
+                    LocalFilter.UNFINISHED -> item.toVideoEntry().likeKey in unfinishedKeys
+                }
         }
         when (localSort) {
             LocalSort.TIME_DESC -> filtered.sortedByDescending { it.dateModifiedSec }
@@ -333,7 +379,21 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
             LocalSort.NAME_DESC -> filtered.sortedByDescending { it.title.lowercase() }
             LocalSort.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
             LocalSort.SIZE_ASC -> filtered.sortedBy { it.sizeBytes }
+            LocalSort.LONGEST -> filtered.sortedByDescending { it.durationSec ?: 0L }
+            LocalSort.SHORTEST -> filtered.sortedBy { it.durationSec?.takeIf { seconds -> seconds > 0L } ?: Long.MAX_VALUE }
+            LocalSort.LAST_PLAYED -> {
+                val positions = localPlayOrder
+                val keys = filtered.associate { it.uri to it.toVideoEntry().likeKey }
+                filtered.sortedWith(compareBy<LocalMediaItem> { positions[keys.getValue(it.uri)] ?: Int.MAX_VALUE }
+                    .thenByDescending { it.dateModifiedSec })
+            }
         }
+    }
+
+    internal fun filterLocal(next: LocalFilter) {
+        clearLocalSelection()
+        localNow = System.currentTimeMillis() / 1000L
+        localFilter = next
     }
 
     init {
@@ -717,6 +777,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 val (list, unavailable) = localRepo.listLocalVideos()
                 unavailableFolders = unavailable
                 if (unavailable.isNotEmpty()) localError = "有目录无法访问，请重新授权"
+                localNow = System.currentTimeMillis() / 1000L
                 localItems = list
                 val uris = list.mapTo(mutableSetOf()) { it.uri }
                 localSelectedUris = localSelectedUris.intersect(uris)
@@ -760,6 +821,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateLocalSort(sort: LocalSort) {
         localSort = sort
+        repo.saveLocalSort(sort)
     }
 
     fun toggleLocalSelectMode() {

@@ -164,20 +164,26 @@ internal fun FolderSheet(vm: WaterfallViewModel, downloadSettings: Boolean, dism
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) vm.addFolder(uri, downloadSettings)
     }
-    val groups = remember(vm.localItems) { vm.localItems.groupingBy { it.folder }.eachCount() }
+    val groups = remember(vm.localItems) {
+        vm.localItems.groupBy { it.folder }.mapValues { (_, items) ->
+            val total = FormatUtils.fmtFileSize(items.sumOf { it.sizeBytes.coerceAtLeast(0L) })
+            "${items.size} 个" + if (total.isBlank()) "" else " · $total"
+        }
+    }
     ActionSheet(if (downloadSettings) "下载设置" else "本地文件夹", dismiss) {
         if (downloadSettings) {
             val center = vm.center
             val queue = center.queue
-            ActionRow(Icons.Rounded.Wifi, "仅 Wi-Fi 下载", detail = if (center.wifiOnly) "开启" else "关闭") {
-                center.configure(wifi = !center.wifiOnly)
+            SettingSwitch(Icons.Rounded.Wifi, "仅 Wi-Fi 下载", center.wifiOnly) { center.configure(wifi = it) }
+            @Composable fun choices(title: String, range: IntRange, value: Int, select: (Int) -> Unit) {
+                Text(title, modifier = Modifier.padding(start = 20.dp, top = 8.dp), color = TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium)
+                LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(range.toList()) { n -> FilterChipPill(if (n == 0) "不重试" else n.toString(), n == value) { select(n) } }
+                }
             }
-            ActionRow(Icons.Rounded.Downloading, "同时下载任务数", detail = "${queue.concurrency} 个") {
-                center.configure(limit = queue.concurrency % 4 + 1)
-            }
-            ActionRow(Icons.Rounded.Refresh, "网络失败自动重试", detail = "${queue.retries} 次") {
-                center.configure(retries = (queue.retries + 1) % 4)
-            }
+            choices("同时下载任务数", 1..4, queue.concurrency) { center.configure(limit = it) }
+            choices("网络失败自动重试次数", 0..3, queue.retries) { center.configure(retries = it) }
         } else ActionRow(Icons.Rounded.VideoLibrary, "全部视频", detail = "${vm.localItems.size} 个") { vm.filterFolder(null); dismiss() }
         Text(if (downloadSettings) "保存位置 · 仅对新任务生效" else "仅扫描所选文件夹内的视频，不含子目录",
             Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -186,7 +192,7 @@ internal fun FolderSheet(vm: WaterfallViewModel, downloadSettings: Boolean, dism
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
                     ActionRow(if (selected) Icons.Rounded.Check else Icons.Rounded.Folder, folderName(key),
-                        if (selected) Accent else TextPrimary, if (key in vm.unavailableFolders) "需授权" else "${groups[key] ?: 0} 个") {
+                        if (selected) Accent else TextPrimary, if (key in vm.unavailableFolders) "需授权" else groups[key] ?: "0 个") {
                         if (downloadSettings) runCatching { folders.choose(key) }.onFailure { vm.showToast("请重新选择此目录以授予写入权限") }
                         else { vm.filterFolder(key); dismiss() }
                     }

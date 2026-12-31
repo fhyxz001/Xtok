@@ -88,6 +88,9 @@ fun TwNavGraph(navController: NavHostController) {
     val vm: WaterfallViewModel = viewModel()
     val nasVm: NasViewModel = viewModel()
     val context = LocalContext.current
+    LaunchedEffect(vm.playbackHistory.persistent) {
+        if (!vm.playbackHistory.persistent) nasVm.clearFolderHistory()
+    }
     LaunchedEffect(vm.clearingCache) {
         if (vm.clearingCache) nasVm.invalidateThumbnails()
     }
@@ -136,8 +139,17 @@ fun TwNavGraph(navController: NavHostController) {
     fun playFile(item: LocalMediaItem) = openPlayer(PlaybackQueue.Local(listOf(item.uri), 0))
     fun back() { navController.popBackStack() }
     var searchAuthor by remember { mutableStateOf("") }
-    fun search() { searchAuthor = ""; navController.navigate(Routes.SEARCH) }
-    fun authorVideos(handle: String) { searchAuthor = handle; navController.navigate(Routes.SEARCH) }
+    var searchInDiscovery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    fun search() {
+        searchAuthor = ""
+        searchInDiscovery = navController.currentDestination?.route == Routes.WATERFALL
+        navController.navigate(Routes.SEARCH)
+    }
+    fun authorVideos(handle: String) {
+        searchAuthor = handle
+        searchInDiscovery = false
+        navController.navigate(Routes.SEARCH)
+    }
 
     LaunchedEffect(vm.library.error) {
         if (vm.library.error.isNotBlank()) { vm.showToast(vm.library.error); vm.library.error = "" }
@@ -308,6 +320,7 @@ fun TwNavGraph(navController: NavHostController) {
                         vm = nasVm,
                         likes = vm.likes,
                         history = vm.playbackHistory,
+                        resumePolicy = vm.playerPrefs.resumePolicy,
                         onAddConnection = {
                             editingConnection = null
                             nasVm.resetSaveError()
@@ -363,7 +376,7 @@ fun TwNavGraph(navController: NavHostController) {
                 composable(Routes.DUPLICATES) { DuplicatesScreen(vm, ::back, ::playFile) }
                 composable(Routes.PREFERENCES) { ContentPreferences(vm, ::back) }
                 composable(Routes.SEARCH) {
-                    GlobalSearchScreen(vm, nasVm, ::back, searchAuthor) { video, videos ->
+                    GlobalSearchScreen(vm, nasVm, ::back, searchAuthor, searchInDiscovery) { video, videos ->
                         playMixed(video, videos, false)
                     }
                 }

@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tw.downloader.data.model.*
+import com.tw.downloader.data.repository.folderName
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import androidx.compose.foundation.rememberScrollState
@@ -268,6 +269,8 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
     var speed by remember { mutableStateOf(false) }
     var options by remember { mutableStateOf(false) }
     var disablePersistence by remember { mutableStateOf(false) }
+    var downloads by remember { mutableStateOf(false) }
+    if (downloads) FolderSheet(vm, downloadSettings = true) { downloads = false }
     var mirrorSheet by remember { mutableStateOf(false) }
     var customMirrorDialog by remember { mutableStateOf(false) }
     var customMirrorInput by remember { mutableStateOf(vm.mirrorSelection.customUrl) }
@@ -378,29 +381,32 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
         SubpageHeader("设置", onBack)
         LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
             item {
-                ActionRow(Icons.Rounded.Tune, "内容偏好", detail = "不感兴趣与屏蔽作者", onClick = onPreferences)
-            }
-            item { PersonalOptions(vm) }
-            item {
-                Column(Modifier.background(Surface, posterShape)) {
-                    ActionRow(Icons.AutoMirrored.Rounded.VolumeOff, "默认静音", detail = if (vm.playerPrefs.muted) "开启" else "关闭", onClick = vm::togglePlayerMuted)
-                    ActionRow(Icons.Rounded.Tune, "播放方式、画面和手势", detail = vm.playerPrefs.mode.label) { options = true }
+                SettingsGroup("播放") {
+                    SettingSwitch(Icons.AutoMirrored.Rounded.VolumeOff, "默认静音", vm.playerPrefs.muted) { muted ->
+                        vm.updatePlayerPrefs(vm.playerPrefs.copy(muted = muted))
+                    }
                     ActionRow(Icons.Rounded.Speed, "播放速度", detail = vm.playerPrefs.playbackRate.rateLabel()) { speed = true }
-                }
-            }
-            item {
-                Column(Modifier.background(Surface, posterShape)) {
+                    ActionRow(Icons.Rounded.Tune, "播放、续播与手势",
+                        detail = "${vm.playerPrefs.mode.label} · ${vm.playerPrefs.resumePolicy.label}") { options = true }
                     val history = vm.playbackHistory
-                    ActionRow(Icons.Rounded.History, "播放历史", detail = if (history.persistent) "保存在此设备" else "仅本次使用") {
-                        if (history.persistent) disablePersistence = true else vm.playbackStore.setPersistence(true)
+                    SettingSwitch(Icons.Rounded.History, "保留播放历史", history.persistent,
+                        if (history.persistent) "下次打开可继续观看" else "仅本次使用，退出后不保留") { keep ->
+                        if (keep) vm.playbackStore.setPersistence(true) else disablePersistence = true
                     }
                     if (vm.playbackStore.storageError) Text("播放记录读写失败，请检查设备存储空间。", color = Error, modifier = Modifier.padding(16.dp))
                 }
             }
+            item { PersonalOptions(vm, onPreferences) }
             item {
-                Column(Modifier.background(Surface, posterShape)) {
-                    ActionRow(Icons.Rounded.Wifi, "仅 Wi-Fi 预加载", detail = if (vm.playerPrefs.wifiOnly) "开启" else "关闭") {
-                        vm.updatePlayerPrefs(vm.playerPrefs.copy(wifiOnly = !vm.playerPrefs.wifiOnly))
+                SettingsGroup("下载与存储") {
+                    ActionRow(Icons.Rounded.FileDownload, "下载设置", detail = folderName(vm.folders.destination)) { downloads = true }
+                    ActionRow(Icons.Rounded.CleaningServices, "清除缓存", detail = cacheSize) { if (!vm.clearingCache) clear = true }
+                }
+            }
+            item {
+                SettingsGroup("网络与加载") {
+                    SettingSwitch(Icons.Rounded.Wifi, "仅 Wi-Fi 预加载", vm.playerPrefs.wifiOnly, "不影响手动播放或下载") { only ->
+                        vm.updatePlayerPrefs(vm.playerPrefs.copy(wifiOnly = only))
                     }
                     val proxy = vm.proxyConfig.takeIf { it.enabled }?.let { cfg -> cfg.schemes.find { it.id == cfg.selectedId } }
                     ActionRow(Icons.Rounded.Language, "代理设置", detail = proxy?.name ?: "直连", onClick = onProxy)
@@ -411,18 +417,7 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
                 }
             }
             item {
-                Column(Modifier.background(Surface, posterShape)) {
-                    ActionRow(Icons.Rounded.CleaningServices, "清除缓存", detail = cacheSize) { if (!vm.clearingCache) clear = true }
-                }
-            }
-            item {
-                Column(Modifier.background(Surface, posterShape).padding(bottom = 6.dp)) {
-                    Text(
-                        "应用更新",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextPrimary,
-                        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
-                    )
+                SettingsGroup("关于与更新") {
                     Text(
                         "当前版本：${vm.currentVersionName} (build ${vm.currentVersionCode})",
                         style = MaterialTheme.typography.bodySmall,

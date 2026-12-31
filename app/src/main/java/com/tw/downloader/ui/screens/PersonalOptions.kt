@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 private enum class Option { THEME, PREVIEW, BACKUP, RESET }
 
 @Composable
-internal fun PersonalOptions(vm: WaterfallViewModel) {
+internal fun PersonalOptions(vm: WaterfallViewModel, onPreferences: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext as TwApp
     val settings = app.personal
@@ -54,19 +54,19 @@ internal fun PersonalOptions(vm: WaterfallViewModel) {
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) perform("备份文件不可读、版本不支持或内容无效") { pending = readBackup(app, uri) }
     }
-    Column(Modifier.background(Surface, posterShape)) {
-        ActionRow(Icons.Rounded.Palette, "主题", detail = settings.theme.label) { option = Option.THEME }
-        ActionRow(Icons.Rounded.MotionPhotosOn, "动态封面预览", detail = settings.previews.label) { option = Option.PREVIEW }
-        ActionRow(Icons.Rounded.AutoAwesome, "在本机学习推荐偏好", detail = when {
-            !interests.enabled -> "关闭"
-            vm.playbackHistory.incognito -> "无痕暂停"
-            else -> "开启"
-        }) { interests.enable(!interests.enabled) }
-        Text("仅用于「推荐」频道，参考喜欢、下载、看完和快速划过的作者，不上传偏好。",
-            Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
-        ActionRow(Icons.Rounded.RestartAlt, "清除推荐偏好") { option = Option.RESET }
-        ActionRow(Icons.Rounded.Backup, "数据备份与恢复", detail = if (busy) "处理中…" else "JSON") {
-            if (!busy) option = Option.BACKUP
+    Column(verticalArrangement = gridGap) {
+        SettingsGroup("浏览与推荐") {
+            ActionRow(Icons.Rounded.MotionPhotosOn, "动态封面预览", detail = settings.previews.label) { option = Option.PREVIEW }
+            ActionRow(Icons.Rounded.Tune, "内容偏好", detail = "不感兴趣与屏蔽作者", onClick = onPreferences)
+            SettingSwitch(Icons.Rounded.AutoAwesome, "在本机学习推荐偏好", interests.enabled,
+                if (vm.playbackHistory.incognito) "无痕模式下暂停学习" else "仅用于推荐频道，不上传观看偏好") { interests.enable(it) }
+            ActionRow(Icons.Rounded.RestartAlt, "清除推荐偏好") { option = Option.RESET }
+        }
+        SettingsGroup("通用") {
+            ActionRow(Icons.Rounded.Palette, "主题", detail = settings.theme.label) { option = Option.THEME }
+            ActionRow(Icons.Rounded.Backup, "数据备份与恢复", detail = if (busy) "处理中…" else "JSON") {
+                if (!busy) option = Option.BACKUP
+            }
         }
     }
     when (option) {

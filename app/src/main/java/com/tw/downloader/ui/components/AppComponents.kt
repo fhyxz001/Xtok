@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -206,6 +207,28 @@ fun ActionSheet(title: String, onDismiss: () -> Unit, content: @Composable Colum
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
             content()
         }
+    }
+}
+
+@Composable
+internal fun SettingSwitch(icon: ImageVector, label: String, checked: Boolean, detail: String = "", change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = change)
+        .heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = TextPrimary, modifier = Modifier.size(22.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
+            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        }
+        Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+@Composable
+internal fun SettingsGroup(title: String, body: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().background(Surface, posterShape).padding(vertical = 4.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge, color = Accent,
+            modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 4.dp))
+        body()
     }
 }
 

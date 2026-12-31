@@ -42,7 +42,7 @@ internal fun PlayerControls(
     player: Player, entry: VideoEntry, page: Int, count: Int, vm: WaterfallViewModel,
     landscape: Boolean, playing: Boolean, onBack: () -> Unit, onRotate: () -> Unit,
     onPanel: (PlayerPanel) -> Unit, onPlay: () -> Unit, onLike: () -> Unit,
-    homeHeader: (@Composable () -> Unit)? = null,
+    onLock: () -> Unit, homeHeader: (@Composable () -> Unit)? = null,
 ) {
     val liked = vm.likes.isLiked(entry)
     val remote = !entry.isLocal && !entry.isNas
@@ -68,6 +68,7 @@ internal fun PlayerControls(
                 }
                 ToolButton(if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                     if (muted) "取消静音" else "静音", PureWhite, action = vm::togglePlayerMuted)
+                ToolButton(Icons.Rounded.Lock, "锁定播放操作", PureWhite, action = onLock)
                 ToolButton(Icons.Rounded.MoreHoriz, "更多操作", PureWhite) { onPanel(PlayerPanel.MORE) }
             }
         }
@@ -220,7 +221,7 @@ internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode
             ActionRow(Icons.Rounded.PhotoCamera, "将当前画面设为封面", onClick = onCapture)
             ActionRow(Icons.Rounded.DeleteOutline, "删除本地文件", Error, onClick = onDelete)
         }
-        Text("上下滑切换视频，双击喜欢。竖屏长按中间打开菜单，长按两侧 2× 播放。点击首页顶部标签切换频道，拖动底部进度条定位。", style = MaterialTheme.typography.bodySmall,
+        Text("上下滑切换视频，双击喜欢。竖屏长按中间打开菜单，长按两侧 ${vm.playerPrefs.holdSpeed.rateLabel()} 播放。点击首页顶部标签切换频道，拖动底部进度条定位。", style = MaterialTheme.typography.bodySmall,
             color = TextTertiary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
     }
 }
@@ -242,6 +243,16 @@ internal fun PlaybackOptionsSheet(vm: WaterfallViewModel, landscape: Boolean, cu
                 FilterChipPill(mode.label, mode == currentMode) { onModeChosen(); vm.updatePlayerPrefs(prefs.copy(mode = mode)) }
             }
         }
+        choices("重新打开视频时") {
+            ResumePolicy.entries.forEach { policy ->
+                FilterChipPill(policy.label, prefs.resumePolicy == policy) { vm.updatePlayerPrefs(prefs.copy(resumePolicy = policy)) }
+            }
+        }
+        choices("长按临时倍速 · 松开恢复") {
+            HOLD_SPEEDS.forEach { speed ->
+                FilterChipPill(speed.rateLabel(), prefs.holdSpeed == speed) { vm.updatePlayerPrefs(prefs.copy(holdSpeed = speed)) }
+            }
+        }
         choices("画面比例 · 横竖屏分别记忆") {
             FilterChipPill("竖屏", !wide) { wide = false }
             FilterChipPill("横屏", wide) { wide = true }
@@ -253,7 +264,7 @@ internal fun PlaybackOptionsSheet(vm: WaterfallViewModel, landscape: Boolean, cu
                 }
             }
         }
-        choices("手势 · 中间区域上下滑动切换视频") {
+        choices("播放手势 · 首页竖屏仅上下滑换视频") {
             FilterChipPill("横滑进度", prefs.seekGesture) { vm.updatePlayerPrefs(prefs.copy(seekGesture = !prefs.seekGesture)) }
             FilterChipPill("左侧亮度", prefs.brightnessGesture) { vm.updatePlayerPrefs(prefs.copy(brightnessGesture = !prefs.brightnessGesture)) }
             FilterChipPill("右侧音量", prefs.volumeGesture) { vm.updatePlayerPrefs(prefs.copy(volumeGesture = !prefs.volumeGesture)) }

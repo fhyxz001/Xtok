@@ -18,6 +18,14 @@ internal enum class DiscoverySource(val label: String, val terms: String = "") {
     SFM_COMPILE("SFMCompile", "https://sfmcompile.club/"),
 }
 
+internal data class DiscoverySelection(
+    val source: DiscoverySource = DiscoverySource.PEKTINO,
+    val idol: IdolBoard = IdolBoard.WEEK,
+    val clips: ClipBoard = ClipBoard.DAY,
+    val sort: ClipSort = ClipSort.RANK,
+    val sfm: SfmCompileBoard = SfmCompileBoard.LATEST,
+)
+
 internal enum class IdolBoard(
     val label: String,
     val metric: String,

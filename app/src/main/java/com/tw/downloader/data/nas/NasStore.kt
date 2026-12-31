@@ -50,6 +50,27 @@ internal class NasStore(context: Context) {
         check(editor.commit())
     }
 
+    // Store relative paths only, scoped to the server, account and base directory.
+    fun pinnedFolders(source: String): Set<String> = prefs.getStringSet("pins.$source", null).orEmpty()
+        .filterTo(sortedSetOf()) { it.isNotEmpty() && validNasPath(it) }
+
+    fun savePins(source: String, folders: Set<String>) {
+        prefs.edit().putStringSet("pins.$source", folders.toSet()).apply()
+    }
+
+    fun lastFolder(source: String): String = prefs.getString("last.$source", null)?.takeIf(::validNasPath).orEmpty()
+    fun saveLastFolder(source: String, path: String) {
+        if (validNasPath(path)) prefs.edit().putString("last.$source", path).apply()
+    }
+    fun forgetFolders(source: String) {
+        prefs.edit().remove("pins.$source").remove("last.$source").apply()
+    }
+    fun forgetLastFolders() {
+        val editor = prefs.edit()
+        prefs.all.keys.filter { it.startsWith("last.") }.forEach { editor.remove(it) }
+        editor.apply()
+    }
+
     fun loadSelectedId(): String = legacy.getString(KEY_SELECTED_ID, "").orEmpty()
     fun saveSelectedId(id: String) { legacy.edit().putString(KEY_SELECTED_ID, id).apply() }
 

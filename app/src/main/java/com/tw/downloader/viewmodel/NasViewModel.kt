@@ -21,6 +21,7 @@ import com.tw.downloader.data.nas.offlineFile
 import com.tw.downloader.data.nas.cacheKey
 import com.tw.downloader.data.nas.isVideoFileName
 import com.tw.downloader.data.nas.sourceKey
+import com.tw.downloader.data.nas.validNasPath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +37,44 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
 
     internal val media = NasLibrary(app as com.tw.downloader.TwApp, viewModelScope)
     private val store = NasStore(app)
+    private val history = (app as com.tw.downloader.TwApp).playbackStore.history
+    private val recentFolders = mutableMapOf<String, List<String>>()
+    var pins by mutableStateOf(emptySet<String>())
+        private set
+    var recent by mutableStateOf(emptyList<String>())
+        private set
+
+    private fun restoreFolders() {
+        val source = connection?.sourceKey()
+        pins = source?.let(store::pinnedFolders).orEmpty()
+        recent = if (source == null || history.incognito) emptyList() else recentFolders[source].orEmpty()
+        currentPath = when {
+            source == null || history.incognito -> ""
+            history.persistent -> store.lastFolder(source)
+            else -> recent.firstOrNull().orEmpty()
+        }
+    }
+
+    private fun rememberFolder(source: String, path: String) {
+        if (history.incognito || !validNasPath(path)) return
+        recent = (listOf(path) + recentFolders[source].orEmpty()).distinct().take(6)
+        recentFolders[source] = recent
+        if (history.persistent) store.saveLastFolder(source, path)
+    }
+
+    internal fun clearFolderHistory() {
+        store.forgetLastFolders()
+        recentFolders.clear()
+        recent = emptyList()
+    }
+
+    fun togglePin(path: String) {
+        val source = connection?.sourceKey() ?: return
+        if (path.isEmpty() || !validNasPath(path)) return
+        pins = if (path in pins) pins - path else pins + path
+        store.savePins(source, pins)
+    }
+
     private var session: NasSession? = null
     private var loadJob: Job? = null
     private var loadedOnce = false
@@ -107,6 +146,7 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
                 connections = withContext(Dispatchers.IO) { store.loadConnections() }
                 selectedConnectionId = store.loadSelectedId().takeIf { id -> connections.any { it.id == id } }
                     ?: connections.firstOrNull()?.id.orEmpty()
+                restoreFolders()
                 if (loadedOnce && selectedConnectionId.isNotEmpty()) loadCurrent()
             } catch (e: CancellationException) {
                 throw e
@@ -128,7 +168,7 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
         if (id == selectedConnectionId && entries.isNotEmpty()) return
         selectedConnectionId = id
         store.saveSelectedId(id)
-        currentPath = ""
+        restoreFolders()
         entries = emptyList()
         error = ""
         resetSession()
@@ -138,7 +178,7 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
 
     fun enterDirectory(path: String) {
         val next = path.trim('/')
-        if (currentPath == next) return
+        if (currentPath == next || !validNasPath(next)) return
         currentPath = next
         entries = emptyList()
         invalidateThumbnails()
@@ -151,6 +191,7 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refresh() {
+        if (error.isNotBlank()) resetSession()
         thumbFailed.clear()
         loadCurrent()
     }
@@ -159,6 +200,7 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
         loadJob?.cancel()
         val conn = connection
         val path = currentPath
+        val privateAtStart = history.incognito
         error = ""
         if (conn == null) {
             loading = false
@@ -179,6 +221,7 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
                 val result = active.list(path)
                 ensureActive()
                 entries = result
+                if (!privateAtStart) rememberFolder(conn.sourceKey(), path)
                 loadGeneration++
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -217,6 +260,8 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
             }
             val old = connections.find { it.id == id }
             if (old != null && old.sourceKey() != replacement?.sourceKey()) {
+                store.forgetFolders(old.sourceKey())
+                recentFolders.remove(old.sourceKey())
                 if (media.archive.target?.source == old.sourceKey()) media.archive.configure(null)
             }
             connections = next
@@ -226,7 +271,7 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
             if (!existed || selectedConnectionId == id) {
                 selectedConnectionId = replacement?.id ?: next.firstOrNull()?.id.orEmpty()
                 store.saveSelectedId(selectedConnectionId)
-                currentPath = ""
+                restoreFolders()
                 entries = emptyList()
                 resetSession()
                 invalidateThumbnails()

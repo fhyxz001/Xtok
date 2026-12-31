@@ -1,5 +1,7 @@
 package com.tw.downloader.viewmodel
 
+import com.tw.downloader.data.model.ResumePolicy
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -18,6 +20,11 @@ internal class PlaybackHistory(
         val resumeMs: Long get() = positionMs.takeIf {
             durationMs >= 30_000 && it >= 5_000 && durationMs - it >= 5_000 && it < durationMs * .95
         } ?: 0L
+        fun resumePosition(policy: ResumePolicy): Long = when (policy) {
+            ResumePolicy.AUTO -> resumeMs
+            ResumePolicy.LONG_ONLY -> if (durationMs >= 300_000L) resumeMs else 0L
+            ResumePolicy.RESTART -> 0L
+        }
         val progress: Float get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     }
 

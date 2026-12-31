@@ -16,6 +16,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,15 +41,24 @@ import kotlinx.coroutines.launch
 fun WaterfallScreen(vm: WaterfallViewModel, onSearch: () -> Unit,
                     onIdolPlayer: (List<MediaItem>, Int) -> Unit,
                     onNavigateToPlayer: (List<MediaItem>, Int) -> Unit) {
-    val grid = rememberLazyGridState()
-    if (vm.discovery.source != DiscoverySource.PEKTINO) {
-        AlternativeSources(vm, onIdolPlayer)
-        return
+    val source = vm.discovery.source
+    val pages = rememberSaveableStateHolder()
+    LaunchedEffect(vm, source) { vm.ensureDiscovery() }
+    pages.SaveableStateProvider(source.name) {
+        if (source == DiscoverySource.PEKTINO) {
+            PrimaryFeed(vm, onSearch, onNavigateToPlayer)
+        } else AlternativeSources(vm, onSearch, onIdolPlayer)
     }
-    LaunchedEffect(vm) { vm.ensureDiscovery() }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
+                        onNavigateToPlayer: (List<MediaItem>, Int) -> Unit) {
+    val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    var searching by rememberSaveable { mutableStateOf(vm.searchQuery.isNotEmpty()) }
+    val searching = vm.searchQuery.isNotBlank()
     var filtering by remember { mutableStateOf(false) }
     var menuId by remember { mutableStateOf<String?>(null) }
     val videos = vm.visibleItems
@@ -76,14 +86,15 @@ fun WaterfallScreen(vm: WaterfallViewModel, onSearch: () -> Unit,
             vm.prefetchVideos(heads)
         }
     }
-    val scrollKey = "$range:$filters:$query"
-    var previous by remember { mutableStateOf(scrollKey) }
+    // Retain a change token across navigation, not the search text in saved instance state.
+    val scrollKey = listOf(range, filters, query).hashCode()
+    var previous by rememberSaveable { mutableIntStateOf(scrollKey) }
     LaunchedEffect(scrollKey) {
         if (previous != scrollKey) grid.scrollToItem(0)
         previous = scrollKey
     }
     LaunchedEffect(grid.isScrollInProgress) { if (grid.isScrollInProgress) focus.clearFocus() }
-    fun closeSearch() { vm.updateSearchQuery(""); searching = false }
+    fun closeSearch() { vm.updateSearchQuery("") }
     fun refresh() { if (!selecting && !vm.loading) vm.loadData() }
     BackHandler(enabled = selecting || searching) { if (selecting) vm.clearSelection() else closeSearch() }
 
@@ -101,20 +112,23 @@ fun WaterfallScreen(vm: WaterfallViewModel, onSearch: () -> Unit,
                 selecting -> PageHeader("选择视频") {
                     TextButton(onClick = vm::selectUndownloadedVisible) { Text("选中未下载") }
                 }
-                searching -> SearchHeader(query, "搜已加载的视频、ID 或 @作者", vm::updateSearchQuery, ::closeSearch)
                 else -> Row(
                     Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = pageGutter, end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SourcePickerTitle(vm.discovery)
-                    Spacer(Modifier.weight(1f))
-                    ToolButton(Icons.Rounded.Search, "全局搜索", action = onSearch)
-                    ToolButton(Icons.Rounded.FilterList, "搜索已加载的视频") { searching = true }
+                    SourcePickerTitle(vm.discovery, Modifier.weight(1f))
+                    ToolButton(Icons.Rounded.Search, "搜索当前列表或本机索引", action = onSearch)
                     ToolButton(Icons.Rounded.Tune, "筛选和排序", if (filtered) Accent else TextPrimary) { filtering = true }
                     ToolButton(Icons.Rounded.Checklist, "批量下载", enabled = videos.isNotEmpty()) { vm.toggleSelectMode() }
                 }
             }
-            if (!selecting && !searching) {
+            if (!selecting && searching) {
+                Row(Modifier.fillMaxWidth().padding(start = pageGutter), verticalAlignment = Alignment.CenterVertically) {
+                    Text("搜索：$query · ${videos.size} 个", modifier = Modifier.weight(1f), maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, color = Accent, style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = ::closeSearch) { Text("清除") }
+                }
+            } else if (!selecting) {
                 SectionTabs(FeedRange.entries.map { it.label }, range.ordinal) { index ->
                     val next = FeedRange.entries[index]
                     if (range == next) {

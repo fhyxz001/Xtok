@@ -22,6 +22,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -129,6 +130,8 @@ internal fun PlayerScreen(
     val scrolling = pager.isScrollInProgress
     var forcedLandscape by remember { mutableStateOf(false) }
     var clean by remember { mutableStateOf(false) }
+    var locked by remember(landscape) { mutableStateOf(false) }
+    val inputLocked = locked && landscape && !inPip
     var panel by remember { mutableStateOf<PlayerPanel?>(null) }
     var boosting by remember { mutableStateOf(false) }
     var requested by remember(entry.likeKey, entry.src) { mutableStateOf(restored?.playing ?: true) }
@@ -374,7 +377,9 @@ internal fun PlayerScreen(
         boosting = false
         resumeHint = ""
         canRestart = false
-        val resume = request.positionMs ?: restored?.positionMs ?: vm.playbackHistory.find(entry)?.resumeMs ?: 0L
+        // An active channel or a source switch is not a new viewing session.
+        val resume = request.positionMs ?: restored?.positionMs
+            ?: vm.playbackHistory.find(entry)?.resumePosition(prefs.resumePolicy) ?: 0L
         if (request.positionMs == null) {
             // Let another fling cancel this page before doing a disk lookup or creating a decoder.
             if (page != initialIndex) delay(70)
@@ -416,7 +421,7 @@ internal fun PlayerScreen(
     LaunchedEffect(exoPlayer, prefs, mode, boosting) {
         exoPlayer.volume = if (prefs.muted) 0f else 1f
         exoPlayer.repeatMode = if (mode == PlayMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        exoPlayer.setPlaybackSpeed(if (boosting) 2f else prefs.playbackRate)
+        exoPlayer.setPlaybackSpeed(if (boosting) prefs.holdSpeed else prefs.playbackRate)
     }
     LaunchedEffect(page, videos.size) {
         if (!entry.isLocal && !entry.isNas && page >= videos.size - 4) onNeedMore()
@@ -461,6 +466,9 @@ internal fun PlayerScreen(
         request = PlaybackRequest(onlineOnly = request.onlineOnly, positionMs = position)
     }
     val retryPending = transientError && !retried && error.isNotEmpty() && visible && requested && !homePaused && panel == null && !scrolling
+    LaunchedEffect(error, stalled) {
+        if (error.isNotEmpty() || stalled) locked = false
+    }
     LaunchedEffect(entry.src, request, retryPending) {
         if (!retryPending) return@LaunchedEffect
         delay(1_800)
@@ -488,13 +496,14 @@ internal fun PlayerScreen(
     }
     fun back() {
         when {
+            inputLocked -> locked = false
             panel != null -> panel = null
             clean -> clean = false
             landscape && forcedLandscape -> rotate()
             else -> onBack()
         }
     }
-    BackHandler(enabled = home == null || panel != null || clean || forcedLandscape) { back() }
+    BackHandler(enabled = inputLocked || home == null || panel != null || clean || forcedLandscape) { back() }
     fun togglePlay() {
         when {
             error.isNotEmpty() -> retryPlayback()
@@ -533,7 +542,7 @@ internal fun PlayerScreen(
                 }
             })
         }
-        VerticalPager(state = pager, beyondViewportPageCount = 1,
+        VerticalPager(state = pager, userScrollEnabled = !inputLocked, beyondViewportPageCount = 1,
             key = if (home == null) null else { index -> videos[index].id },
             flingBehavior = PagerDefaults.flingBehavior(state = pager, pagerSnapDistance = PagerSnapDistance.atMost(1),
                 snapAnimationSpec = tween(200, easing = FastOutSlowInEasing), snapPositionalThreshold = .18f),
@@ -542,10 +551,10 @@ internal fun PlayerScreen(
             val active = page == index
             val ready = active && rendered == video.likeKey && error.isEmpty()
             Box(Modifier.fillMaxSize().background(if (ready) Color.Transparent else PlayerBg)
-                .playerGestures(active && prepared, activity, exoPlayer, prefs, transform,
+                .playerGestures(active && prepared && !inputLocked, activity, exoPlayer, prefs, transform,
                     homeFeed = home != null && !landscape && !clean) { boosting }
-                .pointerInput(video.src, active) {
-                    if (!active) return@pointerInput
+                .pointerInput(video.src, active, inputLocked) {
+                    if (inputLocked || !active) return@pointerInput
                     detectTapGestures(
                         onPress = { try { tryAwaitRelease() } finally { boosting = false } },
                         onLongPress = { point ->
@@ -590,10 +599,16 @@ internal fun PlayerScreen(
                 Icon(Icons.Rounded.PlayArrow, "播放", tint = PureWhite, modifier = Modifier.size(42.dp))
             }
         }
-        AnimatedVisibility(visible = !clean && !boosting, enter = fadeIn(tween(140)), exit = fadeOut(tween(140))) {
+        if (inputLocked) {
+            IconButton(onClick = { locked = false }, modifier = Modifier.align(Alignment.CenterStart)
+                .displayCutoutPadding().padding(16.dp).background(Color.Black.copy(.58f), CircleShape)) {
+                Icon(Icons.Rounded.LockOpen, "解除播放锁定", tint = PureWhite)
+            }
+        }
+        AnimatedVisibility(visible = !clean && !boosting && !inputLocked, enter = fadeIn(tween(140)), exit = fadeOut(tween(140))) {
             PlayerControls(exoPlayer, entry, page, videos.size, vm, landscape, playing, ::back, ::rotate,
                 onPanel = { panel = it }, onPlay = ::togglePlay, onLike = { vm.likes.toggle(entry) },
-                homeHeader = home?.header)
+                onLock = { locked = true; boosting = false }, homeHeader = home?.header)
         }
         if (home != null && !clean && !landscape && page == videos.lastIndex && home.feed.pager.hasNext &&
             home.feed.pager.loadMoreError.isNotEmpty() && error.isEmpty() && !stalled && resumeHint.isEmpty()) {
@@ -604,11 +619,11 @@ internal fun PlayerScreen(
             }
         }
         GestureHint(transform)
-        if (boosting || (resumeHint.isNotEmpty() && rendered == entry.likeKey && error.isEmpty() && !clean)) {
+        if (!inputLocked && (boosting || (resumeHint.isNotEmpty() && rendered == entry.likeKey && error.isEmpty() && !clean))) {
             Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 66.dp)
                 .background(Color.Black.copy(.75f), CircleShape).padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(if (boosting) "快进中  2×" else resumeHint, style = MaterialTheme.typography.labelLarge, color = PureWhite)
+                Text(if (boosting) "快进中  ${prefs.holdSpeed.rateLabel()}" else resumeHint, style = MaterialTheme.typography.labelLarge, color = PureWhite)
                 if (canRestart && !boosting && exoPlayer.isCurrentMediaItemSeekable) {
                     TextButton(onClick = { exoPlayer.seekTo(0); requested = true; resumeHint = "" }) {
                         Text("从头播放", color = Cyan)

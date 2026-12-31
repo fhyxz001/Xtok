@@ -2,6 +2,8 @@ package com.tw.downloader.ui.screens
 
 import android.content.Intent
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +25,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -43,12 +47,18 @@ import kotlinx.coroutines.delay
 
 private val captionShadow = Shadow(Color.Black.copy(.7f), blurRadius = 6f)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun BoxScope.ShortVideoControls(
     player: Player, entry: VideoEntry, vm: WaterfallViewModel,
     panel: (PlayerPanel) -> Unit, rotate: () -> Unit, onLike: () -> Unit,
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    fun copyText(value: String) {
+        clipboard.setText(AnnotatedString(value))
+        if (android.os.Build.VERSION.SDK_INT < 33) vm.showToast("已复制")
+    }
     val handle = entry.tweetAccount.trimStart('@')
     val remote = !entry.isLocal && !entry.isNas
     val liked = vm.likes.isLiked(entry)
@@ -74,16 +84,20 @@ internal fun BoxScope.ShortVideoControls(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(author, color = PureWhite, style = MaterialTheme.typography.titleMedium.copy(shadow = captionShadow),
                     fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false).clickable {
-                        if (FormatUtils.safeHttpUrl(entry.authorUrl) != null) openExternalUrl(context, entry.authorUrl)
-                        else panel(PlayerPanel.MORE)
-                    })
+                    modifier = Modifier.weight(1f, fill = false).combinedClickable(
+                        onLongClickLabel = "复制作者账号",
+                        onLongClick = if (handle.isNotBlank()) ({ copyText(author) }) else null,
+                        onClick = {
+                            if (FormatUtils.safeHttpUrl(entry.authorUrl) != null) openExternalUrl(context, entry.authorUrl)
+                            else panel(PlayerPanel.MORE)
+                        }))
                 val age = FormatUtils.fmtRelativeTime(entry.postedAt)
                 if (age.isNotEmpty()) Text("  ·  $age", color = PureWhite.copy(.82f), style = MaterialTheme.typography.bodySmall)
             }
             if (entry.title.isNotBlank() && entry.title != author) Text(entry.title, color = PureWhite, maxLines = if (expanded) 6 else 2,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(shadow = captionShadow, lineHeight = 20.sp),
-                modifier = Modifier.clickable { expanded = !expanded }.padding(top = 4.dp))
+                modifier = Modifier.combinedClickable(onClick = { expanded = !expanded },
+                    onLongClickLabel = "复制视频标题", onLongClick = { copyText(entry.title) }).padding(top = 4.dp))
             entry.pv?.let { count ->
                 Text("${FormatUtils.fmtCount(count)} 次播放", color = PureWhite.copy(.82f),
                     style = MaterialTheme.typography.labelMedium.copy(shadow = captionShadow),
@@ -149,7 +163,7 @@ internal fun BoxScope.ShortVideoControls(
                 }
                 RailButton(download.stage.icon, download.stage.action, download.label, tint) { vm.downloadSingle(entry) }
             }
-            if (share != null) RailButton(ImageVector.vectorResource(R.drawable.ic_send), "分享视频链接", "分享") {
+            if (share != null) RailButton(ImageVector.vectorResource(R.drawable.ic_send), "分享视频链接", "分享", onCopy = { copyText(share) }) {
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, share)
                 runCatching { context.startActivity(Intent.createChooser(intent, "分享视频")) }
                     .onFailure { vm.showToast("未找到可用的分享应用") }
@@ -168,10 +182,12 @@ internal val DownloadStage.icon: ImageVector get() = when (this) {
     DownloadStage.DOWNLOADING -> Icons.Rounded.Pause
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RailButton(icon: ImageVector, action: String, label: String, color: Color = PureWhite, scale: Float = 1f,
-                       onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable(role = Role.Button, onClickLabel = action, onClick = onClick),
+                       onCopy: (() -> Unit)? = null, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().heightIn(min = 50.dp).combinedClickable(role = Role.Button,
+        onClickLabel = action, onClick = onClick, onLongClick = onCopy, onLongClickLabel = if (onCopy == null) null else "复制链接"),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Box(Modifier.size(34.dp).graphicsLayer { scaleX = scale; scaleY = scale }, Alignment.Center) {
             Icon(icon, null, tint = Color.Black.copy(.24f), modifier = Modifier.offset(y = 1.dp).size(31.dp))

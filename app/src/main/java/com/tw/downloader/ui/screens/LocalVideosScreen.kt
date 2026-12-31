@@ -11,7 +11,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -34,6 +33,7 @@ import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
 import com.tw.downloader.viewmodel.WaterfallViewModel
+import com.tw.downloader.viewmodel.LocalFilter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,6 +43,8 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
     val focus = LocalFocusManager.current
     val grid = rememberLazyGridState()
     val items = vm.visibleLocalItems
+    val totalSize = remember(items) { FormatUtils.fmtFileSize(items.sumOf { it.sizeBytes.coerceAtLeast(0L) }) }
+    val summary = "${items.size} 个" + if (totalSize.isBlank()) "" else " · $totalSize"
     val selecting = vm.localSelectMode
     var searching by rememberSaveable { mutableStateOf(vm.localSearchQuery.isNotBlank()) }
     var folders by remember { mutableStateOf(false) }
@@ -77,7 +79,7 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
         if (hasAccess != granted()) { hasAccess = granted(); vm.loadLocalVideos() }
         onPauseOrDispose { }
     }
-    val key = "${vm.localFolder}:${vm.localSearchQuery}:${vm.localSort}"
+    val key = "${vm.localFolder}:${vm.localSearchQuery}:${vm.localSort}:${vm.localFilter}"
     var previous by remember { mutableStateOf(key) }
     LaunchedEffect(key) {
         if (key != previous) grid.scrollToItem(0)
@@ -85,7 +87,13 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
     }
     LaunchedEffect(grid.isScrollInProgress) { if (grid.isScrollInProgress) focus.clearFocus() }
     fun closeSearch() { searching = false; vm.updateLocalSearch("") }
-    BackHandler(selecting || searching) { if (selecting) vm.clearLocalSelection() else closeSearch() }
+    BackHandler(selecting || searching || vm.localFilter != LocalFilter.ALL) {
+        when {
+            selecting -> vm.clearLocalSelection()
+            searching -> closeSearch()
+            else -> vm.filterLocal(LocalFilter.ALL)
+        }
+    }
 
     if (deletion.isNotEmpty()) {
         val description = deletion.singleOrNull()?.let { "「${it.title.ifBlank { it.displayName }.take(40)}」" }
@@ -109,6 +117,12 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
                 replaceId = item.id
                 coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
+            ActionRow(Icons.Rounded.Folder, "查看所在文件夹", detail = folderName(item.folder)) {
+                menu = null
+                closeSearch()
+                vm.filterLocal(LocalFilter.ALL)
+                vm.filterFolder(item.folder)
+            }
             ActionRow(Icons.Rounded.Checklist, "批量选择") { menu = null; vm.toggleLocalSelect(item.uri) }
             if (FormatUtils.safeHttpUrl(item.tweetUrl) != null) ActionRow(Icons.AutoMirrored.Rounded.OpenInNew, "打开原帖") {
                 openExternalUrl(context, item.tweetUrl); menu = null
@@ -124,19 +138,26 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
             when {
                 selecting -> PageHeader("选择视频", "共 ${items.size} 个")
                 searching -> SearchHeader(vm.localSearchQuery, "搜索文件名、标题或 @作者", vm::updateLocalSearch, ::closeSearch)
-                else -> PageHeader("本地", "${items.size} 个视频") {
+                else -> PageHeader("本地", summary) {
                     ToolButton(Icons.Rounded.Search, "搜索本地视频") { searching = true }
                     ToolButton(Icons.AutoMirrored.Rounded.Sort, "排序：${vm.localSort.label}", if (vm.localSort == LocalSort.TIME_DESC) TextPrimary else Accent) { sorting = true }
                     ToolButton(Icons.Rounded.Checklist, "多选", enabled = items.isNotEmpty()) { vm.toggleLocalSelectMode() }
                 }
             }
-            if (!selecting && !searching) {
-                LazyRow(contentPadding = PaddingValues(horizontal = pageGutter), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item { FilterChipPill("NAS", false, onNas) }
-                    item { FilterChipPill("全部视频", vm.localFolder == null) { vm.filterFolder(null) } }
-                    item { FilterChipPill(vm.localFolder?.let(::folderName) ?: "文件夹", vm.localFolder != null) { folders = true } }
-                    item { FilterChipPill("查找重复", false, onDuplicates) }
+            if (!selecting) {
+                if (!searching) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { folders = true }, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.Folder, null, modifier = Modifier.size(19.dp))
+                            Text("  " + (vm.localFolder?.let(::folderName) ?: "全部文件夹"), maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            Icon(Icons.Rounded.ArrowDropDown, "选择文件夹")
+                        }
+                        TextButton(onClick = onNas) { Text("NAS") }
+                        TextButton(onClick = onDuplicates) { Text("查找重复") }
+                    }
                 }
+                SectionTabs(LocalFilter.entries.map { it.label }, vm.localFilter.ordinal) { vm.filterLocal(LocalFilter.entries[it]) }
                 if (vm.unavailableFolders.isNotEmpty()) TextButton(onClick = { folders = true }) { Text("有文件夹无法访问，请重新授权", color = Amber) }
             }
             if (!hasAccess && !selecting && items.isNotEmpty()) {
@@ -148,7 +169,16 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
             PullToRefreshBox(vm.localLoading && items.isNotEmpty(), onRefresh = { if (!selecting) vm.loadLocalVideos() }, modifier = Modifier.weight(1f)) {
                 when {
                     vm.localLoading && items.isEmpty() -> GridLoading()
-                    items.isEmpty() && vm.localSearchQuery.isNotBlank() -> EmptyPanel(Icons.Rounded.SearchOff, "没有匹配的视频", "试试其他标题或文件名", "清空搜索", ::closeSearch)
+                    items.isEmpty() && vm.localError.isBlank() && (vm.localSearchQuery.isNotBlank() ||
+                        vm.localFilter != LocalFilter.ALL || vm.localFolder != null) -> EmptyPanel(
+                        Icons.Rounded.SearchOff, "没有匹配的视频", when (vm.localFilter) {
+                            LocalFilter.UNFINISHED -> "这里显示最近播放中还可续播的本地视频。"
+                            LocalFilter.LIKED -> "点视频上的爱心后，可在这里找到喜欢的本地视频。"
+                            LocalFilter.RECENT -> "当前范围没有最近 7 天更新的文件。"
+                            else -> "试试其他文件夹或关键词。"
+                        }, "查看全部视频", {
+                            closeSearch(); vm.filterFolder(null); vm.filterLocal(LocalFilter.ALL)
+                        })
                     items.isEmpty() -> EmptyPanel(Icons.Rounded.VideoLibrary, if (vm.localError.isEmpty()) "还没有本地视频" else "无法读取视频",
                         vm.localError.ifBlank { "可添加已有视频的文件夹，或从发现页下载视频。" },
                         if (hasAccess) "重新扫描" else if (denied) "打开权限设置" else "授权读取视频", ::accessVideos)

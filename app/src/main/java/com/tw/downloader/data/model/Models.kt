@@ -99,12 +99,15 @@ enum class WaterfallSort(val code: String, val label: String) {
 }
 
 enum class LocalSort(val code: String, val label: String) {
-    TIME_DESC("time_desc", "最新下载"),
-    TIME_ASC("time_asc", "最早下载"),
+    TIME_DESC("time_desc", "最近更新"),
+    TIME_ASC("time_asc", "最早更新"),
     NAME_ASC("name_asc", "名称 A-Z"),
     NAME_DESC("name_desc", "名称 Z-A"),
     SIZE_DESC("size_desc", "文件最大"),
     SIZE_ASC("size_asc", "文件最小"),
+    LONGEST("longest", "时长从长到短"),
+    SHORTEST("shortest", "时长从短到长"),
+    LAST_PLAYED("last_played", "最近播放优先"),
 }
 
 @Serializable
@@ -281,6 +284,12 @@ enum class SeenPeriod(val label: String, val days: Int) {
     SESSION("本次使用", 0), DAY("24 小时", 1), WEEK("7 天", 7), MONTH("30 天", 30), ALWAYS("不限时间", -1)
 }
 
+enum class ResumePolicy(val label: String) {
+    AUTO("自动续播"), LONG_ONLY("仅 5 分钟以上"), RESTART("从头播放")
+}
+
+val HOLD_SPEEDS = listOf(1.5f, 2f, 3f)
+
 @Serializable
 data class PlayerPrefs(
     val muted: Boolean = false,
@@ -294,6 +303,8 @@ data class PlayerPrefs(
     val sensitivity: Float = 1f,
     val wifiOnly: Boolean = false,
     val playbackRate: Float = 1f,
+    val resumePolicy: ResumePolicy = ResumePolicy.AUTO,
+    val holdSpeed: Float = 2f,
 )
 
 @Serializable

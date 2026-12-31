@@ -45,3 +45,7 @@ internal fun matchesSearch(search: String, author: String, vararg fields: String
     if (keyword.startsWith('@')) return handle.isNotEmpty() && handle.contains(keyword.drop(1), ignoreCase = true)
     return handle.contains(keyword, ignoreCase = true) || fields.any { it.contains(keyword, ignoreCase = true) }
 }
+
+/** The current-list search and its applied grid filter must return the same entries. */
+internal fun MediaItem.matchesDiscovery(query: String): Boolean =
+    query.trim().split(Regex("\\s+")).all { word -> matchesSearch(word, tweetAccount, title, id, urlCd) }

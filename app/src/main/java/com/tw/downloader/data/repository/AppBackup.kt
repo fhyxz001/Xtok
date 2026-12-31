@@ -45,7 +45,7 @@ internal data class AppBackup(
     }
 
     fun validated(connections: List<NasConnection>): AppBackup {
-        require(version == 1 && player.playbackRate in PLAYBACK_SPEEDS && player.sensitivity in .5f..2f)
+        require(version == 1 && player.playbackRate in PLAYBACK_SPEEDS && player.holdSpeed in HOLD_SPEEDS && player.sensitivity in .5f..2f)
         require(library.albums.map { it.id }.distinct().size == library.albums.size)
         require(library[FAVORITES] != null && library[LATER] != null)
         require(library.albums.all { it.name.isNotBlank() && it.name.length <= 40 && (it.builtIn || UUID.fromString(it.id).toString() == it.id) })

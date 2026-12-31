@@ -644,6 +644,20 @@ class MediaRepository(context: Context) {
         prefs.edit().putInt("waterfall_per_page", safe).apply()
     }
 
+    internal fun discoverySelection() = DiscoverySelection(
+        source = savedEnum("discovery_source", DiscoverySource.PEKTINO),
+        idol = savedEnum("discovery_idol", IdolBoard.WEEK),
+        clips = savedEnum("discovery_clips", ClipBoard.DAY),
+        sort = savedEnum("discovery_sort", ClipSort.RANK),
+        sfm = savedEnum("discovery_sfm", SfmCompileBoard.LATEST),
+    )
+
+    internal fun saveDiscoverySelection(value: DiscoverySelection) {
+        prefs.edit().putString("discovery_source", value.source.name)
+            .putString("discovery_idol", value.idol.name).putString("discovery_clips", value.clips.name)
+            .putString("discovery_sort", value.sort.name).putString("discovery_sfm", value.sfm.name).apply()
+    }
+
     fun getSavedRange(): FeedRange =
         FeedRange.fromCode(prefs.getString("wf_range", FeedRange.FOR_YOU.code))
 
@@ -681,7 +695,12 @@ class MediaRepository(context: Context) {
         prefs.edit().putString("seen_filter", filter.name).putString("seen_period", period.name).apply()
     }
 
+    fun localSort() = savedEnum("local_sort", LocalSort.TIME_DESC)
+    fun saveLocalSort(value: LocalSort) { prefs.edit().putString("local_sort", value.name).apply() }
+
     fun getPlayerPrefs(): PlayerPrefs = PlayerPrefs(
+        resumePolicy = savedEnum("resume_policy", ResumePolicy.AUTO),
+        holdSpeed = prefs.getFloat("hold_speed", 2f).takeIf { it in HOLD_SPEEDS } ?: 2f,
         muted = prefs.getBoolean("player_muted", false),
         mode = savedEnum("player_mode", if (prefs.getBoolean("player_loop", true)) PlayMode.ONE else PlayMode.ORDERED),
         portraitFit = savedEnum("portrait_fit", VideoFit.FIT),
@@ -699,6 +718,8 @@ class MediaRepository(context: Context) {
 
     fun savePlayerPrefs(p: PlayerPrefs) {
         prefs.edit()
+            .putString("resume_policy", p.resumePolicy.name)
+            .putFloat("hold_speed", p.holdSpeed)
             .putBoolean("player_muted", p.muted)
             .putString("player_mode", p.mode.name)
             .putString("portrait_fit", p.portraitFit.name)

@@ -48,7 +48,9 @@ internal suspend fun findDuplicates(
     return DuplicateScan(matches.values.filter { it.size > 1 }, skipped)
 }
 
-internal enum class SearchScope(val label: String) { ALL("全部"), ONLINE("在线"), LOCAL("本地"), NAS("NAS"), SAVED("收藏"), AUTHOR("作者") }
+internal enum class SearchScope(val label: String) {
+    CURRENT("当前列表"), ALL("全部"), ONLINE("在线索引"), LOCAL("本地"), NAS("NAS"), SAVED("收藏"), AUTHOR("作者")
+}
 internal val VideoEntry.source get() = when { isNas -> SearchScope.NAS; isLocal -> SearchScope.LOCAL; else -> SearchScope.ONLINE }
 internal fun searchTerms(query: String) = query.trim().split(Regex("\\s+")).map { it.removePrefix("@") }.filter { it.isNotBlank() }.distinct()
 internal data class SearchHit(val video: VideoEntry, val file: String, val albums: List<String>) {

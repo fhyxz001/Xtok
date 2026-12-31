@@ -22,6 +22,7 @@ import com.tw.downloader.data.repository.*
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.viewmodel.NasViewModel
+import com.tw.downloader.viewmodel.matchesDiscovery
 import com.tw.downloader.viewmodel.WaterfallViewModel
 import kotlinx.coroutines.*
 
@@ -39,19 +40,32 @@ private fun highlight(value: String, words: List<String>) = buildAnnotatedString
 
 @Composable
 internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back: () -> Unit,
-                                initialAuthor: String, play: (VideoEntry, List<VideoEntry>) -> Unit) {
+                                initialAuthor: String, fromDiscovery: Boolean, play: (VideoEntry, List<VideoEntry>) -> Unit) {
     val privateMode = vm.playbackHistory.incognito
     val scope = rememberCoroutineScope()
-    val scopes = remember { SearchScope.entries.filterNot { it == SearchScope.SAVED } }
-    var query by if (privateMode) remember { mutableStateOf(initialAuthor) } else rememberSaveable { mutableStateOf(initialAuthor) }
-    var tab by rememberSaveable { mutableStateOf(if (initialAuthor.isBlank()) SearchScope.ALL else SearchScope.AUTHOR) }
+    val scopes = remember(fromDiscovery) {
+        SearchScope.entries.filterNot { it == SearchScope.SAVED || (!fromDiscovery && it == SearchScope.CURRENT) }
+    }
+    val primary = fromDiscovery && vm.discovery.source == DiscoverySource.PEKTINO
+    val initialText = if (primary) vm.searchQuery else initialAuthor
+    var query by if (privateMode) remember { mutableStateOf(initialText) } else rememberSaveable { mutableStateOf(initialText) }
+    var tab by rememberSaveable { mutableStateOf(when {
+        initialAuthor.isNotBlank() -> SearchScope.AUTHOR
+        fromDiscovery -> SearchScope.CURRENT
+        else -> SearchScope.ALL
+    }) }
+    val currentOnly = tab == SearchScope.CURRENT
+    val current = if (fromDiscovery) vm.discoveryList else emptyList()
     val words = remember(query) { searchTerms(query) }
     val store = vm.library
     val library = store.state
     var indexed by remember { mutableStateOf(emptyList<VideoEntry>()) }
     var reading by remember { mutableStateOf(true) }
     var indexError by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
+    var openedIndex by remember { mutableStateOf(false) }
+    LaunchedEffect(currentOnly) { if (!currentOnly) openedIndex = true }
+    LaunchedEffect(openedIndex) {
+        if (!openedIndex) return@LaunchedEffect
         vm.loadLocalVideos()
         try { indexed = vm.catalog.read() }
         catch (e: CancellationException) { throw e }
@@ -62,11 +76,12 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
     val nasConnections = nas.connections
     val nasIndexes = nasConnections.map { nas.media[it] }
     var nasIndex by remember(nasConnections) { mutableStateOf(emptyList<VideoEntry>()) }
-    LaunchedEffect(nasConnections, nasIndexes) {
+    LaunchedEffect(openedIndex, nasConnections, nasIndexes) {
+        if (!openedIndex) return@LaunchedEffect
         nasIndex = withContext(Dispatchers.Default) { nas.media.allVideos(nasConnections) }
     }
-    val catalog = remember(nasIndex, indexed, vm.onlineItems, nas.entries, nas.connection, vm.likes.records, vm.playbackHistory.records, vm.completedDownloads) {
-        vm.onlineItems.map { it.toVideoEntry() } + nas.playableEntries.mapNotNull(nas::videoEntry) + nasIndex + indexed +
+    val catalog: List<VideoEntry> = if (currentOnly) emptyList() else remember(nasIndex, indexed, current, vm.onlineItems, nas.entries, nas.connection, vm.likes.records, vm.playbackHistory.records, vm.completedDownloads) {
+        (current + vm.onlineItems).map { it.toVideoEntry() } + nas.playableEntries.mapNotNull(nas::videoEntry) + nasIndex + indexed +
             vm.likes.records.map { it.video } + vm.playbackHistory.records.map { it.video } +
             vm.completedDownloads.filter { it.url.isNotBlank() }.map {
                 VideoEntry(id = it.id, src = it.url, title = it.title, poster = it.thumbnail, tweetAccount = it.tweetAccount,
@@ -75,14 +90,20 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
     }
     var hits by remember { mutableStateOf(emptyList<SearchHit>()) }
     var searching by remember { mutableStateOf(false) }
-    LaunchedEffect(query, tab, catalog, local, library.albums) {
+    LaunchedEffect(query, tab, current, catalog, local, library.albums) {
         hits = emptyList()
         searching = words.isNotEmpty()
         if (!searching) return@LaunchedEffect
         delay(160)
         val text = query
         val category = tab
-        hits = withContext(Dispatchers.Default) { searchLibrary(text, category, library, local, catalog) }
+        hits = withContext(Dispatchers.Default) {
+            if (category == SearchScope.CURRENT) current.asSequence()
+                .filter { it.matchesDiscovery(text) }
+                .map { SearchHit(it.toVideoEntry(), "", emptyList()) }
+                .distinctBy { it.video.likeKey }.toList()
+            else searchLibrary(text, category, library, local, catalog)
+        }
         searching = false
     }
     val authors = if (tab == SearchScope.ALL) vm.follows.filter { author ->
@@ -93,20 +114,29 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
         if (!privateMode && words.isNotEmpty()) store.update { it.rememberSearch(text, privateMode) }
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-        SearchHeader(query, "搜索本机索引 · 视频、作者、文件名", { query = it.take(120) }, back, ::save)
+        val hint = when (tab) {
+            SearchScope.CURRENT -> "在 ${current.size} 个视频中搜标题、ID 或 @作者"
+            SearchScope.AUTHOR -> "搜索已收录的作者账号"
+            SearchScope.NAS -> "搜索已索引的 NAS 文件名或路径"
+            SearchScope.LOCAL -> "搜索本地视频标题、文件名"
+            SearchScope.ONLINE -> "搜索已收录的在线视频，不搜索全站"
+            else -> "搜索本机索引 · 视频、作者、文件名"
+        }
+        SearchHeader(query, hint, { query = it.take(120) }, back, ::save)
         SectionTabs(scopes.map { it.label }, scopes.indexOf(tab)) { tab = scopes[it] }
         if (words.isEmpty()) {
             LazyColumn(contentPadding = gridPadding) {
                 item {
-                    Text("搜索已索引的在线内容、本地文件夹、NAS 媒体库、当前目录及已保存的视频，不是远程全站搜索。空格可组合多个关键词。",
-                        style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    val detail = if (currentOnly) "只搜索 ${vm.discovery.source.label} 当前已加载的 ${current.size} 个视频。切换到「全部」可搜索本机索引。"
+                        else "仅搜索已收录的内容，不进行远程全站搜索。用空格组合多个关键词。"
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     if (indexError) Text("在线索引暂时无法读取", color = Amber)
-                    if (indexed.isNotEmpty()) TextButton(onClick = {
+                    if (!currentOnly && indexed.isNotEmpty()) TextButton(onClick = {
                         scope.launch {
                             try {
                                 vm.catalog.clear()
                                 indexed = emptyList()
-                                vm.showToast("已清空在线索引，不影响当前列表、收藏和历史")
+                                vm.showToast("已清空在线索引，不影响当前列表、喜欢和历史")
                             } catch (e: CancellationException) { throw e }
                             catch (_: Exception) { vm.showToast("清空索引失败") }
                         }
@@ -114,21 +144,45 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
                     if (privateMode) Text("无痕模式 · 不记录本次搜索", color = Accent)
                 }
                 if (!privateMode && library.recent.isNotEmpty()) {
-                    item { ActionRow(Icons.Rounded.History, "最近搜索", detail = "清空") { store.update { it.copy(recent = emptyList()) } } }
+                    item {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("最近搜索", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { store.update { it.copy(recent = emptyList()) } }) { Text("清空") }
+                        }
+                    }
                     items(library.recent) { term -> ActionRow(Icons.Rounded.Search, term) { query = term } }
                 }
             }
-        } else if (searching || reading || vm.localLoading) {
+        } else if (searching || (!currentOnly && (reading || vm.localLoading))) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
         } else if (hits.isEmpty() && authors.isEmpty()) {
-            EmptyPanel(Icons.Rounded.SearchOff, "未找到结果", "仅搜索本机已索引或可用的内容。试试其他关键词或分类。")
+            EmptyPanel(Icons.Rounded.SearchOff, "未找到结果",
+                if (currentOnly) "当前列表没有匹配的视频。" else "仅搜索已索引或可用的内容。试试其他关键词或分类。",
+                if (tab == SearchScope.ALL) "清空关键词" else "搜索全部", {
+                    if (tab == SearchScope.ALL) query = "" else tab = SearchScope.ALL
+                }) {
+                if (currentOnly && primary && vm.hasNext) {
+                    if (vm.loadMoreError.isNotEmpty()) Text(vm.loadMoreError, color = TextSecondary)
+                    TextButton(onClick = { vm.loadMore(true) }, enabled = !vm.loadingMore) {
+                        Text(if (vm.loadingMore) "加载中…" else "加载下一页并搜索")
+                    }
+                }
+            }
         } else key(tab, query) {
             val playlist = remember(hits) { hits.map { it.video } }
             LazyColumn(contentPadding = gridPadding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(authors) { author -> ActionRow(Icons.Rounded.Person, "@${author.displayHandle}", detail = author.note) {
                     save(); query = author.handle; tab = SearchScope.AUTHOR
                 } }
-                item { Text("${hits.size} 个视频 · 仅本机索引", color = TextSecondary, style = MaterialTheme.typography.bodySmall) }
+                item {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${hits.size} 个视频 · " + if (currentOnly) "当前列表" else "仅本机索引",
+                            color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        if (currentOnly && primary) TextButton(onClick = {
+                            save(); vm.updateSearchQuery(query.trim()); back()
+                        }) { Text("在发现页筛选") }
+                    }
+                }
                 items(hits, key = { it.video.likeKey }) { hit ->
                     val video = hit.video
                     Row(Modifier.fillMaxWidth().clip(posterShape).background(Surface).clickable {

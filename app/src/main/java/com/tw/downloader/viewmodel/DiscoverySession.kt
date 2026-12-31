@@ -15,7 +15,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.IOException
 
-/** A consent and results session for extended discovery sources, never persisted or mixed with Pektino's cursor. */
+/** Only the selected source and board names are persisted; pages and cursors stay in memory. */
 internal class DiscoverySession(
     private val scope: CoroutineScope,
     private val fetchClips: suspend (ClipBoard, Int, ClipSort) -> ClipPage,
@@ -80,6 +80,16 @@ internal class DiscoverySession(
 
     var unavailable by mutableStateOf(emptySet<String>())
         private set
+
+    val selection get() = DiscoverySelection(source, idolBoard, clipBoard, clipSort, sfmBoard)
+
+    fun restore(selection: DiscoverySelection) {
+        idolBoard = selection.idol
+        clipBoard = selection.clips
+        clipSort = clipBoard.effectiveSort(selection.sort)
+        sfmBoard = selection.sfm
+        select(selection.source)
+    }
 
     fun select(next: DiscoverySource) {
         if (source == next) return

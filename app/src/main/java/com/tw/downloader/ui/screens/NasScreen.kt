@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tw.downloader.data.model.VideoEntry
+import com.tw.downloader.data.model.ResumePolicy
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
@@ -38,6 +39,7 @@ internal fun NasScreen(
     vm: NasViewModel,
     likes: VideoLikes,
     history: PlaybackHistory,
+    resumePolicy: ResumePolicy,
     onAddConnection: () -> Unit,
     onEditConnection: (NasConnection) -> Unit,
     onSave: (() -> Unit) -> Unit,
@@ -51,7 +53,8 @@ internal fun NasScreen(
     val media = vm.media
     val index = media[connection]
     var tab by rememberSaveable(connection?.id) { mutableIntStateOf(0) }
-    var tools by remember { mutableStateOf(false) }
+    var tools by remember(connection) { mutableStateOf(false) }
+    var locations by remember(connection) { mutableStateOf(false) }
     var more by remember(connection, tab, path) { mutableStateOf<NasEntry?>(null) }
     var removing by remember(connection) { mutableStateOf(emptyList<NasEntry>()) }
     var selectedRoots by remember(connection, index.roots) { mutableStateOf(emptySet<String>()) }
@@ -150,13 +153,45 @@ internal fun NasScreen(
                 Text("/${entry.path} · ${FormatUtils.fmtFileSize(entry.size)}", color = TextSecondary,
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp))
                 if (media.ready && !media.busy) {
-                    ActionRow(Icons.Rounded.OfflinePin, if (cached) "移除离线副本" else "离线缓存") {
+                    ActionRow(Icons.Rounded.OfflinePin, if (cached) "移除离线副本" else "离线缓存",
+                        detail = if (cached) "不删除 NAS 原件" else "仅在应用内播放") {
                         more = null
                         if (cached) removing = batch else media.download(connection, batch, true, vm::invalidateThumbnails)
                     }
-                    ActionRow(Icons.Rounded.Download, "保存到手机") { more = null; saveVideos(batch) }
+                    ActionRow(Icons.Rounded.Download, "保存到手机", detail = "可用其他应用打开") { more = null; saveVideos(batch) }
                 }
                 ActionRow(Icons.Rounded.Checklist, "批量选择") { more = null; toggle(entry) }
+            }
+        }
+        if (locations) ActionSheet("${connection.name} · 快捷目录", { locations = false }) {
+            fun openFolder(folder: String) {
+                locations = false
+                closeSearch()
+                tab = 0
+                vm.enterDirectory(folder)
+            }
+            ActionRow(Icons.Rounded.Home, "根目录") { openFolder("") }
+            if (path.isNotEmpty()) {
+                val pinned = path in vm.pins
+                ActionRow(if (pinned) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    if (pinned) "从常用移除当前目录" else "添加当前目录到常用", Accent, path.substringAfterLast('/')) {
+                    vm.togglePin(path)
+                }
+            }
+            if (vm.pins.isEmpty()) {
+                Text("进入文件夹后可将它添加到常用目录。", color = TextSecondary,
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
+            }
+            vm.pins.sorted().forEach { folder ->
+                Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        ActionRow(Icons.Rounded.Folder, "/$folder", if (folder == path) Accent else TextPrimary) { openFolder(folder) }
+                    }
+                    ToolButton(Icons.Rounded.Star, "移除常用目录 /$folder", Gold) { vm.togglePin(folder) }
+                }
+            }
+            if (!history.incognito) vm.recent.filter { it.isNotBlank() && it != path && it !in vm.pins }.forEach { folder ->
+                ActionRow(Icons.Rounded.History, "/$folder", detail = "最近访问") { openFolder(folder) }
             }
         }
         val archive = media.archive
@@ -263,13 +298,41 @@ internal fun NasScreen(
             val scroll = rememberScrollState()
             val crumbs = remember(path) { path.split('/').filter { it.isNotEmpty() } }
             LaunchedEffect(path, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
-            Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                (listOf("根目录") + crumbs).forEachIndexed { index, text ->
-                    if (index > 0) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = TextTertiary, modifier = Modifier.size(16.dp))
-                    val current = index == crumbs.size
-                    Text(text, color = if (current) TextPrimary else Accent, style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.clickable(enabled = !current) { vm.enterDirectory(crumbs.take(index).joinToString("/")) }
-                            .padding(horizontal = 6.dp, vertical = 12.dp))
+            Row(Modifier.fillMaxWidth().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { locations = true }) {
+                    Icon(if (path in vm.pins) Icons.Rounded.Star else Icons.Rounded.StarBorder, null, modifier = Modifier.size(18.dp))
+                    Text(" 常用")
+                }
+                Row(Modifier.weight(1f).horizontalScroll(scroll), verticalAlignment = Alignment.CenterVertically) {
+                    (listOf("根目录") + crumbs).forEachIndexed { index, text ->
+                        if (index > 0) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null,
+                            tint = TextTertiary, modifier = Modifier.size(16.dp))
+                        val current = index == crumbs.size
+                        Text(text, color = if (current) TextPrimary else Accent, style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.clickable(enabled = !current) { vm.enterDirectory(crumbs.take(index).joinToString("/")) }
+                                .padding(horizontal = 6.dp, vertical = 12.dp))
+                    }
+                }
+            }
+        }
+        if (tab == 0 && !searching && selected.isEmpty() && !history.incognito) {
+            val key = remember(connection) { connection.sourceKey() }
+            val last = history.records.firstOrNull { record ->
+                record.video.isNas && record.video.nasSourceKey == key && record.resumePosition(resumePolicy) > 0
+            }
+            if (last != null && vm.canPlay(last.video)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter).clip(posterShape).background(Surface)
+                    .clickable(onClickLabel = "继续观看") {
+                        val playlist = videos.mapNotNull(vm::videoEntry)
+                        val position = playlist.indexOfFirst { it.likeKey == last.video.likeKey }
+                        if (position >= 0) onPlay(playlist, position, false)
+                        else onPlay(listOf(last.video), 0, false)
+                    }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.PlayArrow, null, tint = Accent)
+                    Text("继续观看 · ${last.video.title.ifBlank { last.video.nasPath.substringAfterLast('/') }}",
+                        color = TextPrimary, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+                    Text(FormatUtils.fmtDurationMs(last.resumeMs), color = Accent, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -277,6 +340,7 @@ internal fun NasScreen(
         when {
             tab == 0 && vm.loading && vm.entries.isEmpty() -> GridLoading()
             tab == 0 && vm.error.isNotEmpty() -> EmptyPanel(Icons.Rounded.CloudOff, "无法读取目录", vm.error, "重试", vm::refresh) {
+                if (path.isNotBlank()) TextButton(onClick = { vm.enterDirectory("") }) { Text("返回根目录") }
                 TextButton(onClick = { onEditConnection(connection) }) { Text("检查连接设置") }
             }
             videos.isEmpty() && folders.isEmpty() && images.isEmpty() && query.isNotBlank() ->

@@ -23,8 +23,8 @@ import kotlin.math.roundToInt
 internal enum class DragAction { SEEK, BRIGHTNESS, VOLUME, PAGE, ZOOM, IGNORE }
 
 internal fun dragAction(xFraction: Float, dx: Float, dy: Float, prefs: PlayerPrefs, homeFeed: Boolean = false): DragAction = when {
-    homeFeed -> if (abs(dx) > abs(dy)) DragAction.IGNORE else DragAction.PAGE
-    abs(dx) > abs(dy) -> if (prefs.seekGesture) DragAction.SEEK else DragAction.PAGE
+    abs(dx) > abs(dy) -> if (prefs.seekGesture) DragAction.SEEK else DragAction.IGNORE
+    homeFeed -> DragAction.PAGE
     xFraction < .22f && prefs.brightnessGesture -> DragAction.BRIGHTNESS
     xFraction > .78f && prefs.volumeGesture -> DragAction.VOLUME
     else -> DragAction.PAGE
@@ -54,8 +54,8 @@ internal class VideoTransform {
 /** Decide once after touch slop. Never consume a middle vertical swipe or a tap intended for the pager. */
 internal fun Modifier.playerGestures(
     active: Boolean, activity: Activity?, player: Player, prefs: PlayerPrefs, transform: VideoTransform,
-    homeFeed: Boolean, boosting: () -> Boolean,
-): Modifier = pointerInput(active, player, prefs, transform, homeFeed) {
+    boosting: () -> Boolean,
+): Modifier = pointerInput(active, player, prefs, transform) {
     if (!active) return@pointerInput
     val audio = activity?.getSystemService(AudioManager::class.java)
     val stream = AudioManager.STREAM_MUSIC
@@ -85,7 +85,7 @@ internal fun Modifier.playerGestures(
                 val delta = event.changes.first().position - down.position
                 if (action == null) {
                     if (delta.getDistance() < viewConfiguration.touchSlop) continue
-                    action = dragAction(down.position.x / size.width, delta.x, delta.y, prefs, homeFeed)
+                    action = dragAction(down.position.x / size.width, delta.x, delta.y, prefs)
                     when (action) {
                         DragAction.IGNORE -> Unit // Consume the drag so it cannot trigger a tap on release.
                         DragAction.SEEK -> startPosition = player.currentPosition

@@ -108,6 +108,7 @@ internal fun ColumnScope.IdolRanking(
                             badge = status,
                             onMore = { menu = item },
                             progress = vm.playbackHistory.find(video)?.progress ?: 0f,
+                            modifier = Modifier.animateItem(),
                         )
                     }
                     item(span = { GridItemSpan(maxLineSpan) }) {

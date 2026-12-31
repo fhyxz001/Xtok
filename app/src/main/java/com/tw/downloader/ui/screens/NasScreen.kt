@@ -79,7 +79,7 @@ internal fun NasScreen(
     }
     var selected by remember(connection, path, matches, tab) { mutableStateOf(emptySet<NasEntry>()) }
     fun toggle(entry: NasEntry) { selected = if (entry in selected) selected - entry else selected + entry }
-    val hint = listOf("搜索当前目录", "跨目录搜索 · 文件名或路径", "搜索离线视频")[tab]
+    val hint = listOf("搜索 NAS 当前目录 · 文件名或标题", "搜索 NAS 全部目录 · 文件名或路径", "搜索 NAS 离线视频")[tab]
     val folders = remember(matches) { matches.filter { it.isDirectory } }
     val videos = remember(matches) { matches.filter { !it.isDirectory && isVideoFileName(it.name) } }
     val images = remember(matches) { matches.filter { !it.isDirectory && isImageFileName(it.name) } }
@@ -389,7 +389,8 @@ internal fun NasScreen(
                                 if (playlist.getOrNull(index)?.id == video.id) onPlay(playlist, index, false)
                             }, onMore = { more = entry }, selecting = selected.isNotEmpty(), checked = entry in selected,
                                 onSelect = { toggle(entry) }, badge = if (thumbKey in vm.media[connection].offline) "已离线" else "",
-                                subtitle = if (tab == 0) FormatUtils.fmtFileSize(entry.size) else "/${entry.path.substringBeforeLast('/', "")}", progress = history.find(video)?.progress ?: 0f)
+                                subtitle = if (tab == 0) FormatUtils.fmtFileSize(entry.size) else "/${entry.path.substringBeforeLast('/', "")}", progress = history.find(video)?.progress ?: 0f,
+                                modifier = Modifier.animateItem())
                         }
                     }
                 }

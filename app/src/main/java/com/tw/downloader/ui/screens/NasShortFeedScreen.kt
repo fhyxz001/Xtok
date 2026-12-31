@@ -6,8 +6,7 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.VerticalPager
@@ -26,8 +25,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,9 +56,12 @@ import com.tw.downloader.data.nas.NasProtocol
 import com.tw.downloader.data.nas.NasUrls
 import com.tw.downloader.data.nas.OpenListAuth
 import com.tw.downloader.data.nas.sourceKey
+import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.player.PlaybackLoad
 import com.tw.downloader.data.player.StartupSource
 import com.tw.downloader.ui.components.AppIcons
+import com.tw.downloader.ui.components.HeartBurst
+import com.tw.downloader.ui.components.HeartBurstItem
 import com.tw.downloader.ui.components.PlaybackPoster
 import com.tw.downloader.ui.components.PlaybackWait
 import com.tw.downloader.ui.components.ToolButton
@@ -65,12 +69,16 @@ import com.tw.downloader.ui.components.pageGutter
 import com.tw.downloader.ui.components.posterShape
 import com.tw.downloader.ui.components.rememberPlaybackWait
 import com.tw.downloader.ui.theme.Cyan
+import com.tw.downloader.ui.theme.Heart
 import com.tw.downloader.ui.theme.PlayerBg
 import com.tw.downloader.ui.theme.PureWhite
+import com.tw.downloader.ui.theme.SurfaceVariant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.random.Random
+import com.tw.downloader.viewmodel.VideoLikes
 
 internal sealed interface NasFeedItem {
     val title: String
@@ -108,6 +116,8 @@ internal fun NasShortFeedScreen(
     initialCommittedAt: Long? = null,
     poster: (NasEntry) -> String = { "" },
     offlineUri: suspend (NasEntry) -> String? = { null },
+    likes: VideoLikes? = null,
+    videoEntry: (NasEntry) -> VideoEntry? = { null },
     onClose: () -> Unit,
 ) {
     BackHandler(enabled = routeActive, onBack = onClose)
@@ -125,6 +135,7 @@ internal fun NasShortFeedScreen(
     val pagerState = rememberPagerState(initialPage = safeStart, pageCount = { items.size })
     val settledPage = pagerState.settledPage.coerceIn(0, items.lastIndex)
     val activeItem = items[settledPage]
+    val bursts = remember { mutableStateListOf<HeartBurst>() }
 
     // Single shared ExoPlayer so only one hardware decoder is ever active.
     val connKey = remember(connection) { "${connection.sourceKey()}\u0000${connection.password.hashCode()}\u0000${connection.password.length}" }
@@ -251,17 +262,26 @@ internal fun NasShortFeedScreen(
         ) { page ->
             val isSettled = page == settledPage
             when (val item = items[page]) {
-                is NasFeedItem.Video -> NasShortVideoPage(
-                    entry = item.entry,
-                    exoPlayer = if (isSettled) exoPlayer else null,
-                    paused = paused && isSettled,
-                    poster = poster(item.entry),
-                    firstFrame = isSettled && load?.firstFrame == true,
-                    wait = if (isSettled) wait else PlaybackWait.NONE,
-                    errorMsg = if (isSettled) errorMsg else "",
-                    onTogglePause = { if (isSettled) paused = !paused },
-                    onRetry = { if (isSettled) retryToken++ },
-                )
+                is NasFeedItem.Video -> {
+                    val likeTarget = videoEntry(item.entry)
+                    NasShortVideoPage(
+                        entry = item.entry,
+                        exoPlayer = if (isSettled) exoPlayer else null,
+                        paused = paused && isSettled,
+                        poster = poster(item.entry),
+                        firstFrame = isSettled && load?.firstFrame == true,
+                        wait = if (isSettled) wait else PlaybackWait.NONE,
+                        errorMsg = if (isSettled) errorMsg else "",
+                        onTogglePause = { if (isSettled) paused = !paused },
+                        onRetry = { if (isSettled) retryToken++ },
+                        onDoubleTap = { point ->
+                            if (likeTarget != null && likes != null) {
+                                likes.setLiked(likeTarget, true)
+                                bursts.add(HeartBurst(System.nanoTime(), point.x, point.y, Random.nextFloat() * 30f - 15f, Heart))
+                            }
+                        },
+                    )
+                }
                 is NasFeedItem.ImageAlbum -> NasImageAlbumPage(
                     connection = connection,
                     connKey = connKey,
@@ -272,12 +292,11 @@ internal fun NasShortFeedScreen(
             }
         }
 
+        bursts.forEach { burst -> key(burst.id) { HeartBurstItem(burst) { id -> bursts.removeAll { it.id == id } } } }
         VideoHeader {
             ToolButton(AppIcons.Back, "返回", PureWhite, action = onClose)
             Text("${connection.name} · 短视频", color = PureWhite, style = MaterialTheme.typography.titleMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Text("${pagerState.currentPage + 1} / ${items.size}", color = PureWhite,
-                style = MaterialTheme.typography.titleSmall, maxLines = 1, modifier = Modifier.padding(horizontal = 10.dp))
         }
     }
 }
@@ -302,14 +321,19 @@ private fun NasShortVideoPage(
     errorMsg: String,
     onTogglePause: () -> Unit,
     onRetry: () -> Unit,
+    onDoubleTap: (Offset) -> Unit,
 ) {
+    val togglePause by rememberUpdatedState(onTogglePause)
+    val doubleTap by rememberUpdatedState(onDoubleTap)
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { if (errorMsg.isEmpty()) onTogglePause() },
+            .pointerInput(entry.path, errorMsg) {
+                detectTapGestures(
+                    onTap = { if (errorMsg.isEmpty()) togglePause() },
+                    onDoubleTap = { point -> if (errorMsg.isEmpty()) doubleTap(point) },
+                )
+            },
     ) {
         if (exoPlayer != null) {
             AndroidView(
@@ -368,12 +392,6 @@ private fun NasShortVideoPage(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = if (paused) "已暂停 · 点击继续" else "点击暂停 · 上下滑动切换",
-                color = PureWhite.copy(.88f),
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp),
-            )
         }
     }
 }
@@ -410,9 +428,7 @@ private fun NasImageAlbumPage(
                 resolvedUrl = resolveNasMediaUrl(connection, entry, offlineUri)
             }
             if (resolvedUrl.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Cyan, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
-                }
+                Box(Modifier.fillMaxSize().background(SurfaceVariant))
             } else {
                 val request = remember(resolvedUrl) {
                     ImageRequest.Builder(context)
@@ -420,13 +436,15 @@ private fun NasImageAlbumPage(
                         .crossfade(true)
                         .build()
                 }
-                AsyncImage(
-                    model = request,
-                    imageLoader = imageLoader,
-                    contentDescription = entry.name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                Box(Modifier.fillMaxSize().background(SurfaceVariant), contentAlignment = Alignment.Center) {
+                    AsyncImage(
+                        model = request,
+                        imageLoader = imageLoader,
+                        contentDescription = entry.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
 
@@ -480,12 +498,6 @@ private fun NasImageAlbumPage(
                     )
                 }
             }
-            Text(
-                text = "左右滑动查看图片合集 · 上下滑动切换内容",
-                color = PureWhite.copy(.88f),
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 6.dp),
-            )
         }
     }
 }

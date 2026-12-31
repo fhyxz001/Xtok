@@ -34,6 +34,13 @@ class HomeTimelineTest {
         assertEquals("author", timeline.resolve(updated, items).single().tweetAccount)
     }
 
+    @Test fun discoveryShowsFourBoardsAndDailyIsNamedDaily() {
+        assertEquals(listOf(com.tw.downloader.data.model.FeedRange.FOR_YOU, com.tw.downloader.data.model.FeedRange.DAILY,
+            com.tw.downloader.data.model.FeedRange.WEEKLY, com.tw.downloader.data.model.FeedRange.TREASURE),
+            com.tw.downloader.data.model.FeedRange.visibleTabs)
+        assertEquals("日榜", com.tw.downloader.data.model.FeedRange.DAILY.label)
+    }
+
     @Test fun followedAuthorsRespectTheSameRankingAsOtherAuthors() {
         val timeline = HomeTimeline()
         val loaded = listOf(item("a"), item("b").copy(authorRelation = AuthorRelation.FOLLOW))
@@ -41,14 +48,16 @@ class HomeTimelineTest {
         assertEquals(listOf("b", "a"), timeline.resolve(loaded, loaded.reversed()).map { it.id })
     }
 
-    @Test fun homePagesVerticallyAcrossTheScreenAndIgnoresHorizontalDrags() {
+    @Test fun homePagesVerticallyAndSeeksHorizontallyLikeEveryOtherPlayer() {
         val prefs = PlayerPrefs()
         for (x in listOf(.02f, .5f, .98f)) {
             assertEquals(DragAction.PAGE, dragAction(x, 4f, -100f, prefs, homeFeed = true))
-            assertEquals(DragAction.IGNORE, dragAction(x, -100f, 4f, prefs, homeFeed = true))
-            assertEquals(DragAction.IGNORE, dragAction(x, 100f, 4f, prefs, homeFeed = true))
+            assertEquals(DragAction.SEEK, dragAction(x, -100f, 4f, prefs, homeFeed = true))
+            assertEquals(DragAction.SEEK, dragAction(x, 100f, 4f, prefs, homeFeed = true))
+            assertEquals(DragAction.SEEK, dragAction(x, 88f, 4f, prefs))
+            assertEquals(DragAction.IGNORE, dragAction(x, 88f, 4f, prefs.copy(seekGesture = false), homeFeed = true))
+            assertEquals(DragAction.IGNORE, dragAction(x, 88f, 4f, prefs.copy(seekGesture = false)))
         }
-        assertEquals(DragAction.SEEK, dragAction(.5f, 88f, 4f, prefs))
         assertEquals(DragAction.VOLUME, dragAction(.92f, 0f, 80f, prefs))
     }
 }

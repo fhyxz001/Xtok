@@ -109,7 +109,7 @@ private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     SourcePickerTitle(vm.discovery, Modifier.weight(1f))
-                    ToolButton(AppIcons.Search, "搜索当前列表或本机索引", action = onSearch)
+                    ToolButton(AppIcons.Search, "搜索当前发现列表", action = onSearch)
                     ToolButton(AppIcons.Filter, "筛选和排序", if (filtered) Accent else TextPrimary) { filtering = true }
                     ToolButton(AppIcons.Select, "批量下载到手机", enabled = videos.isNotEmpty()) { vm.toggleSelectMode() }
                 }
@@ -121,8 +121,11 @@ private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
                     TextButton(onClick = ::closeSearch) { Text("清除") }
                 }
             } else if (!selecting) {
-                SectionTabs(FeedRange.entries.map { it.label }, range.ordinal) { index ->
-                    val next = FeedRange.entries[index]
+                val visibleTabs = FeedRange.visibleTabs
+                val activeRange = range.takeIf { it in visibleTabs } ?: FeedRange.DAILY
+                LaunchedEffect(range) { if (range !in visibleTabs) vm.changeRange(activeRange) }
+                SectionTabs(visibleTabs.map { it.label }, visibleTabs.indexOf(activeRange)) { index ->
+                    val next = visibleTabs[index]
                     if (range == next) {
                         if (grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 0) {
                             scope.launch { grid.animateScrollToItem(0) }
@@ -165,7 +168,7 @@ private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
                                 onPlay = { onNavigateToPlayer(videos, index) }, subtitle = video.byline(), badge = badge,
                                 selecting = selecting, checked = item.id in vm.selectedIds,
                                 onSelect = { vm.toggleSelect(item.id) }, onMore = { menuId = item.id },
-                                progress = vm.playbackHistory.find(video)?.progress ?: 0f)
+                                progress = vm.playbackHistory.find(video)?.progress ?: 0f, modifier = Modifier.animateItem())
                         }
                         item(span = { GridItemSpan(maxLineSpan) }) { MoreResults(vm) }
                     }

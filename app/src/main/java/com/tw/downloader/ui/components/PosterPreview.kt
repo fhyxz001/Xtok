@@ -6,23 +6,15 @@ import android.net.NetworkCapabilities
 import android.os.SystemClock
 import android.view.LayoutInflater
 import android.widget.FrameLayout
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -175,18 +167,19 @@ internal fun BoxScope.PosterPreview(video: VideoEntry, version: Long = 0L, enabl
     }
     PlaybackPoster(video.poster, video.posterTitle(), Modifier.matchParentSize(),
         visible = !active || preview.load?.firstFrame != true, version = version, discoveryKey = video.likeKey)
-    IconButton(onClick = { if (active) preview.stop() else preview.start(token, video) },
-        modifier = Modifier.align(Alignment.CenterStart).size(44.dp).pointerInput(token) {
-            detectDragGesturesAfterLongPress(onDragStart = { preview.start(token, video) }, onDrag = { change, delta ->
+    // Long-press anywhere on the cover previews silently; dragging horizontally seeks while held.
+    Box(Modifier.matchParentSize().pointerInput(token, video) {
+        detectDragGesturesAfterLongPress(
+            onDragStart = { preview.start(token, video) },
+            onDrag = { change, delta ->
                 change.consume()
                 val player = preview.player
                 if (player != null && preview.active(token) && player.duration > 0) {
                     player.seekTo((player.currentPosition + (player.duration * delta.x / (size.width * 4)).toLong()).coerceIn(0L, player.duration))
                 }
-            })
-        }) {
-        Icon(if (active) Icons.Rounded.Stop else Icons.Rounded.MotionPhotosOn,
-            if (active) "停止预览" else "静音预览，长按横拖定位", tint = Color.White,
-            modifier = Modifier.size(28.dp).background(Color.Black.copy(.55f), CircleShape).padding(5.dp))
-    }
+            },
+            onDragEnd = { if (preview.active(token)) preview.stop() },
+            onDragCancel = { if (preview.active(token)) preview.stop() },
+        )
+    })
 }

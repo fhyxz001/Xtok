@@ -141,7 +141,7 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
                     ToolButton(Icons.Rounded.DeleteOutline, if (vm.deleting) "删除中" else "删除选中视频", Error,
                         enabled = !vm.deleting && selectedItems.isNotEmpty()) { deletion = selectedItems }
                 }
-                searching -> SearchHeader(vm.localSearchQuery, "搜索文件名、标题或 @作者", vm::updateLocalSearch, ::closeSearch)
+                searching -> SearchHeader(vm.localSearchQuery, "搜索本地视频：文件名、标题或 @作者", vm::updateLocalSearch, ::closeSearch)
                 else -> PageHeader("本地", summary) {
                     ToolButton(AppIcons.Search, "搜索本地视频") { searching = true }
                     ToolButton(AppIcons.Sort, "排序：${vm.localSort.label}", if (vm.localSort == LocalSort.TIME_DESC) TextPrimary else Accent) { sorting = true }
@@ -197,7 +197,8 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
                                 subtitle = FormatUtils.fmtFileSize(item.sizeBytes), selecting = selecting,
                                 checked = item.uri in vm.localSelectedUris, onSelect = { vm.toggleLocalSelect(item.uri) },
                                 onMore = { menu = item }, coverVersion = item.coverVersion,
-                                progress = vm.playbackHistory.find(video)?.progress ?: 0f)
+                                progress = vm.playbackHistory.find(video)?.progress ?: 0f,
+                                modifier = Modifier.animateItem())
                         }
                     }
                 }

@@ -50,6 +50,8 @@ class PlaybackBehaviorTest {
         assertEquals(DragAction.VOLUME, dragAction(.9f, 12f, 90f, prefs))
         assertEquals(DragAction.PAGE, dragAction(.1f, 12f, -90f, prefs.copy(brightnessGesture = false)))
         assertEquals(DragAction.PAGE, dragAction(.9f, 12f, 90f, prefs.copy(volumeGesture = false)))
+        assertEquals(DragAction.IGNORE, dragAction(.1f, -90f, 10f, prefs.copy(seekGesture = false)))
+        assertEquals(DragAction.SEEK, dragAction(.1f, -90f, 10f, prefs, homeFeed = true))
     }
 
     @Test fun seekAndPinchStayBounded() {

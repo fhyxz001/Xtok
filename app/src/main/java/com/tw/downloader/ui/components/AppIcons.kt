@@ -23,6 +23,19 @@ internal object AppIcons {
                 pathBuilder = draw)
         }.build()
 
+    val Home = glyph("Home") {
+        moveTo(3f, 10.5f); lineTo(12f, 3f); lineTo(21f, 10.5f); verticalLineTo(20.5f); horizontalLineTo(3f); close()
+        moveTo(9.5f, 20.5f); verticalLineTo(14f); horizontalLineTo(14.5f); verticalLineTo(20.5f)
+    }
+    val Discover = glyph("Discover") {
+        moveTo(21f, 12f); arcToRelative(9f, 9f, 0f, true, true, -18f, 0f); arcToRelative(9f, 9f, 0f, true, true, 18f, 0f)
+        moveTo(15.5f, 8.5f); lineTo(13.5f, 13.5f); lineTo(8.5f, 15.5f); lineTo(10.5f, 10.5f); close()
+    }
+    val Local = glyph("Local") {
+        moveTo(3f, 6f); horizontalLineTo(9f); lineTo(11f, 8f); horizontalLineTo(21f)
+        verticalLineTo(20f); horizontalLineTo(3f); close()
+        moveTo(10f, 12f); lineTo(14f, 14.5f); lineTo(10f, 17f); close()
+    }
     val Menu = glyph("Menu") {
         moveTo(3f, 5f); horizontalLineTo(21f)
         moveTo(3f, 12f); horizontalLineTo(21f)

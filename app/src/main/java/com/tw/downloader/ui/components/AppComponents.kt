@@ -99,7 +99,7 @@ fun SearchHeader(query: String, hint: String, onChange: (String) -> Unit, onClos
                     }
                 },
             )
-            if (query.isNotEmpty()) IconButton(onClick = { onChange(""); focus.requestFocus() }, modifier = Modifier.size(40.dp)) {
+            if (query.isNotEmpty()) IconButton(onClick = { onChange(""); focus.requestFocus() }, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Rounded.Cancel, "清空", tint = TextTertiary, modifier = Modifier.size(18.dp))
             }
         }
@@ -113,7 +113,7 @@ fun FilterChipPill(label: String, active: Boolean, onClick: () -> Unit) {
     val fill by animateColorAsState(if (active) TextPrimary else Surface, label = "filter fill")
     val shape = MaterialTheme.shapes.small
     Box(
-        Modifier.heightIn(min = 44.dp).clip(shape).selectable(active, role = Role.Tab, onClick = onClick),
+        Modifier.heightIn(min = 48.dp).clip(shape).selectable(active, role = Role.Tab, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = tint, style = MaterialTheme.typography.labelLarge,

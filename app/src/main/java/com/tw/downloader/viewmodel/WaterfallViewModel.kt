@@ -488,7 +488,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         // A category is a ranking API query; discovery channels use a separate feed without categories.
         val previous = filters.query(currentRange, perPage)
         if (currentRange.isDiscover && next.category.isNotEmpty()) {
-            currentRange = FeedRange.ALL
+            currentRange = FeedRange.DAILY
             repo.saveRange(currentRange)
         }
         val reload = previous != next.query(currentRange, perPage)

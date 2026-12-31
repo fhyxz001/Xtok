@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tw.downloader.data.model.LocalMediaItem
@@ -48,6 +49,7 @@ internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Un
     val completed = vm.completedDownloads
     var settings by remember { mutableStateOf(false) }
     var cancel by remember { mutableStateOf<DownloadTask?>(null) }
+    var detail by remember { mutableStateOf<DownloadTask?>(null) }
     var remove by remember { mutableStateOf<HistoryRecord?>(null) }
     LaunchedEffect(Unit) { vm.refreshHistoryState(); vm.loadLocalVideos() }
     TabPage {
@@ -89,7 +91,7 @@ internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Un
             LazyColumn(state = listState, contentPadding = gridPadding, verticalArrangement = gridGap) {
                 items(completed, key = { it.id }) { record ->
                     val local = byUri[record.filePath]
-                    Row(Modifier.fillMaxWidth().clip(posterShape).background(if (focused == record.id) Accent.copy(alpha = .15f) else Surface).clickable {
+                    Row(Modifier.animateItem().fillMaxWidth().clip(posterShape).background(if (focused == record.id) Accent.copy(alpha = .15f) else Surface).clickable {
                         if (local != null) play(local) else if (vm.localLoading) vm.showToast("正在检查本地文件")
                         else vm.showToast("文件已移除或无权读取，请检查文件夹授权")
                     }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -109,11 +111,22 @@ internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Un
             if (rows.isEmpty()) EmptyPanel(AppIcons.Download, if (tab == DownloadTab.TASKS) "暂无手机下载任务" else "暂无失败任务",
                 "保存位置 · ${folderName(vm.folders.destination)}", "下载设置", { settings = true })
             LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
-                items(rows, key = { it.token }) { task -> DownloadRow(vm, task) { cancel = task } }
+                items(rows, key = { it.token }) { task -> DownloadRow(vm, task, { detail = task }, { cancel = task }, Modifier.animateItem()) }
             }
         }
     }
     remove?.let { record -> RemoveRecordDialog(vm, record) { remove = null } }
+    detail?.let { task ->
+        val info = queue.info(task)
+        AlertDialog(onDismissRequest = { detail = null }, title = { Text("下载详情") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(task.item.title.ifBlank { task.id }, style = MaterialTheme.typography.titleMedium)
+                Text("进度 ${info.percent}% · ${FormatUtils.fmtFileSize(info.downloadedBytes).ifBlank { "0 B" }} / ${FormatUtils.fmtFileSize(info.totalBytes).ifBlank { "未知大小" }}")
+                Text("保存到 ${folderName(task.folder)}", color = TextSecondary)
+                if (task.failure.isNotBlank()) Text(task.failure, color = Error)
+            } },
+            confirmButton = { TextButton(onClick = { detail = null }) { Text("关闭") } })
+    }
     cancel?.let { task ->
         AlertDialog(onDismissRequest = { cancel = null }, title = { Text("取消下载？") },
             text = { Text("将丢弃此任务已下载的分片，不影响其他视频。") },
@@ -131,7 +144,8 @@ private fun DownloadProgress(percent: Int) {
 }
 
 @Composable
-private fun DownloadRow(vm: WaterfallViewModel, task: DownloadTask, cancel: () -> Unit) {
+private fun DownloadRow(vm: WaterfallViewModel, task: DownloadTask, onPosterClick: () -> Unit, cancel: () -> Unit,
+                        modifier: Modifier = Modifier) {
     val queue = vm.downloads
     val info = queue.info(task)
     val active = queue.running(task.id)
@@ -143,9 +157,10 @@ private fun DownloadRow(vm: WaterfallViewModel, task: DownloadTask, cancel: () -
         info.percent >= 99 -> "即将完成"
         else -> FormatUtils.fmtFileSize(info.bytesPerSec).ifBlank { "0 B" } + "/s"
     }
-    Column(Modifier.fillMaxWidth().background(Surface, posterShape).padding(12.dp)) {
+    Column(modifier.fillMaxWidth().background(Surface, posterShape).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            VideoPoster(task.item.thumbnail, Modifier.size(54.dp, 68.dp).clip(posterShape))
+            VideoPoster(task.item.thumbnail, Modifier.size(54.dp, 68.dp).clip(posterShape)
+                .clickable(role = Role.Button, onClickLabel = "查看下载详情", onClick = onPosterClick))
             Column(Modifier.padding(start = 12.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(task.item.title.ifBlank { task.id }, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(FormatUtils.fmtFileSize(info.downloadedBytes).ifBlank { "0 B" } + " / " +

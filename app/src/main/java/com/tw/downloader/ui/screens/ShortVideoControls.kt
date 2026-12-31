@@ -7,6 +7,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -28,6 +30,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,7 +56,7 @@ private val captionShadow = Shadow(Color.Black.copy(.7f), blurRadius = 6f)
 @Composable
 internal fun BoxScope.ShortVideoControls(
     player: Player, entry: VideoEntry, vm: WaterfallViewModel,
-    panel: (PlayerPanel) -> Unit, rotate: () -> Unit, onLike: () -> Unit,
+    panel: (PlayerPanel) -> Unit, onLike: () -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -79,25 +87,26 @@ internal fun BoxScope.ShortVideoControls(
             .background(Brush.verticalGradient(0f to Color.Transparent, .36f to PlayerBg.copy(.53f), 1f to PlayerBg.copy(.74f)))
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
             .padding(start = 14.dp, top = if (expanded) 130.dp else 84.dp, end = 60.dp, bottom = 34.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).combinedClickable(
+                onLongClickLabel = "复制作者账号",
+                onLongClick = if (handle.isNotBlank()) ({ copyText(author) }) else null,
+                onClick = {
+                    if (FormatUtils.safeHttpUrl(entry.authorUrl) != null) openExternalUrl(context, entry.authorUrl)
+                    else panel(PlayerPanel.MORE)
+                }), verticalAlignment = Alignment.CenterVertically) {
                 Text(author, color = PureWhite, style = MaterialTheme.typography.titleMedium.copy(shadow = captionShadow),
                     fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false).combinedClickable(
-                        onLongClickLabel = "复制作者账号",
-                        onLongClick = if (handle.isNotBlank()) ({ copyText(author) }) else null,
-                        onClick = {
-                            if (FormatUtils.safeHttpUrl(entry.authorUrl) != null) openExternalUrl(context, entry.authorUrl)
-                            else panel(PlayerPanel.MORE)
-                        }))
+                    modifier = Modifier.weight(1f, fill = false))
                 val age = FormatUtils.fmtRelativeTime(entry.postedAt)
                 if (age.isNotEmpty()) Text("  ·  $age", color = PureWhite.copy(.82f), style = MaterialTheme.typography.bodySmall)
             }
             val lines = when { !expanded -> 2; short -> 4; else -> 6 }
             if (entry.title.isNotBlank() && entry.title != author) Text(entry.title, color = PureWhite, maxLines = lines,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(shadow = captionShadow, fontSize = 15.sp, lineHeight = 21.sp),
-                modifier = Modifier.combinedClickable(onClick = { expanded = !expanded },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).combinedClickable(
+                    onClick = { expanded = !expanded },
                     onLongClickLabel = "复制视频标题", onLongClick = { copyText(entry.title) }).padding(top = 4.dp))
-            CaptionActions(entry, vm, remote, panel, rotate)
+            CaptionActions(entry, vm, remote)
         }
         Column(Modifier.align(Alignment.BottomEnd).windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(top = 56.dp, end = 1.dp, bottom = 40.dp).width(56.dp)
@@ -105,17 +114,23 @@ internal fun BoxScope.ShortVideoControls(
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (short) 8.dp else 13.dp)) {
             if (handle.isNotEmpty()) {
                 val followed = vm.relation(handle) == AuthorRelation.FOLLOW
-                Box(Modifier.size(48.dp, 58.dp), contentAlignment = Alignment.TopCenter) {
-                    Box(Modifier.size(46.dp).clip(CircleShape).background(PlayerBg)
-                        .border(1.5.dp, PureWhite, CircleShape).clickable(onClickLabel = "作者主页") {
-                            if (FormatUtils.safeHttpUrl(entry.authorUrl) != null) openExternalUrl(context, entry.authorUrl)
-                            else panel(PlayerPanel.MORE)
-                        }, Alignment.Center) {
-                        Text(handle.take(1).uppercase(), color = PureWhite, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                Box(Modifier.size(48.dp, 60.dp), contentAlignment = Alignment.TopCenter) {
+                    Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClickLabel = "作者主页") {
+                        if (FormatUtils.safeHttpUrl(entry.authorUrl) != null) openExternalUrl(context, entry.authorUrl)
+                        else panel(PlayerPanel.MORE)
+                    }, contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(44.dp).clip(CircleShape).background(PlayerBg)
+                            .border(1.5.dp, PureWhite, CircleShape), Alignment.Center) {
+                            Text(handle.take(1).uppercase(), color = PureWhite, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                        }
                     }
-                    if (!followed) Box(Modifier.align(Alignment.BottomCenter).size(32.dp, 24.dp)
-                        .clickable(role = Role.Button, onClickLabel = "关注 $handle") { vm.setAuthorRelation(handle, AuthorRelation.FOLLOW) }, Alignment.Center) {
-                        Icon(AppIcons.Add, "关注作者", tint = PureWhite, modifier = Modifier.size(21.dp).background(Heart, CircleShape).padding(2.dp))
+                    if (!followed) Box(Modifier.align(Alignment.BottomCenter).size(44.dp)
+                        .clip(CircleShape).clickable(role = Role.Button, onClickLabel = "关注 $handle") {
+                            vm.setAuthorRelation(handle, AuthorRelation.FOLLOW)
+                        }, Alignment.Center) {
+                        Box(Modifier.size(22.dp).background(Heart, CircleShape), Alignment.Center) {
+                            Icon(AppIcons.Add, "关注作者", tint = PureWhite, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -123,7 +138,7 @@ internal fun BoxScope.ShortVideoControls(
             RailButton(AppIcons.Like, if (liked) "取消喜欢" else "喜欢", FormatUtils.likeLabel(entry.favorite, liked),
                 if (liked) Heart else PureWhite, scale, onClick = onLike)
             if (post != null) RailButton(AppIcons.Comment, "在原帖查看评论",
-                entry.commentCount?.let(FormatUtils::fmtCount) ?: "原帖") { openExternalUrl(context, post) }
+                entry.commentCount?.let { "${FormatUtils.fmtCount(it)} 原帖" } ?: "原帖") { openExternalUrl(context, post) }
             else if (clip != null) RailButton(AppIcons.Comment, "查询原帖链接",
                 if (clip.clipId in vm.discovery.resolvingClipIds) "查询中" else "原帖") { vm.discovery.resolveClipSource(clip, vm::showToast) }
             else if (source != null) RailButton(AppIcons.Comment, "查询原帖与评论",
@@ -136,7 +151,10 @@ internal fun BoxScope.ShortVideoControls(
                 runCatching { context.startActivity(Intent.createChooser(intent, "分享视频")) }
                     .onFailure { vm.showToast("未找到可用的分享应用") }
             }
-            SoundDisc(vm.playerPrefs.muted, vm::togglePlayerMuted)
+            RailButton(AppIcons.More, "更多操作", "更多") { panel(PlayerPanel.MORE) }
+            val muted = vm.playerPrefs.muted
+            RailButton(if (muted) AppIcons.Muted else AppIcons.Sound, if (muted) "取消静音" else "静音",
+                if (muted) "已静音" else "声音") { vm.togglePlayerMuted() }
         }
         key(entry.src) {
             PortraitSeekBar(player, entry, Modifier.align(Alignment.BottomCenter)
@@ -145,53 +163,27 @@ internal fun BoxScope.ShortVideoControls(
     }
 }
 
-/** Keep audio control on the disc rather than hiding it in the overflow menu. */
 @Composable
-private fun SoundDisc(muted: Boolean, toggle: () -> Unit) {
-    IconButton(onClick = toggle) {
-        Box(Modifier.size(44.dp).background(Brush.sweepGradient(listOf(
-            Color(0xFF181818), Color(0xFF414141), Color.Black, Color(0xFF393939), Color(0xFF181818),
-        )), CircleShape).border(.5.dp, PureWhite.copy(.18f), CircleShape), Alignment.Center) {
-            Icon(if (muted) AppIcons.Muted else AppIcons.Sound,
-                if (muted) "取消静音" else "静音", tint = PureWhite,
-                modifier = Modifier.size(30.dp).background(PlayerBg, CircleShape).padding(5.dp))
-        }
+private fun CaptionActions(entry: VideoEntry, vm: WaterfallViewModel, remote: Boolean) {
+    if (!remote) return
+    val nas = vm.prefersNas(entry)
+    val state = vm.downloadState(entry.id, entry.urlCd)
+    val tint = when {
+        nas -> PureWhite
+        state.stage == DownloadStage.SAVED -> Cyan
+        state.stage == DownloadStage.FAILED -> Heart
+        else -> PureWhite
     }
-}
-
-@Composable
-private fun CaptionActions(entry: VideoEntry, vm: WaterfallViewModel, remote: Boolean,
-                           panel: (PlayerPanel) -> Unit, rotate: () -> Unit) {
-    val caption = MaterialTheme.typography.labelMedium.copy(shadow = captionShadow)
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f, fill = false).clip(CircleShape)
-            .clickable(role = Role.Button) { panel(PlayerPanel.QUEUE) }
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(AppIcons.Playlist, "播放列表", tint = PureWhite, modifier = Modifier.size(18.dp))
-            val count = entry.pv?.let { "${FormatUtils.fmtCount(it)} 次播放" }
-            Text(count ?: "列表", color = PureWhite, style = caption, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 5.dp))
-        }
-        if (remote) {
-            val nas = vm.prefersNas(entry)
-            val state = vm.downloadState(entry.id, entry.urlCd)
-            val tint = when {
-                nas -> PureWhite
-                state.stage == DownloadStage.SAVED -> Cyan
-                state.stage == DownloadStage.FAILED -> Heart
-                else -> PureWhite
-            }
-            Row(Modifier.clip(CircleShape).clickable(role = Role.Button) {
-                if (nas) vm.downloadOnNas(entry) else vm.downloadToPhone(entry)
-            }.heightIn(min = 48.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (nas) Icons.Rounded.CloudDownload else state.stage.icon,
-                    if (nas) "下载到 NAS" else state.stage.action, tint = tint, modifier = Modifier.size(20.dp))
-                Text(if (nas) "到 NAS" else state.label, color = tint, style = caption,
-                    modifier = Modifier.padding(start = 3.dp).widthIn(max = 58.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        ToolButton(AppIcons.Fullscreen, "横屏观看", PureWhite, action = rotate)
-        ToolButton(AppIcons.More, "更多操作", PureWhite) { panel(PlayerPanel.MORE) }
+    Row(Modifier.padding(top = 6.dp).clip(CircleShape).background(Color.Black.copy(.36f))
+        .clickable(role = Role.Button) {
+            if (nas) vm.downloadOnNas(entry) else vm.downloadToPhone(entry)
+        }.heightIn(min = 48.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (nas) Icons.Rounded.CloudDownload else state.stage.icon,
+            if (nas) "下载到 NAS" else state.stage.action, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(if (nas) "到 NAS" else state.label, color = tint,
+            style = MaterialTheme.typography.labelLarge.copy(shadow = captionShadow),
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
     }
 }
 
@@ -220,7 +212,6 @@ private fun RailButton(icon: ImageVector, action: String, label: String, color: 
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PortraitSeekBar(player: Player, entry: VideoEntry, modifier: Modifier) {
     var position by remember { mutableLongStateOf(0) }
@@ -238,16 +229,48 @@ private fun PortraitSeekBar(player: Player, entry: VideoEntry, modifier: Modifie
         }
     }
     val fraction = scrub ?: (position.toFloat() / duration.coerceAtLeast(1)).coerceIn(0f, 1f)
+    fun commit(value: Float) {
+        position = (value * duration).toLong()
+        player.seekTo(position)
+        scrub = null
+    }
     Column(modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (scrub != null) Text("${FormatUtils.fmtDurationMs((duration * fraction).toLong())}  /  ${FormatUtils.fmtDurationMs(duration)}",
             color = PureWhite, modifier = Modifier.background(Color.Black.copy(.75f), CircleShape).padding(horizontal = 14.dp, vertical = 6.dp))
-        Slider(fraction, { scrub = it }, enabled = seekable && duration > 0, modifier = Modifier.fillMaxWidth().height(32.dp),
-            onValueChangeFinished = { scrub?.let { position = (it * duration).toLong(); player.seekTo(position) }; scrub = null },
-            thumb = { Box(Modifier.size(if (scrub == null) 5.dp else 14.dp).background(PureWhite, CircleShape)) },
-            track = {
-                Box(Modifier.fillMaxWidth().height(if (scrub == null) 2.dp else 5.dp).background(PureWhite.copy(.3f), CircleShape)) {
-                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(PureWhite.copy(.88f), CircleShape))
+        val enabled = seekable && duration > 0
+        BoxWithConstraints(Modifier.fillMaxWidth().height(48.dp)
+            .semantics {
+                contentDescription = "播放进度"
+                progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+            }
+            .pointerInput(enabled, duration) {
+                detectTapGestures { point ->
+                    if (enabled) commit((point.x / size.width).coerceIn(0f, 1f))
                 }
-            })
+            }
+            .pointerInput(enabled, duration) {
+                detectHorizontalDragGestures(
+                    onDragStart = { point ->
+                        if (enabled) scrub = (point.x / size.width).coerceIn(0f, 1f)
+                    },
+                    onHorizontalDrag = { change, amount ->
+                        if (enabled) {
+                            val current = scrub ?: fraction
+                            scrub = (current + amount / size.width).coerceIn(0f, 1f)
+                            change.consume()
+                        }
+                    },
+                    onDragEnd = { if (enabled) scrub?.let(::commit) },
+                    onDragCancel = { scrub = null },
+                )
+            }, contentAlignment = Alignment.Center) {
+            val trackHeight = if (scrub == null) 2.dp else 5.dp
+            val thumbSize = if (scrub == null) 5.dp else 14.dp
+            Box(Modifier.fillMaxWidth().height(trackHeight).background(PureWhite.copy(.3f), CircleShape)) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(PureWhite.copy(.88f), CircleShape))
+            }
+            Box(Modifier.offset(x = (maxWidth - thumbSize) * fraction).size(thumbSize)
+                .background(PureWhite, CircleShape))
+        }
     }
 }

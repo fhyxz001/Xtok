@@ -27,7 +27,7 @@ import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
 import com.tw.downloader.viewmodel.WaterfallViewModel
 
-private enum class SettingsPanel { RESUME, THEME, HISTORY, NETWORK, PREVIEW, STORAGE, ABOUT, UPDATE_ROUTE }
+private enum class SettingsPanel { RESUME, GESTURES, THEME, HISTORY, NETWORK, PREVIEW, STORAGE, ABOUT, UPDATE_ROUTE }
 
 @Composable
 fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Unit, onPreferences: () -> Unit) {
@@ -47,23 +47,24 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
                         vm.updatePlayerPrefs(vm.playerPrefs.copy(muted = muted))
                     }
                     ActionRow(Icons.Rounded.PlayCircleOutline, "再次打开视频时", detail = vm.playerPrefs.resumePolicy.label) { panel = SettingsPanel.RESUME }
+                    ActionRow(AppIcons.Filter, "播放手势") { panel = SettingsPanel.GESTURES }
                 }
             }
             item {
                 SettingsGroup("浏览") {
                     ActionRow(Icons.Rounded.Palette, "主题", detail = personal.theme.label) { panel = SettingsPanel.THEME }
-                    ActionRow(AppIcons.Filter, "内容偏好", detail = "推荐与屏蔽", onClick = onPreferences)
+                    ActionRow(AppIcons.Filter, "内容偏好", onClick = onPreferences)
                 }
             }
             item {
                 SettingsGroup("隐私与网络") {
                     ActionRow(AppIcons.History, "播放历史", detail = if (history.persistent) "保存在此设备" else "仅本次使用") { panel = SettingsPanel.HISTORY }
-                    ActionRow(Icons.Rounded.Wifi, "网络与流量", detail = "预览、预加载与代理") { panel = SettingsPanel.NETWORK }
+                    ActionRow(Icons.Rounded.Wifi, "网络与流量") { panel = SettingsPanel.NETWORK }
                 }
             }
             item {
                 SettingsGroup("应用维护") {
-                    ActionRow(Icons.Rounded.Storage, "存储与备份", detail = "清除缓存、备份与恢复") { panel = SettingsPanel.STORAGE }
+                    ActionRow(Icons.Rounded.Storage, "存储与备份") { panel = SettingsPanel.STORAGE }
                     ActionRow(Icons.Rounded.Info, "关于与更新", detail = vm.currentVersionName) { panel = SettingsPanel.ABOUT }
                 }
             }
@@ -76,6 +77,22 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
                 ChoiceRow(policy.label, vm.playerPrefs.resumePolicy == policy) {
                     vm.updatePlayerPrefs(vm.playerPrefs.copy(resumePolicy = policy)); close()
                 }
+            }
+        }
+        SettingsPanel.GESTURES -> ActionSheet("播放手势", ::close) {
+            SettingsNote("上下滑切换视频；横滑快进/快退；左侧竖滑调亮度、右侧竖滑调音量；双指缩放；长按中间打开菜单，长按两侧倍速播放；双击点赞。")
+            val prefs = vm.playerPrefs
+            SettingSwitch(AppIcons.Filter, "横滑快进/快退", prefs.seekGesture) {
+                vm.updatePlayerPrefs(prefs.copy(seekGesture = it))
+            }
+            SettingSwitch(Icons.Rounded.BrightnessMedium, "左侧竖滑调亮度", prefs.brightnessGesture) {
+                vm.updatePlayerPrefs(prefs.copy(brightnessGesture = it))
+            }
+            SettingSwitch(AppIcons.Sound, "右侧竖滑调音量", prefs.volumeGesture) {
+                vm.updatePlayerPrefs(prefs.copy(volumeGesture = it))
+            }
+            SettingSwitch(Icons.Rounded.ZoomIn, "双指缩放", prefs.zoomGesture) {
+                vm.updatePlayerPrefs(prefs.copy(zoomGesture = it))
             }
         }
         SettingsPanel.THEME -> ActionSheet("主题", ::close) {

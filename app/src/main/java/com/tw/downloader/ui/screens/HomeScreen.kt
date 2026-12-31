@@ -31,14 +31,14 @@ internal class HomeChrome(
 )
 
 @Composable
-internal fun HomeScreen(vm: WaterfallViewModel, active: Boolean, onMenu: () -> Unit, onSearch: () -> Unit,
+internal fun HomeScreen(vm: WaterfallViewModel, active: Boolean, onRefresh: () -> Unit, onSearch: () -> Unit,
                         onDiscover: () -> Unit, fullscreen: Boolean, setFullscreen: (Boolean) -> Unit) {
     val channel = vm.home
     val pager = channel.pager
     val timeline = channel.timeline
     val generation = timeline.generation
     val header: @Composable () -> Unit = {
-        HomeHeader(channel.range, vm::chooseHome, onMenu, onSearch)
+        HomeHeader(channel.range, vm::chooseHome, onRefresh, onSearch)
     }
     val loaded = channel.items
     val ranked = channel.ranked
@@ -65,11 +65,7 @@ internal fun HomeScreen(vm: WaterfallViewModel, active: Boolean, onMenu: () -> U
                 Column(Modifier.fillMaxSize()) {
                     header()
                     when {
-                        pager.loading || pager.loadingMore -> Box(Modifier.fillMaxSize()) {
-                            PlaybackPoster("", "正在加载${channel.range.label}", Modifier.matchParentSize())
-                            CircularProgressIndicator(Modifier.align(Alignment.Center).offset(y = 56.dp).size(20.dp),
-                                color = Cyan, strokeWidth = 2.dp)
-                        }
+                        pager.loading || pager.loadingMore -> PlaybackSkeleton(Modifier.fillMaxWidth().weight(1f))
                         pager.loadError.isNotEmpty() -> EmptyPanel(Icons.Rounded.CloudOff, "视频暂时加载失败",
                             pager.loadError, "重新加载", channel::refresh) { TextButton(onClick = onDiscover) { Text("浏览其他来源") } }
                         else -> EmptyPanel(Icons.Rounded.VideoLibrary, "暂时没有新视频", "可以切换频道，或去发现看看其他来源。",
@@ -84,11 +80,12 @@ internal fun HomeScreen(vm: WaterfallViewModel, active: Boolean, onMenu: () -> U
 }
 
 @Composable
-private fun HomeHeader(active: FeedRange, choose: (FeedRange) -> Unit, menu: () -> Unit, search: () -> Unit) {
+private fun HomeHeader(active: FeedRange, choose: (FeedRange) -> Unit, refresh: () -> Unit, search: () -> Unit) {
     VideoHeader {
-        ToolButton(AppIcons.Menu, "打开菜单", PureWhite, action = menu)
+        ToolButton(AppIcons.Refresh, "换一批", PureWhite, action = refresh)
         Row(Modifier.weight(1f).selectableGroup(), horizontalArrangement = Arrangement.Center) {
-            listOf(FeedRange.DAILY to "热门", FeedRange.FOR_YOU to "推荐").forEach { (range, label) ->
+            listOf(FeedRange.DAILY, FeedRange.FOR_YOU).forEach { range ->
+                val label = range.label
                 val selected = active == range
                 Column(Modifier.selectable(selected, role = Role.Tab) { choose(range) }.widthIn(min = 62.dp)
                     .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally,

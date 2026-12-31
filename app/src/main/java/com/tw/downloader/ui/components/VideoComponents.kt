@@ -1,11 +1,13 @@
 package com.tw.downloader.ui.components
 
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -25,6 +27,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import coil.request.ImageRequest
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
@@ -136,13 +139,15 @@ fun VideoCard(
     onMore: (() -> Unit)? = null,
     coverVersion: Long = 0L,
     progress: Float = 0f,
+    modifier: Modifier = Modifier,
 ) {
     val title = video.posterTitle()
-    Column(Modifier.fillMaxWidth().clip(posterShape)
-        .semantics { if (selecting) selected = checked }
-        .combinedClickable(onClickLabel = if (selecting) "切换选择" else "播放", onLongClickLabel = "多选",
-            onLongClick = onSelect, onClick = if (selecting && onSelect != null) onSelect else onPlay)) {
+    Column(Modifier.fillMaxWidth().then(modifier).clip(posterShape)
+        .semantics { if (selecting) selected = checked }) {
         Box(Modifier.fillMaxWidth().aspectRatio(coverRatio).clip(posterShape)
+            .clickable(role = Role.Button, onClickLabel = if (selecting) "切换选择" else "播放") {
+                if (selecting && onSelect != null) onSelect() else onPlay()
+            }
             .then(if (checked) Modifier.border(2.dp, Accent, posterShape) else Modifier)) {
             PosterPreview(video, version = coverVersion, enabled = !selecting)
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(62.dp)
@@ -171,12 +176,17 @@ fun VideoCard(
                 LikeButton(liked, onLike, Modifier.align(Alignment.TopEnd))
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(start = 2.dp, top = 8.dp, bottom = 3.dp)) {
+        Row(Modifier.fillMaxWidth().combinedClickable(
+            onClickLabel = if (selecting) "切换选择" else "播放",
+            onLongClickLabel = if (selecting) null else "多选", onLongClick = if (selecting) null else onSelect,
+            onClick = if (selecting && onSelect != null) onSelect else onPlay,
+        ), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(start = 2.dp, top = 8.dp, bottom = 3.dp).heightIn(min = 60.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary,
-                    maxLines = if (subtitle.isEmpty()) 2 else 1, overflow = TextOverflow.Ellipsis)
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                else Spacer(Modifier.height(19.dp))
             }
             if (!selecting && onMore != null) IconButton(onMore, Modifier.size(48.dp)) {
                 Icon(AppIcons.More, "更多操作", tint = TextSecondary, modifier = Modifier.size(20.dp))
@@ -194,18 +204,72 @@ internal fun CoverProgress(progress: Float, modifier: Modifier) {
 }
 
 @Composable
+internal fun rememberSkeletonPulse(): Float {
+    val transition = rememberInfiniteTransition(label = "skeleton")
+    val alpha by transition.animateFloat(
+        initialValue = .32f, targetValue = .78f,
+        animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse), label = "skeleton alpha",
+    )
+    return alpha
+}
+
+@Composable
 fun GridLoading() {
-    Box(Modifier.fillMaxSize()) {
-        LazyVerticalGrid(videoColumns(), contentPadding = videoGridPadding, verticalArrangement = gridGap,
-            horizontalArrangement = videoGridGap, userScrollEnabled = false) {
-            items(10) {
-                Column {
-                    Box(Modifier.fillMaxWidth().aspectRatio(coverRatio).background(Surface, posterShape))
-                    Spacer(Modifier.height(8.dp))
-                    Box(Modifier.fillMaxWidth(.7f).height(14.dp).background(Surface, CircleShape))
+    val pulse = rememberSkeletonPulse()
+    LazyVerticalGrid(videoColumns(), contentPadding = videoGridPadding, verticalArrangement = gridGap,
+        horizontalArrangement = videoGridGap, userScrollEnabled = false) {
+        items(10) {
+            Column(Modifier.graphicsLayer { alpha = pulse }) {
+                Box(Modifier.fillMaxWidth().aspectRatio(coverRatio).background(SurfaceVariant, posterShape))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(start = 2.dp, top = 8.dp, bottom = 3.dp).heightIn(min = 60.dp)) {
+                        Box(Modifier.fillMaxWidth().height(20.dp).background(SurfaceVariant, RoundedCornerShape(4.dp)))
+                        Box(Modifier.fillMaxWidth().height(20.dp).background(SurfaceVariant, RoundedCornerShape(4.dp)))
+                        Spacer(Modifier.height(2.dp))
+                        Box(Modifier.fillMaxWidth(.55f).height(17.dp).background(SurfaceVariant, RoundedCornerShape(4.dp)))
+                    }
+                    Box(Modifier.size(48.dp).padding(14.dp).background(SurfaceVariant, CircleShape))
                 }
             }
         }
-        CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp), strokeWidth = 3.dp)
+    }
+}
+
+@Composable
+fun PlaybackSkeleton(modifier: Modifier = Modifier) {
+    val pulse = rememberSkeletonPulse()
+    Box(modifier.fillMaxSize().background(PlayerBg)) {
+        Column(Modifier.align(Alignment.BottomStart).padding(start = 16.dp, end = 72.dp, bottom = 42.dp)
+            .graphicsLayer { alpha = pulse }) {
+            Box(Modifier.width(96.dp).height(18.dp).background(SurfaceVariant, RoundedCornerShape(4.dp)))
+            Spacer(Modifier.height(8.dp))
+            Box(Modifier.fillMaxWidth(.86f).height(14.dp).background(SurfaceVariant, RoundedCornerShape(4.dp)))
+            Spacer(Modifier.height(6.dp))
+            Box(Modifier.fillMaxWidth(.62f).height(14.dp).background(SurfaceVariant, RoundedCornerShape(4.dp)))
+            Spacer(Modifier.height(14.dp))
+            Box(Modifier.width(120.dp).height(44.dp).background(SurfaceVariant, CircleShape))
+        }
+        Column(Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 48.dp).width(56.dp)
+            .graphicsLayer { alpha = pulse }, horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            repeat(6) { Box(Modifier.size(44.dp).background(SurfaceVariant, CircleShape)) }
+        }
+    }
+}
+
+@Composable
+fun SearchResultSkeleton(modifier: Modifier = Modifier) {
+    val pulse = rememberSkeletonPulse()
+    LazyColumn(modifier.fillMaxSize(), contentPadding = gridPadding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(6) {
+            Row(Modifier.fillMaxWidth().graphicsLayer { alpha = pulse }, verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(58.dp, 78.dp).background(SurfaceVariant, posterShape))
+                Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Box(Modifier.fillMaxWidth(.92f).height(16.dp).background(SurfaceVariant, RoundedCornerShape(4.dp)))
+                    Box(Modifier.fillMaxWidth(.68f).height(16.dp).background(SurfaceVariant, RoundedCornerShape(4.dp)))
+                    Box(Modifier.fillMaxWidth(.48f).height(12.dp).background(SurfaceVariant, RoundedCornerShape(4.dp)))
+                }
+            }
+        }
     }
 }

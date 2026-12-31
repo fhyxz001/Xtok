@@ -115,12 +115,13 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         val hint = when (tab) {
-            SearchScope.CURRENT -> "在 ${current.size} 个视频中搜标题、ID 或 @作者"
-            SearchScope.AUTHOR -> "搜索已收录的作者账号"
-            SearchScope.NAS -> "搜索已索引的 NAS 文件名或路径"
-            SearchScope.LOCAL -> "搜索本地视频标题、文件名"
-            SearchScope.ONLINE -> "搜索已收录的在线视频，不搜索全站"
-            else -> "搜索本机索引 · 视频、作者、文件名"
+            SearchScope.CURRENT -> if (fromDiscovery) "搜索 ${vm.discovery.source.label} 当前发现列表：标题、ID 或 @作者"
+                else "搜索当前列表：标题、ID 或 @作者"
+            SearchScope.AUTHOR -> "全局搜索 · 已收录的作者账号"
+            SearchScope.NAS -> "全局搜索 · NAS 文件名或路径"
+            SearchScope.LOCAL -> "全局搜索 · 本地视频标题、文件名"
+            SearchScope.ONLINE -> "全局搜索 · 已收录的在线视频"
+            else -> "全局搜索 · 视频、作者、文件名"
         }
         SearchHeader(query, hint, { query = it.take(120) }, back, ::save)
         SectionTabs(scopes.map { it.label }, scopes.indexOf(tab)) { tab = scopes[it] }
@@ -154,7 +155,7 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
                 }
             }
         } else if (searching || (!currentOnly && (reading || vm.localLoading))) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+            SearchResultSkeleton()
         } else if (hits.isEmpty() && authors.isEmpty()) {
             EmptyPanel(Icons.Rounded.SearchOff, "未找到结果",
                 if (currentOnly) "当前列表没有匹配的视频。" else "仅搜索已索引或可用的内容。试试其他关键词或分类。",

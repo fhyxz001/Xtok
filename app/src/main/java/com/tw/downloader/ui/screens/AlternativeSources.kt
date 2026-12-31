@@ -36,7 +36,7 @@ internal fun SourcePickerTitle(session: DiscoverySession, modifier: Modifier = M
         Row(
             Modifier.clip(RoundedCornerShape(10.dp))
                 .clickable { expanded = true }
-                .heightIn(min = 40.dp)
+                .heightIn(min = 48.dp)
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -139,7 +139,7 @@ internal fun AlternativeSources(
         ) {
             SourcePickerTitle(session, Modifier.weight(1f))
             if (session.accepted) {
-                ToolButton(AppIcons.Search, "搜索当前列表或本机索引", action = onSearch)
+                ToolButton(AppIcons.Search, "搜索当前来源列表", action = onSearch)
                 val busy = when (source) {
                     DiscoverySource.TWI_IDOL -> session.idolLoading
                     DiscoverySource.TWI_CLIP -> session.loading
@@ -342,6 +342,7 @@ private fun ColumnScope.ClipRanking(
                             badge = status,
                             onMore = { menu = clip },
                             progress = vm.playbackHistory.find(video)?.progress ?: 0f,
+                            modifier = Modifier.animateItem(),
                         )
                     }
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -462,6 +463,7 @@ private fun ColumnScope.SimpleMediaFeed(
                             badge = status.orEmpty(),
                             onMore = null,
                             progress = vm.playbackHistory.find(video)?.progress ?: 0f,
+                            modifier = Modifier.animateItem(),
                         )
                     }
                     item(span = { GridItemSpan(maxLineSpan) }) {

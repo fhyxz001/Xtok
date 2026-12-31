@@ -578,8 +578,7 @@ internal fun PlayerScreen(
             val active = page == index
             val ready = active && load.firstFrame
             Box(Modifier.fillMaxSize()
-                .playerGestures(active && prepared && !inputLocked, activity, exoPlayer, prefs, transform,
-                    homeFeed = home != null && !landscape && !clean) { boosting }
+                .playerGestures(active && prepared && !inputLocked, activity, exoPlayer, prefs, transform) { boosting }
                 .pointerInput(video.src, active, inputLocked) {
                     if (inputLocked || !active) return@pointerInput
                     detectTapGestures(
@@ -595,8 +594,20 @@ internal fun PlayerScreen(
                         },
                     )
                 }, contentAlignment = Alignment.Center) {
-                PlaybackPoster(video.poster, video.posterTitle(), Modifier.matchParentSize(),
-                    visible = !ready, contentScale = ContentScale.Fit)
+                val coverScale = when (fit) {
+                    VideoFit.FIT -> ContentScale.Fit
+                    VideoFit.CROP -> ContentScale.Crop
+                    else -> ContentScale.FillBounds
+                }
+                val coverFrame = when (fit) {
+                    VideoFit.WIDE -> Modifier.aspectRatio(16f / 9f)
+                    VideoFit.CLASSIC -> Modifier.aspectRatio(4f / 3f)
+                    else -> Modifier.fillMaxSize()
+                }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    PlaybackPoster(video.poster, video.posterTitle(), coverFrame,
+                        visible = !ready, contentScale = coverScale)
+                }
             }
         }
         if (openingCover != null && !inPip) {
@@ -664,39 +675,40 @@ internal fun PlayerScreen(
         }
     }
     val close = { panel = null }
+    fun enterPip() {
+        panel = null
+        display = null
+        requested = true
+        scope.launch {
+            withFrameNanos { }
+            if (activity?.enterVideoPip(exoPlayer) != true) vm.showToast("无法进入画中画，请检查系统权限")
+        }
+    }
+    fun openCast() {
+        if (activity == null || (activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+            vm.showToast("屏幕保护已启用或投屏不可用")
+        } else panel = PlayerPanel.CAST
+    }
     when (panel) {
         PlayerPanel.QUEUE -> QueueSheet(videos, page, close) { index ->
             panel = null
             if (index != page) scope.launch { pager.scrollToPage(index) }
         }
         PlayerPanel.SPEED -> SpeedSheet(vm, close)
-        PlayerPanel.OPTIONS -> PlaybackOptionsSheet(vm, landscape, mode, { playShuffled = false }, close)
+        PlayerPanel.OPTIONS -> PlaybackOptionsSheet(vm, landscape, mode, { playShuffled = false }, close,
+            onPip = ::enterPip, onCast = ::openCast, onClear = { panel = null; clean = true })
         PlayerPanel.MARKS -> TimeMarkSheet(vm, entry, exoPlayer, close)
         PlayerPanel.CAST -> if (activity != null) CastSheet(activity, cast, { display = it; close() }, close, vm::showToast)
-        PlayerPanel.MORE -> MoreSheet(entry, vm, mode, close,
+        PlayerPanel.MORE -> MoreSheet(entry, vm, mode, landscape, close,
             onMarks = { panel = PlayerPanel.MARKS },
-            onSpeed = { panel = PlayerPanel.SPEED },
-            onPip = {
-                panel = null
-                display = null
-                requested = true
-                scope.launch {
-                    withFrameNanos { }
-                    if (activity?.enterVideoPip(exoPlayer) != true) vm.showToast("无法进入画中画，请检查系统权限")
-                }
-            },
-            onCast = {
-                if (activity == null || (activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0) {
-                    vm.showToast("屏幕保护已启用或投屏不可用")
-                } else panel = PlayerPanel.CAST
-            },
             onOptions = { panel = PlayerPanel.OPTIONS },
+            onRotate = ::rotate,
             usingLocal = playingDownload,
             switchSource = if (entry.isLocal || entry.isNas || (!playingDownload && !vm.isDownloaded(entry.id, entry.urlCd))) null else ({
                 request = PlaybackRequest(onlineOnly = playingDownload, positionMs = exoPlayer.currentPosition,
                     committedAt = SystemClock.elapsedRealtime())
                 panel = null
-            }), onClear = { panel = null; clean = true },
+            }),
             onCapture = { vm.captureLocalCover(entry.id, entry.src, exoPlayer.currentPosition); panel = null },
             onDelete = { panel = PlayerPanel.DELETE },
             onSkip = {

@@ -1,17 +1,13 @@
 package com.tw.downloader.ui.screens
 
-import androidx.compose.foundation.border
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import com.tw.downloader.viewmodel.DownloadTab
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -27,10 +23,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.tw.downloader.data.model.*
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
@@ -42,7 +38,7 @@ private enum class LibraryTab(val label: String) {
 }
 
 @Composable
-fun ManagerScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onAuthor: (String) -> Unit,
+fun ManagerScreen(vm: WaterfallViewModel, onAuthor: (String) -> Unit,
                   onSettings: () -> Unit, onPlay: (VideoEntry, List<VideoEntry>) -> Unit) {
     var selected by rememberSaveable { mutableStateOf(LibraryTab.LIKES) }
     val pages = rememberSaveableStateHolder()
@@ -53,57 +49,15 @@ fun ManagerScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onAuthor: (Strin
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } })
     LaunchedEffect(Unit) { vm.refreshHistoryState() }
     TabPage {
-        ProfileHeader(vm, onSearch, onSettings) { selected = it }
+        PageHeader("我的") {
+            ToolButton(AppIcons.Settings, "打开设置", action = onSettings)
+        }
         SectionTabs(LibraryTab.entries.map { it.label }, selected.ordinal) { selected = LibraryTab.entries[it] }
         HorizontalDivider(color = Border)
         pages.SaveableStateProvider(selected.name) {
             Column(Modifier.fillMaxWidth().weight(1f)) {
                 ProfileTab(selected, vm, { confirmClear = true }, onPlay, onAuthor)
             }
-        }
-    }
-}
-
-@Composable
-private fun ProfileHeader(vm: WaterfallViewModel, search: () -> Unit, settings: () -> Unit,
-                          select: (LibraryTab) -> Unit) {
-    val compact = LocalConfiguration.current.screenHeightDp < 540
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(start = pageGutter, end = 6.dp, top = if (compact) 0.dp else 18.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(if (compact) 40.dp else 64.dp)
-                    .clip(CircleShape)
-                    .background(Surface)
-                    .border(1.5.dp, BorderStrong, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    AppIcons.Profile,
-                    null,
-                    tint = TextPrimary,
-                    modifier = Modifier.size(if (compact) 22.dp else 32.dp),
-                )
-            }
-            Column(Modifier.weight(1f).padding(start = 13.dp)) {
-                Text("我的主页", color = TextPrimary, style = MaterialTheme.typography.headlineLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!compact) Text(if (vm.playbackHistory.incognito) "无痕模式" else "Xtok · 本机资料",
-                    color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-            }
-            ToolButton(AppIcons.Search, "全局搜索", action = search)
-            ToolButton(AppIcons.Menu, "打开设置", action = settings)
-        }
-        if (!compact) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp)) {
-            @Composable fun RowScope.stat(title: String, count: Int, action: () -> Unit) {
-                Column(Modifier.weight(1f).clickable(onClick = action).padding(vertical = 5.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(count.toString(), fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                    Text(title, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                }
-            }
-            stat("喜欢", vm.likes.count) { select(LibraryTab.LIKES) }
-            stat("关注", vm.follows.size) { select(LibraryTab.AUTHORS) }
-            stat("已下载", vm.historyStats.downloaded) { vm.showDownloads(DownloadTab.COMPLETED) }
         }
     }
 }
@@ -153,7 +107,7 @@ private fun ProfileTab(tab: LibraryTab, vm: WaterfallViewModel, clear: () -> Uni
                     horizontalArrangement = gap, verticalArrangement = gap, modifier = Modifier.fillMaxSize()) {
                     items(videos, key = { it.likeKey }) { video ->
                         val record = vm.playbackHistory.find(video)
-                        Box(Modifier.fillMaxWidth().aspectRatio(.75f).clickable(
+                        Box(Modifier.animateItem().fillMaxWidth().aspectRatio(.75f).clickable(
                             onClickLabel = "播放 ${video.title.ifBlank { video.id }}") { onPlay(video, videos) }) {
                             VideoPoster(video.poster, Modifier.matchParentSize())
                             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(56.dp)
@@ -223,7 +177,15 @@ internal fun HistoryRecords(vm: WaterfallViewModel, status: String) {
             if (ignored) "在视频菜单中标记不感兴趣后，可在这里恢复。" else "已删除的下载只保留记录，不包含视频文件。")
     } else LazyColumn(contentPadding = gridPadding) {
         items(records, key = { it.id }) { record ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.animateItem().fillMaxWidth().clip(posterShape).clickable(role = Role.Button, onClickLabel = when {
+                ignored -> "恢复视频"
+                FormatUtils.safeHttpUrl(record.tweetUrl) != null -> "打开原帖"
+                else -> "移除下载记录"
+            }) {
+                if (ignored) vm.restoreIgnored(record)
+                else if (FormatUtils.safeHttpUrl(record.tweetUrl) != null) openExternalUrl(context, record.tweetUrl)
+                else pending = record
+            }.heightIn(min = 56.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 VideoPoster(record.thumbnail, Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)))
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                     Text(record.title.ifBlank { record.id }, style = MaterialTheme.typography.titleSmall,
@@ -269,11 +231,13 @@ private fun Authors(vm: WaterfallViewModel, onAuthor: ((String) -> Unit)?) {
     if (authors.isEmpty()) EmptyPanel(Icons.Rounded.PeopleOutline, if (following) "还没有关注作者" else "没有屏蔽的作者", "也可以在播放页的更多菜单中管理作者。")
     else LazyColumn(contentPadding = gridPadding) {
         items(authors, key = { it.handle }) { author ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).then(
+                if (onAuthor != null) Modifier.clickable(role = Role.Button, onClickLabel = "查看本机收录的视频") {
+                    onAuthor(author.handle)
+                } else Modifier
+            ), verticalAlignment = Alignment.CenterVertically) {
                 Text("@${author.displayHandle}", color = TextPrimary, modifier = Modifier.weight(1f)
-                    .then(if (onAuthor != null) Modifier.clickable(onClickLabel = "查看本机收录的视频") {
-                        onAuthor(author.handle)
-                    } else Modifier).padding(vertical = 14.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    .padding(vertical = 14.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 ToolButton(Icons.AutoMirrored.Rounded.OpenInNew, "打开作者主页", TextSecondary) {
                     openExternalUrl(context, "https://x.com/${author.displayHandle}")
                 }

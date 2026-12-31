@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Activity
 import android.os.SystemClock
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,29 +19,19 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.TextButton
-import com.tw.downloader.ui.components.AppIcons
 import com.tw.downloader.ui.components.barHeight
 import com.tw.downloader.viewmodel.DownloadTab
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
-import com.tw.downloader.ui.components.ActionRow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -68,8 +57,6 @@ import com.tw.downloader.ui.components.LocalDiscoveryCover
 import com.tw.downloader.ui.components.PreviewHost
 import com.tw.downloader.ui.screens.*
 import com.tw.downloader.ui.theme.Background
-import com.tw.downloader.ui.theme.BackgroundElevated
-import com.tw.downloader.ui.theme.TextPrimary
 import com.tw.downloader.viewmodel.LocalFilter
 import com.tw.downloader.viewmodel.NasViewModel
 import com.tw.downloader.viewmodel.PlaybackQueue
@@ -245,7 +232,6 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
     LaunchedEffect(vm, lifecycle, nasTasksVisible) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.watchNasDownloadCompletions(refresh = !nasTasksVisible) }
     }
-    var drawerOpen by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
     fun switchTab(tab: MainTab) {
         if (tab.route == navController.currentDestination?.route) return
@@ -342,8 +328,8 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                 },
             ) {
                 composable(Routes.HOME) {
-                    HomeScreen(vm, active = currentRoute == Routes.HOME && !drawerOpen,
-                        onMenu = { drawerOpen = true }, onSearch = ::search,
+                    HomeScreen(vm, active = currentRoute == Routes.HOME,
+                        onRefresh = { vm.home.refresh() }, onSearch = ::search,
                         onDiscover = { switchTab(MainTab.DISCOVER) },
                         fullscreen = fullscreen, setFullscreen = { fullscreen = it })
                 }
@@ -416,6 +402,8 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                         initialCommittedAt = session.committedAt,
                         poster = { entry -> nasVm.videoEntry(entry)?.poster.orEmpty() },
                         offlineUri = { entry -> nasVm.videoEntry(entry)?.let { nasVm.media.offlineUri(it) } },
+                        likes = vm.likes,
+                        videoEntry = { entry -> nasVm.videoEntry(entry) },
                         onClose = { if (navController.currentDestination?.route == Routes.NAS_SHORT) back() })
                 }
 
@@ -448,7 +436,7 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
 
                 composable(Routes.MANAGER) {
                     ManagerScreen(
-                        vm = vm, onSearch = ::search, onAuthor = ::authorVideos,
+                        vm = vm, onAuthor = ::authorVideos,
                         onSettings = { navController.navigate(Routes.SETTINGS) },
                         onPlay = ::playSaved,
                     )
@@ -651,68 +639,5 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
             ) { Text(notice.message) }
         }
 
-        val dismissDrawer = { drawerOpen = false }
-        BackHandler(enabled = drawerOpen) { dismissDrawer() }
-        AnimatedVisibility(
-            visible = drawerOpen,
-            enter = fadeIn(tween(220)),
-            exit = fadeOut(tween(180)),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = dismissDrawer,
-                    ),
-            )
-        }
-        AnimatedVisibility(
-            visible = drawerOpen,
-            modifier = Modifier.align(Alignment.CenterStart),
-            enter = slideInHorizontally(
-                initialOffsetX = { -it },
-                animationSpec = tween(260, easing = AppEaseOut),
-            ),
-            exit = slideOutHorizontally(
-                targetOffsetX = { -it },
-                animationSpec = tween(220),
-            ),
-        ) {
-            Column(
-                Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(0.76f)
-                    .widthIn(max = 320.dp)
-                    .background(BackgroundElevated, RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp))
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 16.dp),
-            ) {
-                Text(
-                    "我的菜单",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                )
-                HorizontalDivider(color = TextPrimary.copy(alpha = 0.08f), modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-                ActionRow(AppIcons.Refresh, "换一批视频", detail = "刷新当前频道") {
-                    dismissDrawer(); vm.home.refresh()
-                }
-                ActionRow(AppIcons.Filter, "内容偏好") { dismissDrawer(); navController.navigate(Routes.PREFERENCES) }
-                ActionRow(AppIcons.Download, "下载中心") { dismissDrawer(); selectTab(MainTab.DOWNLOADS) }
-                ActionRow(Icons.Rounded.Dns, "NAS 文件") { dismissDrawer(); nas() }
-                HorizontalDivider(color = TextPrimary.copy(alpha = 0.08f), modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-                ActionRow(AppIcons.Settings, "设置") { dismissDrawer(); navController.navigate(Routes.SETTINGS) }
-            }
-        }
     }
 }

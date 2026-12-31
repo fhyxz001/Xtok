@@ -85,7 +85,7 @@ internal fun PlayerControls(
             }
         }
         if (!landscape) {
-            ShortVideoControls(player, entry, vm, onPanel, onRotate, onLike)
+            ShortVideoControls(player, entry, vm, onPanel, onLike)
             return@Box
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -191,9 +191,8 @@ internal fun SpeedSheet(vm: WaterfallViewModel, close: () -> Unit) {
 }
 
 @Composable
-internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode, onClose: () -> Unit, onClear: () -> Unit,
-                       onMarks: () -> Unit, onSpeed: () -> Unit, onPip: () -> Unit, onCast: () -> Unit,
-                       onOptions: () -> Unit, usingLocal: Boolean, switchSource: (() -> Unit)?,
+internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode, landscape: Boolean, onClose: () -> Unit,
+                       onMarks: () -> Unit, onOptions: () -> Unit, onRotate: () -> Unit, usingLocal: Boolean, switchSource: (() -> Unit)?,
                        onCapture: () -> Unit, onDelete: () -> Unit, onSkip: () -> Unit) {
     val context = LocalContext.current
     val item = if (entry.isLocal || entry.isNas) null else vm.findOnline(entry)
@@ -209,12 +208,9 @@ internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode
         if (item != null && !item.downloaded) ActionRow(Icons.Rounded.VisibilityOff, if (item.ignored) "恢复显示" else "不感兴趣") {
             vm.toggleIgnore(item); onClose(); if (!item.ignored) onSkip()
         }
-        ActionRow(Icons.Rounded.Speed, "播放速度", detail = vm.playerPrefs.playbackRate.rateLabel(), onClick = onSpeed)
         ActionRow(AppIcons.Bookmark, "视频书签", detail = "${vm.library.state.marks[entry.likeKey].orEmpty().size} 个", onClick = onMarks)
-        ActionRow(Icons.Rounded.PictureInPictureAlt, "画中画", onClick = onPip)
-        ActionRow(Icons.Rounded.Cast, "投屏", onClick = onCast)
-        ActionRow(Icons.Rounded.CropFree, "清屏", detail = "轻点画面恢复", onClick = onClear)
-        ActionRow(AppIcons.Filter, "播放方式、画面和手势", detail = mode.label, onClick = onOptions)
+        ActionRow(AppIcons.Filter, "播放设置", detail = mode.label, onClick = onOptions)
+        ActionRow(AppIcons.Fullscreen, if (landscape) "退出横屏" else "横屏观看") { onClose(); onRotate() }
         if (switchSource != null) ActionRow(Icons.Rounded.SwapHoriz, "播放来源",
             detail = if (usingLocal) "本地 · 切换在线" else "在线 · 切换本地", onClick = switchSource)
         if (entry.tweetAccount.isNotBlank()) {
@@ -243,15 +239,14 @@ internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode
             ActionRow(Icons.Rounded.PhotoCamera, "将当前画面设为封面", onClick = onCapture)
             ActionRow(Icons.Rounded.DeleteOutline, "删除本地文件", Error, onClick = onDelete)
         }
-        Text("上下滑切换视频，双击喜欢。竖屏长按中间打开菜单，长按两侧 ${vm.playerPrefs.holdSpeed.rateLabel()} 播放。点击首页顶部标签切换频道，拖动底部进度条定位。", style = MaterialTheme.typography.bodySmall,
-            color = TextTertiary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlaybackOptionsSheet(vm: WaterfallViewModel, landscape: Boolean, currentMode: PlayMode = vm.playerPrefs.mode,
-                                  onModeChosen: () -> Unit = {}, close: () -> Unit) {
+                                  onModeChosen: () -> Unit = {}, close: () -> Unit,
+                                  onPip: (() -> Unit)? = null, onCast: (() -> Unit)? = null, onClear: (() -> Unit)? = null) {
     val prefs = vm.playerPrefs
     var wide by remember { mutableStateOf(landscape) }
     ActionSheet("播放设置", close) {
@@ -259,6 +254,13 @@ internal fun PlaybackOptionsSheet(vm: WaterfallViewModel, landscape: Boolean, cu
             Text(label, style = MaterialTheme.typography.bodyMedium, color = TextSecondary,
                 modifier = Modifier.padding(start = 20.dp, top = 12.dp))
             FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), content = content)
+        }
+        choices("播放速度") {
+            PLAYBACK_SPEEDS.forEach { speed ->
+                FilterChipPill(if (speed == 1f) "1×" else speed.rateLabel(), speed == prefs.playbackRate) {
+                    vm.setPlayerRate(speed)
+                }
+            }
         }
         choices("播放方式") {
             PlayMode.entries.forEach { mode ->
@@ -276,11 +278,12 @@ internal fun PlaybackOptionsSheet(vm: WaterfallViewModel, landscape: Boolean, cu
                 }
             }
         }
-        choices("播放手势 · 首页竖屏仅上下滑换视频") {
-            FilterChipPill("横滑进度", prefs.seekGesture) { vm.updatePlayerPrefs(prefs.copy(seekGesture = !prefs.seekGesture)) }
-            FilterChipPill("左侧亮度", prefs.brightnessGesture) { vm.updatePlayerPrefs(prefs.copy(brightnessGesture = !prefs.brightnessGesture)) }
-            FilterChipPill("右侧音量", prefs.volumeGesture) { vm.updatePlayerPrefs(prefs.copy(volumeGesture = !prefs.volumeGesture)) }
-            FilterChipPill("双指缩放", prefs.zoomGesture) { vm.updatePlayerPrefs(prefs.copy(zoomGesture = !prefs.zoomGesture)) }
+        if (onPip != null || onCast != null || onClear != null) {
+            Text("更多操作", style = MaterialTheme.typography.bodyMedium, color = TextSecondary,
+                modifier = Modifier.padding(start = 20.dp, top = 14.dp))
+            if (onPip != null) ActionRow(Icons.Rounded.PictureInPictureAlt, "画中画", onClick = onPip)
+            if (onCast != null) ActionRow(Icons.Rounded.Cast, "投屏", onClick = onCast)
+            if (onClear != null) ActionRow(Icons.Rounded.CropFree, "清屏", detail = "轻点画面恢复", onClick = onClear)
         }
     }
 }

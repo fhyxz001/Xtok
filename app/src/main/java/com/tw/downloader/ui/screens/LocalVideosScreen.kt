@@ -38,7 +38,8 @@ import com.tw.downloader.viewmodel.LocalFilter
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocalVideosScreen(vm: WaterfallViewModel,
-                      onNas: () -> Unit, onDuplicates: () -> Unit, onNavigateToPlayer: (List<LocalMediaItem>, Int) -> Unit) {
+                      onNas: () -> Unit, onDuplicates: () -> Unit, onPushToNas: (List<LocalMediaItem>) -> Unit,
+                      onNavigateToPlayer: (List<LocalMediaItem>, Int) -> Unit) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val grid = rememberLazyGridState()
@@ -46,6 +47,7 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
     val totalSize = remember(items) { FormatUtils.fmtFileSize(items.sumOf { it.sizeBytes.coerceAtLeast(0L) }) }
     val summary = "${items.size} 个" + if (totalSize.isBlank()) "" else " · $totalSize"
     val selecting = vm.localSelectMode
+    val selectedItems = if (selecting) items.filter { it.uri in vm.localSelectedUris } else emptyList()
     var searching by rememberSaveable { mutableStateOf(vm.localSearchQuery.isNotBlank()) }
     var folders by remember { mutableStateOf(false) }
     if (folders) FolderSheet(vm, downloadSettings = false) { folders = false }
@@ -136,7 +138,10 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
     Box(Modifier.fillMaxSize()) {
         TabPage {
             when {
-                selecting -> PageHeader("选择视频", "共 ${items.size} 个")
+                selecting -> PageHeader("选择视频", "共 ${items.size} 个") {
+                    ToolButton(Icons.Rounded.DeleteOutline, if (vm.deleting) "删除中" else "删除选中视频", Error,
+                        enabled = !vm.deleting && selectedItems.isNotEmpty()) { deletion = selectedItems }
+                }
                 searching -> SearchHeader(vm.localSearchQuery, "搜索文件名、标题或 @作者", vm::updateLocalSearch, ::closeSearch)
                 else -> PageHeader("本地", summary) {
                     ToolButton(Icons.Rounded.Search, "搜索本地视频") { searching = true }
@@ -158,7 +163,7 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
                     }
                 }
                 SectionTabs(LocalFilter.entries.map { it.label }, vm.localFilter.ordinal) { vm.filterLocal(LocalFilter.entries[it]) }
-                if (vm.unavailableFolders.isNotEmpty()) TextButton(onClick = { folders = true }) { Text("有文件夹无法访问，请重新授权", color = Amber) }
+                if (vm.unavailableFolders.isNotEmpty()) TextButton(onClick = { folders = true }) { Text("有文件夹无法访问，请重新授权", color = Error) }
             }
             if (!hasAccess && !selecting && items.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
@@ -174,6 +179,7 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
                         Icons.Rounded.SearchOff, "没有匹配的视频", when (vm.localFilter) {
                             LocalFilter.UNFINISHED -> "这里显示最近播放中还可续播的本地视频。"
                             LocalFilter.LIKED -> "点视频上的爱心后，可在这里找到喜欢的本地视频。"
+                            LocalFilter.DOWNLOADED -> "本应用下载完成且仍可读取的视频会显示在这里。"
                             LocalFilter.RECENT -> "当前范围没有最近 7 天更新的文件。"
                             else -> "试试其他文件夹或关键词。"
                         }, "查看全部视频", {
@@ -198,11 +204,9 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
             }
         }
         if (selecting) Box(Modifier.align(Alignment.BottomCenter)) {
-            SelectionBar(vm.localSelectedUris.size, items.isNotEmpty() && items.all { it.uri in vm.localSelectedUris },
-                if (vm.deleting) "删除中" else "删除", vm::clearLocalSelection, vm::toggleLocalSelectAll,
-                destructive = true, enabled = !vm.deleting && vm.localSelectedUris.isNotEmpty()) {
-                deletion = items.filter { it.uri in vm.localSelectedUris }
-            }
+            SelectionBar(selectedItems.size, items.isNotEmpty() && selectedItems.size == items.size,
+                "推送到 NAS", vm::clearLocalSelection, vm::toggleLocalSelectAll,
+                enabled = !vm.deleting && selectedItems.isNotEmpty()) { onPushToNas(selectedItems) }
         }
     }
 }

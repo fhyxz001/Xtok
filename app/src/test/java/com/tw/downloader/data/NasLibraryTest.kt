@@ -2,6 +2,9 @@ package com.tw.downloader.data
 
 import com.tw.downloader.data.nas.*
 import com.tw.downloader.data.repository.*
+import com.tw.downloader.viewmodel.NasBatchResult
+import com.tw.downloader.viewmodel.runNasBatch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -106,6 +109,35 @@ class NasLibraryTest {
             assertEquals(requests.first().url, requests.last().url)
             assertTrue(requests.none { it.url.encodedPath.endsWith("a.mp4") })
         }
+    }
+
+    @Test fun batchUploadsEachUniqueFileAndContinuesAfterNameConflict() = runBlocking {
+        val progress = mutableListOf<Pair<Int, Int>>()
+        val result = runNasBatch(listOf("one.mp4", "one.mp4", "exists.mp4", "last.mp4"), { current, total ->
+            progress += current to total
+        }) { name ->
+            server(moveCode = if (name == "exists.mp4") 412 else 201)
+                .uploadInput(payload.inputStream(), files.newFile(), "album", name)
+        }
+        assertEquals(NasBatchResult(completed = 2, failed = 1), result)
+        assertEquals(listOf(1 to 3, 2 to 3, 3 to 3), progress)
+        val moves = requests.filter { it.method == "MOVE" }
+        assertEquals(listOf("one.mp4", "exists.mp4", "last.mp4").map { "https://nas.invalid:443/media/album/$it" },
+            moves.map { it.header("Destination") })
+        assertTrue(moves.all { it.header("Overwrite") == "F" })
+        assertTrue(requests.single { it.method == "DELETE" }.url.encodedPath.endsWith(".part"))
+    }
+
+    @Test fun batchCancellationDoesNotAttemptRemainingFiles() = runBlocking {
+        val attempted = mutableListOf<Int>()
+        val failure = runCatching {
+            runNasBatch(listOf(1, 2, 3), { _, _ -> }) {
+                attempted += it
+                if (it == 2) throw CancellationException("stop")
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is CancellationException)
+        assertEquals(listOf(1, 2), attempted)
     }
 
     @Test fun rejectTruncatedDownloads() = runBlocking {

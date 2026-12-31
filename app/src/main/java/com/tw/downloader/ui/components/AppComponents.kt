@@ -10,10 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -36,55 +34,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.font.FontWeight
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
 
-internal val barHeight = 54.dp
 val pageGutter = 16.dp
-
-enum class MainTab(val route: String, val label: String) {
-    HOME("home", "首页"), DISCOVER("waterfall", "发现"),
-    DOWNLOADS("downloads", "下载"), LOCAL("local", "本地"), MANAGER("manager", "我"),
-}
-
-@Composable
-fun AppBottomBar(currentRoute: String, downloadProgress: Int?, failures: Int, onSelect: (MainTab) -> Unit) {
-    val immersive = currentRoute == MainTab.HOME.route
-    val ink = if (immersive) PureWhite else TextPrimary
-    Row(Modifier.fillMaxWidth().background(if (immersive) Color.Black else BottomBarBg).navigationBarsPadding()
-        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-        .height(barHeight).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-        MainTab.entries.forEach { tab ->
-            val selected = currentRoute == tab.route || (currentRoute == "nas" && tab == MainTab.LOCAL)
-            val color by animateColorAsState(if (selected) ink else ink.copy(.68f), label = "navigation")
-            Box(Modifier.weight(1f).fillMaxHeight().selectable(selected, role = Role.Tab) { onSelect(tab) }, Alignment.Center) {
-                if (tab == MainTab.DOWNLOADS) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        BadgedBox(badge = {
-                            if (failures > 0) Badge(containerColor = Heart, contentColor = PureWhite) {
-                                Text(if (failures > 99) "99+" else failures.toString())
-                            }
-                        }) {
-                            Box(Modifier.size(25.dp), contentAlignment = Alignment.Center) {
-                                if (downloadProgress != null) CircularProgressIndicator(
-                                    progress = { downloadProgress / 100f }, modifier = Modifier.fillMaxSize(),
-                                    strokeWidth = 2.dp, color = if (immersive) Cyan else Accent, trackColor = color.copy(.22f))
-                                Icon(Icons.Rounded.FileDownload, null, tint = color,
-                                    modifier = Modifier.size(if (downloadProgress == null) 24.dp else 18.dp))
-                            }
-                        }
-                        Text(if (downloadProgress == null) tab.label else "下载 $downloadProgress%", color = color,
-                            fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
-                    }
-                } else Text(tab.label, color = color, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    fontSize = 16.sp, maxLines = 1)
-            }
-        }
-    }
-}
 
 /** Reserve the actual system insets and one app bar, not a hard-coded device-specific grid footer. */
 @Composable
@@ -123,7 +76,7 @@ fun SearchHeader(query: String, hint: String, onChange: (String) -> Unit, onClos
     LaunchedEffect(Unit) { if (query.isEmpty()) focus.requestFocus() }
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = pageGutter, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
-            Modifier.weight(1f).clip(CircleShape).background(Surface).padding(start = 14.dp),
+            Modifier.weight(1f).clip(MaterialTheme.shapes.small).background(SurfaceVariant).padding(start = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Rounded.Search, null, tint = TextSecondary, modifier = Modifier.size(21.dp))
@@ -148,13 +101,15 @@ fun SearchHeader(query: String, hint: String, onChange: (String) -> Unit, onClos
 
 @Composable
 fun FilterChipPill(label: String, active: Boolean, onClick: () -> Unit) {
-    val tint by animateColorAsState(if (active) Accent else TextSecondary, label = "filter")
+    val tint by animateColorAsState(if (active) Background else TextSecondary, label = "filter text")
+    val fill by animateColorAsState(if (active) TextPrimary else Surface, label = "filter fill")
+    val shape = MaterialTheme.shapes.small
     Box(
-        Modifier.heightIn(min = 44.dp).clip(CircleShape).selectable(active, role = Role.Tab, onClick = onClick),
+        Modifier.heightIn(min = 44.dp).clip(shape).selectable(active, role = Role.Tab, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = tint, style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.background(if (active) Accent.copy(.14f) else Surface, CircleShape)
+            modifier = Modifier.background(fill, shape)
                 .padding(horizontal = 14.dp, vertical = 7.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -184,8 +139,8 @@ fun EmptyPanel(icon: ImageVector, title: String, detail: String, actionLabel: St
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(76.dp).background(Accent.copy(.09f), CircleShape), Alignment.Center) {
-            Icon(icon, null, tint = Accent, modifier = Modifier.size(34.dp))
+        Box(Modifier.size(76.dp).background(Fill, CircleShape), Alignment.Center) {
+            Icon(icon, null, tint = TextSecondary, modifier = Modifier.size(34.dp))
         }
         Spacer(Modifier.height(18.dp))
         Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary, textAlign = TextAlign.Center)
@@ -226,7 +181,7 @@ internal fun SettingSwitch(icon: ImageVector, label: String, checked: Boolean, d
 @Composable
 internal fun SettingsGroup(title: String, body: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().background(Surface, posterShape).padding(vertical = 4.dp)) {
-        Text(title, style = MaterialTheme.typography.labelLarge, color = Accent,
+        Text(title, style = MaterialTheme.typography.labelLarge, color = TextSecondary,
             modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 4.dp))
         body()
     }

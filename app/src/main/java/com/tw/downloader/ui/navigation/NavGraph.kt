@@ -61,6 +61,7 @@ import com.tw.downloader.ui.screens.*
 import com.tw.downloader.ui.theme.Background
 import com.tw.downloader.ui.theme.BackgroundElevated
 import com.tw.downloader.ui.theme.TextPrimary
+import com.tw.downloader.viewmodel.LocalFilter
 import com.tw.downloader.viewmodel.NasViewModel
 import com.tw.downloader.viewmodel.PlaybackQueue
 import com.tw.downloader.viewmodel.WaterfallViewModel
@@ -76,6 +77,7 @@ object Routes {
     const val LOCAL = "local"
     const val NAS = "nas"
     const val NAS_EDIT = "nas_edit"
+    const val NAS_UPLOAD = "nas_upload"
     const val MANAGER = "manager"
     const val PLAYER = "player"
     const val SETTINGS = "settings"
@@ -98,6 +100,7 @@ fun TwNavGraph(navController: NavHostController) {
     var queue by remember { mutableStateOf<PlaybackQueue?>(null) }
     var editingScheme by remember { mutableStateOf<ProxyScheme?>(null) }
     var editingConnection by remember { mutableStateOf<NasConnection?>(null) }
+    var nasUpload by remember { mutableStateOf(emptyList<LocalMediaItem>()) }
 
     fun openPlayer(next: PlaybackQueue) {
         if (navController.currentDestination?.route == Routes.PLAYER) return
@@ -226,11 +229,16 @@ fun TwNavGraph(navController: NavHostController) {
         }
     }
     fun nas() { if (currentRoute != Routes.NAS) navController.navigate(Routes.NAS) }
+    fun editNas(connection: NasConnection?) {
+        editingConnection = connection
+        nasVm.resetSaveError()
+        navController.navigate(Routes.NAS_EDIT)
+    }
     LaunchedEffect(vm.openDownloads) {
         if (!vm.openDownloads) return@LaunchedEffect
         vm.openDownloads = false
         // Do not save a transient player or search screen as a tab's return destination.
-        while (navController.currentDestination?.route in setOf(Routes.PLAYER, Routes.SEARCH, Routes.DUPLICATES)) {
+        while (navController.currentDestination?.route in setOf(Routes.PLAYER, Routes.SEARCH, Routes.DUPLICATES, Routes.NAS_UPLOAD)) {
             if (!navController.popBackStack()) break
         }
         switchTab(MainTab.DOWNLOADS)
@@ -304,6 +312,10 @@ fun TwNavGraph(navController: NavHostController) {
                     LocalVideosScreen(
                         vm = vm,
                         onNas = ::nas, onDuplicates = { navController.navigate(Routes.DUPLICATES) },
+                        onPushToNas = { items ->
+                            nasUpload = items
+                            navController.navigate(Routes.NAS_UPLOAD) { launchSingleTop = true }
+                        },
                         onNavigateToPlayer = { localList, index ->
                             openPlayer(PlaybackQueue.Local(localList.map { it.uri }, index))
                         },
@@ -321,22 +333,34 @@ fun TwNavGraph(navController: NavHostController) {
                         likes = vm.likes,
                         history = vm.playbackHistory,
                         resumePolicy = vm.playerPrefs.resumePolicy,
-                        onAddConnection = {
-                            editingConnection = null
-                            nasVm.resetSaveError()
-                            navController.navigate(Routes.NAS_EDIT)
-                        },
-                        onEditConnection = { conn ->
-                            editingConnection = conn
-                            nasVm.resetSaveError()
-                            navController.navigate(Routes.NAS_EDIT)
-                        },
+                        onAddConnection = { editNas(null) },
+                        onEditConnection = ::editNas,
                         onSave = { save -> if (vm.folders.destination.isBlank()) vm.withStorageAccess(save) else save() },
                         onPublished = vm::loadLocalVideos,
                         onPlay = { videos, index, shuffle ->
                             openPlayer(PlaybackQueue.Nas(videos, nasVm.selectedConnectionId, index, shuffle))
                         },
                     )
+                }
+
+                composable(
+                    Routes.NAS_UPLOAD,
+                    enterTransition = { pushEnter },
+                    exitTransition = { pushExit },
+                    popEnterTransition = { popEnter },
+                    popExitTransition = { popExit },
+                ) {
+                    NasUploadScreen(nasVm, nasUpload, onBack = {
+                        nasUpload = emptyList()
+                        back()
+                    }, onAddConnection = { editNas(null) }, onEditConnection = ::editNas, onStarted = {
+                        nasUpload = emptyList()
+                        vm.clearLocalSelection()
+                        navController.navigate(Routes.NAS) {
+                            popUpTo(Routes.NAS_UPLOAD) { inclusive = true }
+                            launchSingleTop = true
+                        }
+                    })
                 }
 
                 composable(
@@ -373,8 +397,12 @@ fun TwNavGraph(navController: NavHostController) {
 
                 composable(Routes.DOWNLOADS, enterTransition = { tabEnter }, exitTransition = { tabExit },
                     popEnterTransition = { tabEnter }) {
-                        DownloadScreen(vm, ::playFile, { video -> openPlayer(PlaybackQueue.Saved(listOf(video), 0)) })
+                    DownloadScreen(vm, ::playFile, { video -> openPlayer(PlaybackQueue.Saved(listOf(video), 0)) }) {
+                        vm.filterFolder(null)
+                        vm.filterLocal(LocalFilter.DOWNLOADED)
+                        switchTab(MainTab.LOCAL)
                     }
+                }
                 composable(Routes.DUPLICATES) { DuplicatesScreen(vm, ::back, ::playFile) }
                 composable(Routes.PREFERENCES) { ContentPreferences(vm, ::back) }
                 composable(Routes.SEARCH) {

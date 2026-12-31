@@ -130,7 +130,7 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
                     val detail = if (currentOnly) "只搜索 ${vm.discovery.source.label} 当前已加载的 ${current.size} 个视频。切换到「全部」可搜索本机索引。"
                         else "仅搜索已收录的内容，不进行远程全站搜索。用空格组合多个关键词。"
                     Text(detail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                    if (indexError) Text("在线索引暂时无法读取", color = Amber)
+                    if (indexError) Text("在线索引暂时无法读取", color = Error)
                     if (!currentOnly && indexed.isNotEmpty()) TextButton(onClick = {
                         scope.launch {
                             try {

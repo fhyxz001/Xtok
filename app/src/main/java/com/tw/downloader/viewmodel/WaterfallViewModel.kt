@@ -49,7 +49,7 @@ import okhttp3.Request
 
 internal class ActionNotice(val message: String, val label: String, val action: () -> Unit)
 internal enum class LocalFilter(val label: String) {
-    ALL("全部"), UNFINISHED("未看完"), LIKED("喜欢"), RECENT("近 7 天"), LARGE("大于 100 MB")
+    ALL("全部"), DOWNLOADED("已下载"), UNFINISHED("未看完"), LIKED("喜欢"), RECENT("近 7 天"), LARGE("大于 100 MB")
 }
 internal enum class DownloadTab { TASKS, COMPLETED, FAILED, DELETED }
 internal enum class DownloadStage(val action: String) {
@@ -369,6 +369,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 matchesSearch(localSearchQuery, item.tweetAccount, item.title, item.displayName, item.id) &&
                 when (localFilter) {
                     LocalFilter.ALL -> true
+                    LocalFilter.DOWNLOADED -> item.hasDownloadRecord
                     LocalFilter.RECENT -> item.dateModifiedSec >= localNow - 7L * 86_400
                     LocalFilter.LARGE -> item.sizeBytes > 100L * 1024 * 1024
                     LocalFilter.LIKED -> likes.isLiked(item.toVideoEntry())
@@ -745,34 +746,23 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadVideos(videos: List<VideoEntry>) {
-        val current = onlineItems.associateBy { it.id to it.url }
-        val candidates = videos.filter {
-            !it.isLocal && !it.isNas && !isDownloaded(it.id, it.urlCd) && it.id.isNotBlank() &&
-                it.src.isNotBlank() && downloads.taskFor(it.id, it.urlCd)?.queued != true
-        }.map { entry ->
-            // A matching tweet in the Pektino feed may point to a different video or rendition.
-            current[entry.id to entry.src] ?: MediaItem(
-                id = entry.id, url = entry.src, thumbnail = entry.poster, title = entry.title,
-                duration = entry.durationSec, favorite = entry.favorite, pv = entry.pv,
-                commentCount = entry.commentCount, postedAt = entry.postedAt, tweetUrl = entry.tweetUrl,
-                tweetAccount = entry.tweetAccount, authorUrl = entry.authorUrl, urlCd = entry.urlCd,
-            )
-        }
+        val candidates = downloadCandidates(videos, onlineItems, ::isDownloaded)
         if (candidates.isEmpty()) return showToast("没有需要下载的在线视频")
         val folder = folders.destination
         val learn = recommendations.enabled && !playbackHistory.incognito
         val start: () -> Unit = {
-            val job = downloads.enqueue(candidates, folder, learn)
+            val job = downloads.enqueue(candidates, folder, learn) { count ->
+                if (count == 0) {
+                    showToast("没有新的下载任务，视频可能已在队列中")
+                } else {
+                    val skipped = videos.size - count
+                    val detail = if (skipped > 0) "，已跳过 $skipped 个" else ""
+                    downloadNotice("已提交 $count 个下载任务$detail", DownloadTab.TASKS)
+                }
+            }
             viewModelScope.launch {
                 job.join()
-                if (downloads.error.isEmpty()) {
-                    val count = candidates.mapNotNull { downloads.taskFor(it.id, it.urlCd)?.token }.distinct().size
-                    if (count > 0) {
-                        val skipped = videos.size - count
-                        val detail = if (skipped > 0) "，已跳过 $skipped 个" else ""
-                        downloadNotice("已加入 $count 个下载任务$detail", DownloadTab.TASKS)
-                    }
-                }
+                if (downloads.error.isNotEmpty()) showToast(downloads.error)
             }
         }
         if (folder.isEmpty()) withStorageAccess(start) else start()

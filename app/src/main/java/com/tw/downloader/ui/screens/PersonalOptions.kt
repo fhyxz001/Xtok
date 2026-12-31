@@ -71,7 +71,7 @@ internal fun PersonalOptions(vm: WaterfallViewModel, onPreferences: () -> Unit) 
     }
     when (option) {
         Option.THEME -> ActionSheet("主题", ::close) {
-            AppTheme.entries.forEach { theme ->
+            AppTheme.choices.forEach { theme ->
                 ActionRow(if (settings.theme == theme) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                     theme.label) { settings.choose(theme); close() }
             }

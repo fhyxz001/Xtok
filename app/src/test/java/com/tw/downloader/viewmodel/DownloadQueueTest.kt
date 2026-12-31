@@ -21,6 +21,25 @@ class DownloadQueueTest {
         DownloadQueue(this, { Json.decodeFromString(disk) }, { disk = Json.encodeToString(it) }, transfer,
             { removed += it.id }, { starts++ })
 
+    @Test fun enqueueReportsOnlyNewAndResumedTasksAfterPersistence() = runTest {
+        val queue = queue { _, _ -> error("not attached") }
+        val paused = item("paused").copy(urlCd = "shared")
+        val live = item("live")
+        queue.enqueue(listOf(live, paused), "original").join()
+        queue.pause(paused.id).join()
+        val counts = mutableListOf<Int>()
+        val batch = listOf(live, item("alias").copy(urlCd = "shared"), paused, item("new"), item("done").copy(downloaded = true))
+        queue.enqueue(batch, "batch") { count ->
+            assertEquals(queue.tasks, Json.decodeFromString<List<DownloadTask>>(disk))
+            counts += count
+        }.join()
+        queue.enqueue(batch, "batch") { counts += it }.join()
+        assertEquals(listOf(2, 0), counts)
+        assertEquals(listOf("live", "paused", "new"), queue.tasks.map { it.id })
+        assertEquals(listOf("original", "original", "batch"), queue.tasks.map { it.folder })
+        assertTrue(queue.tasks.all { it.queued })
+    }
+
     @Test fun batchMemberCancellationAndPauseLeaveSiblingIntact() = runTest {
         val single = CompletableDeferred<Unit>()
         val started = mutableListOf<String>()
@@ -162,7 +181,7 @@ class DownloadQueueTest {
         assertEquals(listOf("id"), starts)
         val blocked = DownloadQueue(this, { emptyList() }, { throw IOException("full") },
             { _, _ -> fail("unpersisted task started") }, {}, { fail("service started") })
-        blocked.enqueue(listOf(item("new")), "")
+        blocked.enqueue(listOf(item("new")), "") { fail("unpersisted batch reported success") }
         advanceUntilIdle()
         assertTrue(blocked.tasks.isEmpty())
         assertTrue(blocked.error.isNotBlank())

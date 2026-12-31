@@ -187,7 +187,7 @@ internal fun NasScreen(
                     Box(Modifier.weight(1f)) {
                         ActionRow(Icons.Rounded.Folder, "/$folder", if (folder == path) Accent else TextPrimary) { openFolder(folder) }
                     }
-                    ToolButton(Icons.Rounded.Star, "移除常用目录 /$folder", Gold) { vm.togglePin(folder) }
+                    ToolButton(Icons.Rounded.Star, "移除常用目录 /$folder", TextPrimary) { vm.togglePin(folder) }
                 }
             }
             if (!history.incognito) vm.recent.filter { it.isNotBlank() && it != path && it !in vm.pins }.forEach { folder ->
@@ -216,7 +216,7 @@ internal fun NasScreen(
                 ActionRow(Icons.Rounded.CreateNewFolder, "加入媒体库", detail = "含子目录") {
                     tools = false; media.scan(connection, index.roots + path); tab = 1; selectedRoots = emptySet()
                 }
-                if (connection.protocol != NasProtocol.OPENLIST) {
+                if (connection.supportsUpload) {
                     ActionRow(Icons.Rounded.Upload, "上传手机视频", detail = "可多选 · 不覆盖") {
                         tools = false; destination = path; recipient = connection.sourceKey(); picker.launch(arrayOf("video/*"))
                     }
@@ -378,7 +378,7 @@ internal fun NasScreen(
                         items(folders, key = { it.path }, span = { GridItemSpan(maxLineSpan) }) { folder ->
                             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Surface)
                                 .clickable { vm.enterDirectory(folder.path) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.Folder, null, tint = Amber, modifier = Modifier.size(26.dp))
+                                Icon(Icons.Rounded.Folder, null, tint = TextSecondary, modifier = Modifier.size(26.dp))
                                 Text(folder.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
                                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = TextTertiary)

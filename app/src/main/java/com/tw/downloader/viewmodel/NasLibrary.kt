@@ -80,8 +80,8 @@ internal class NasLibrary(private val app: TwApp, private val scope: CoroutineSc
 
     fun cancel() { operation?.cancel() }
 
-    private fun run(label: String, action: suspend () -> Unit) {
-        if (!ready || busy) return
+    private fun run(label: String, action: suspend () -> Unit): Boolean {
+        if (!ready || busy) return false
         progress = label
         result = ""
         operation = scope.launch {
@@ -90,6 +90,7 @@ internal class NasLibrary(private val app: TwApp, private val scope: CoroutineSc
             catch (_: Exception) { result = "$label 失败，请检查网络、授权与存储空间" }
             finally { progress = "" }
         }
+        return true
     }
 
     private suspend fun commit(conn: NasConnection, index: NasIndex) = withContext(NonCancellable) {
@@ -121,21 +122,15 @@ internal class NasLibrary(private val app: TwApp, private val scope: CoroutineSc
     }
 
     private fun <T> batch(label: String, items: List<T>, done: () -> Unit, transfer: suspend (T) -> Unit) = run(label) {
-        var failed = 0
-        items.forEachIndexed { i, item ->
-            currentCoroutineContext().ensureActive()
-            progress = "$label ${i + 1} / ${items.size}"
-            try { transfer(item) }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { failed++ }
-        }
-        result = "$label 完成 ${items.size - failed} 个" + if (failed > 0) " · 失败 $failed 个，请检查同名文件、连接及空间" else ""
+        val outcome = runNasBatch(items, { current, total -> progress = "$label $current / $total" }, transfer)
+        result = "$label 完成 ${outcome.completed} 个" + if (outcome.failed > 0) " · 失败 ${outcome.failed} 个，请检查同名文件、连接及空间" else ""
         done()
     }
 
-    fun upload(conn: NasConnection, directory: String, uris: List<Uri>, done: () -> Unit) {
+    fun upload(conn: NasConnection, directory: String, uris: List<Uri>, done: () -> Unit): Boolean {
+        if (uris.isEmpty() || !conn.supportsUpload || conn.needsPassword || !validNasPath(directory)) return false
         val transfer by lazy { NasTransfer(conn) }
-        batch("上传", uris.distinct(), done) { uri ->
+        return batch("上传", uris, done) { uri ->
             withContext(Dispatchers.IO) { transfer.upload(app, uri, directory) }
         }
     }
@@ -144,7 +139,7 @@ internal class NasLibrary(private val app: TwApp, private val scope: CoroutineSc
         val folder = app.folders.destination
         val store = DownloadStore(app, app.repo)
         val transfer by lazy { NasTransfer(conn) }
-        batch(if (offline) "离线缓存" else "保存到手机", entries.distinct(), done) { entry ->
+        batch(if (offline) "离线缓存" else "保存到手机", entries, done) { entry ->
             val key = entry.cacheKey(conn)
             val target = app.offlineFile(key)
             val existing = key in get(conn).offline
@@ -177,4 +172,25 @@ internal class NasLibrary(private val app: TwApp, private val scope: CoroutineSc
             }
         }
     }
+}
+
+internal data class NasBatchResult(val completed: Int, val failed: Int)
+
+internal suspend fun <T> runNasBatch(
+    items: List<T>,
+    onProgress: (current: Int, total: Int) -> Unit,
+    transfer: suspend (T) -> Unit,
+): NasBatchResult {
+    val unique = items.distinct()
+    val context = currentCoroutineContext()
+    var failed = 0
+    unique.forEachIndexed { index, item ->
+        context.ensureActive()
+        onProgress(index + 1, unique.size)
+        try { transfer(item) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { failed++ }
+    }
+    context.ensureActive()
+    return NasBatchResult(unique.size - failed, failed)
 }

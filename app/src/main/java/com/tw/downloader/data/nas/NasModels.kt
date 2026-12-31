@@ -26,6 +26,7 @@ data class NasConnection(
     val passwordRequired: Boolean = false,
 ) {
     val needsPassword: Boolean get() = passwordRequired && password.isEmpty()
+    internal val supportsUpload: Boolean get() = protocol == NasProtocol.WEBDAV || protocol == NasProtocol.SMB
     override fun toString(): String = "NasConnection(id=$id, protocol=$protocol)"
 }
 

@@ -26,7 +26,7 @@ class DiscoverySessionTest {
         cursor,
     )
 
-    @Test fun noBackgroundRequestsBeforeConfirmationOrAfterClosing() = runTest {
+    @Test fun loadsSelectedSourceImmediatelyAndClearsOnClose() = runTest {
         var clipCalls = 0
         var idolCalls = 0
         val session = DiscoverySession(
@@ -35,24 +35,24 @@ class DiscoverySessionTest {
             fetchIdols = { _, _, _, _ -> idolCalls++; idolPage("1900000000000000001") },
         )
         session.select(DiscoverySource.TWI_CLIP)
-        session.loadClips()
-        advanceUntilIdle()
-        assertEquals(0, clipCalls)
-        assertEquals(0, idolCalls)
-
-        session.accept()
         advanceUntilIdle()
         assertEquals(1, clipCalls)
+        assertEquals(0, idolCalls)
 
         session.select(DiscoverySource.TWI_IDOL)
         advanceUntilIdle()
         assertEquals(1, idolCalls)
 
         session.close()
-        assertFalse(session.accepted)
         assertEquals(DiscoverySource.PEKTINO, session.source)
         assertNull(session.clips)
         assertTrue(session.idols.isEmpty())
+
+        session.loadClips()
+        session.loadIdols()
+        advanceUntilIdle()
+        assertEquals(1, clipCalls)
+        assertEquals(1, idolCalls)
     }
 
     @Test fun switchingClipBoardsAndSortsCancelsStaleResultsAndCachesSeparately() = runTest {

@@ -83,13 +83,13 @@ fun ManagerScreen(vm: WaterfallViewModel, onSearch: () -> Unit, onAuthor: (Strin
 private fun ProfileHeader(vm: WaterfallViewModel, search: () -> Unit, settings: () -> Unit,
                           select: (LibraryTab) -> Unit) {
     val compact = LocalConfiguration.current.screenHeightDp < 540
-    Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Accent.copy(.14f), Background)))) {
+    Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(start = pageGutter, end = 6.dp, top = if (compact) 0.dp else 18.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(if (compact) 40.dp else 64.dp)
                     .clip(CircleShape)
-                    .background(Accent.copy(.16f))
+                    .background(Surface)
                     .border(1.5.dp, BorderStrong, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
@@ -143,6 +143,25 @@ private fun ProfileTab(tab: LibraryTab, vm: WaterfallViewModel, clear: () -> Uni
                         else -> "仅本次使用，最多保留 50 条"
                     }, color = TextTertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     TextButton(onClick = clear) { Text("清空") }
+                }
+                if (!recent) {
+                    var confirmDownload by remember { mutableStateOf(false) }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${videos.size} 个喜欢", color = TextTertiary, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f))
+                        TextButton(onClick = { confirmDownload = true }) {
+                            Icon(Icons.Rounded.Download, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("批量下载")
+                        }
+                    }
+                    if (confirmDownload) AlertDialog(
+                        onDismissRequest = { confirmDownload = false },
+                        title = { Text("下载喜欢的视频？") },
+                        text = { Text("将喜欢的在线视频加入下载中心，跳过已经下载、已排队、没有有效链接以及仅存于本地或 NAS 的视频。暂停或失败的任务将重新排队。") },
+                        confirmButton = { TextButton(onClick = { confirmDownload = false; vm.downloadVideos(videos) }) { Text("开始下载") } },
+                        dismissButton = { TextButton(onClick = { confirmDownload = false }) { Text("取消") } },
+                    )
                 }
                 val gap = Arrangement.spacedBy(2.dp)
                 LazyVerticalGrid(GridCells.Fixed(if (LocalConfiguration.current.screenWidthDp < 600) 3 else 5),

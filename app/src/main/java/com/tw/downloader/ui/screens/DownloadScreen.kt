@@ -34,7 +34,7 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Unit,
-                            playNasDownload: (VideoEntry) -> Unit) {
+                            playNasDownload: (VideoEntry) -> Unit, onBrowseDownloads: () -> Unit) {
     if (vm.nasDownloadTab) {
         NasRemoteDownloadScreen(vm.nasDownloads, { vm.nasDownloadTab = false }, playNasDownload)
         return
@@ -74,6 +74,9 @@ internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Un
         if (tab == DownloadTab.DELETED) {
             HistoryRecords(vm, VideoStatus.DELETED)
         } else if (tab == DownloadTab.COMPLETED) {
+            if (completed.isNotEmpty()) TextButton(onClick = onBrowseDownloads, modifier = Modifier.align(Alignment.End)) {
+                Text("在本地批量推送到 NAS")
+            }
             val byUri = remember(vm.localItems) { vm.localItems.associateBy { it.uri } }
             val listState = rememberLazyListState()
             val focus = vm.downloadFocus

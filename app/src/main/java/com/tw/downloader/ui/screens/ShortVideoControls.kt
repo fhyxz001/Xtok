@@ -132,7 +132,7 @@ internal fun BoxScope.ShortVideoControls(
             if (handle.isNotEmpty()) {
                 val followed = vm.relation(handle) == AuthorRelation.FOLLOW
                 Box(Modifier.size(48.dp, 54.dp), contentAlignment = Alignment.TopCenter) {
-                    Box(Modifier.size(42.dp).clip(CircleShape).background(Color(0xFF272830))
+                    Box(Modifier.size(42.dp).clip(CircleShape).background(PlayerBg)
                         .border(1.5.dp, PureWhite, CircleShape).clickable(onClickLabel = "作者主页") {
                             if (FormatUtils.safeHttpUrl(entry.authorUrl) != null) openExternalUrl(context, entry.authorUrl)
                             else panel(PlayerPanel.MORE)
@@ -158,7 +158,7 @@ internal fun BoxScope.ShortVideoControls(
                 val download = vm.downloadState(entry.id, entry.urlCd)
                 val tint = when (download.stage) {
                     DownloadStage.SAVED -> Cyan
-                    DownloadStage.FAILED -> Gold
+                    DownloadStage.FAILED -> Heart
                     else -> PureWhite
                 }
                 if (vm.prefersNas(entry)) RailButton(Icons.Rounded.CloudDownload, "下载到 NAS", "到 NAS") {

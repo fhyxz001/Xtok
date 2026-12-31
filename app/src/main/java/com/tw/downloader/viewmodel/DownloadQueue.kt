@@ -61,7 +61,11 @@ internal class DownloadQueue(
         dispatch()
     }
 
-    private fun edit(start: Boolean = false, change: (List<DownloadTask>) -> List<DownloadTask>) = scope.launch {
+    private fun edit(
+        start: Boolean = false,
+        onCommitted: () -> Unit = {},
+        change: (List<DownloadTask>) -> List<DownloadTask>,
+    ) = scope.launch {
         lock.withLock {
             try {
                 if (!loaded) {
@@ -83,6 +87,7 @@ internal class DownloadQueue(
                 error = ""
                 if (start && pending && !attached) wake()
                 dispatch()
+                onCommitted()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -93,25 +98,33 @@ internal class DownloadQueue(
 
     fun restore(start: Boolean = true) = edit(start) { it }
 
-    fun enqueue(items: List<MediaItem>, folder: String, learn: Boolean = false) = edit(start = true) { old ->
-        val next = old.toMutableList()
-        val known = mutableMapOf<String, Int>()
-        fun register(item: MediaItem, index: Int) {
-            known[item.id] = index
-            if (item.urlCd.isNotBlank()) known[item.urlCd] = index
-        }
-        old.forEachIndexed { index, task -> register(task.item, index) }
-        for (item in items) {
-            if (item.id.isBlank() || item.url.isBlank() || (item.downloaded && !item.deletedBefore)) continue
-            val index = known[item.id] ?: known[item.urlCd]
-            if (index == null) {
-                register(item, next.size)
-                next += DownloadTask(item, folder, learn = learn)
-            } else if (!next[index].queued) {
-                next[index] = next[index].copy(paused = false, failure = "")
+    fun enqueue(items: List<MediaItem>, folder: String, learn: Boolean = false, onEnqueued: (Int) -> Unit = {}): Job {
+        var enqueued = 0
+        return edit(start = true, onCommitted = { onEnqueued(enqueued) }) { old ->
+            val next = old.toMutableList()
+            val known = mutableMapOf<String, Int>()
+            fun register(item: MediaItem, index: Int) {
+                known.putIfAbsent(item.id, index)
+                if (item.urlCd.isNotBlank()) known.putIfAbsent(item.urlCd, index)
             }
+            old.forEachIndexed { index, task -> register(task.item, index) }
+            for (item in items) {
+                if (item.id.isBlank() || item.url.isBlank() || (item.downloaded && !item.deletedBefore)) continue
+                val index = known[item.id] ?: known[item.urlCd]
+                if (index == null) {
+                    register(item, next.size)
+                    next += DownloadTask(item, folder, learn = learn)
+                    enqueued++
+                } else {
+                    register(item, index)
+                    if (!next[index].queued) {
+                        next[index] = next[index].copy(paused = false, failure = "")
+                        enqueued++
+                    }
+                }
+            }
+            next
         }
-        next
     }
 
     fun pause(id: String? = null) = edit { list -> list.map {

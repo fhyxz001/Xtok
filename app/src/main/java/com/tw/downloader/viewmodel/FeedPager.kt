@@ -3,6 +3,7 @@ package com.tw.downloader.viewmodel
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import com.tw.downloader.data.model.FeedRange
 import com.tw.downloader.data.model.MediaItem
 import com.tw.downloader.data.model.SourceLinks
@@ -22,6 +23,8 @@ internal class FeedPager(
     private val fetch: suspend (FeedQuery, Int) -> WaterfallPage,
     private val visibleCount: (() -> Int)? = null,
     private val onRefreshFailed: (String) -> Unit = {},
+    private val stagedRefreshCount: ((List<MediaItem>) -> Int)? = null,
+    private val onRefreshCommitted: () -> Unit = {},
 ) {
     private var active: Job? = null
     private var query: FeedQuery? = null
@@ -43,7 +46,7 @@ internal class FeedPager(
     fun refresh(next: FeedQuery) {
         active?.cancel()
         if (next != query) {
-            items = emptyList()
+            if (stagedRefreshCount == null || query?.range != next.range) items = emptyList()
             page = 0
             hasNext = false
         }
@@ -71,6 +74,11 @@ internal class FeedPager(
         active = scope.launch {
             var replacing = first
             try {
+                // Home swaps the whole new batch only once it is ready (including the filter top-up).
+                val stagedCount = if (first) stagedRefreshCount else null
+                var staged = emptyList<MediaItem>()
+                var cursor = if (first) 0 else page
+                var nextAvailable = false
                 val count = visibleCount
                 val target = minOf(20, request.perPage) + if (topUp) 0 else count?.invoke() ?: 0
                 val ids = mutableSetOf<String>()
@@ -83,23 +91,36 @@ internal class FeedPager(
                 if (!first) items.forEach { register(it) }
                 var remaining = 4
                 do {
-                    val requestedPage = if (replacing) 1 else page + 1
+                    val requestedPage = cursor + 1
                     val response = fetch(request, requestedPage)
                     ensureActive()
                     val added = response.items.filter(::register)
-                    items = if (replacing) added else items + added
-                    replacing = false
-                    page = requestedPage
-                    hasNext = response.hasNext
+                    cursor = requestedPage
+                    nextAvailable = response.hasNext
+                    if (stagedCount != null) {
+                        staged = staged + added
+                    } else {
+                        items = if (replacing) added else items + added
+                        replacing = false
+                        page = cursor
+                        hasNext = nextAvailable
+                    }
                     remaining--
-                    if (!hasNext) break
+                    if (!nextAvailable) break
                     if (count == null) {
                         if (added.isEmpty()) loadMoreError = "本页没有新视频，可继续加载"
                         break
                     }
-                    if (count() >= target) break
+                    if ((stagedCount?.invoke(staged) ?: count()) >= target) break
                     if (remaining == 0) loadMoreError = "已连续筛选 4 页"
                 } while (remaining > 0)
+                if (stagedCount != null) Snapshot.withMutableSnapshot {
+                    onRefreshCommitted()
+                    items = staged
+                    page = cursor
+                    hasNext = nextAvailable
+                    loading = false
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

@@ -3,6 +3,7 @@ package com.tw.downloader.ui.components
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.SystemClock
 import android.view.LayoutInflater
 import android.widget.FrameLayout
 import androidx.compose.foundation.background
@@ -31,6 +32,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -39,6 +41,7 @@ import com.tw.downloader.R
 import com.tw.downloader.TwApp
 import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.nas.*
+import com.tw.downloader.data.player.PlaybackLoad
 import com.tw.downloader.data.player.VideoCacheManager
 import com.tw.downloader.viewmodel.NasViewModel
 import com.tw.downloader.viewmodel.WaterfallViewModel
@@ -53,6 +56,9 @@ private class Preview(val app: TwApp, val vm: WaterfallViewModel, val nas: NasVi
     private var owner by mutableStateOf<Any?>(null)
     private var loading: Job? = null
     private var remote = false
+    private var analytics: AnalyticsListener? = null
+    var load by mutableStateOf<PlaybackLoad?>(null)
+        private set
     var player by mutableStateOf<ExoPlayer?>(null)
         private set
     fun active(token: Any) = owner === token
@@ -60,6 +66,9 @@ private class Preview(val app: TwApp, val vm: WaterfallViewModel, val nas: NasVi
     fun stop() {
         loading?.cancel()
         owner = null
+        load = null
+        analytics?.let { player?.removeAnalyticsListener(it) }
+        analytics = null
         player?.stop()
         player?.clearMediaItems()
     }
@@ -67,38 +76,55 @@ private class Preview(val app: TwApp, val vm: WaterfallViewModel, val nas: NasVi
     fun start(token: Any, video: VideoEntry) {
         stop()
         owner = token
+        val request = PlaybackLoad()
+        load = request
+        fun current() = active(token) && load === request
         loading = scope.launch(CoroutineExceptionHandler { _, _ ->
-            if (active(token)) { stop(); vm.showToast("暂时无法预览此视频") }
+            if (current()) { stop(); vm.showToast("暂时无法预览此视频") }
         }) {
             val cached = when {
                 video.isLocal -> video.src
                 video.isNas -> nas.media.offlineUri(video)
                 else -> vm.localSource(video.id, video.urlCd)
             }
+            ensureActive()
+            if (!current()) return@launch
             remote = cached == null
             if (remote && app.personal.previews == PreviewPolicy.WIFI && !wifi()) {
-                owner = null; vm.showToast("动态预览仅在 Wi-Fi 下启用"); return@launch
+                stop(); vm.showToast("动态预览仅在 Wi-Fi 下启用"); return@launch
             }
             val source = if (remote && video.isNas) {
                 val conn = nas.connections.find { it.sourceKey() == video.nasSourceKey && !it.needsPassword }
-                if (conn == null) { owner = null; vm.showToast("NAS 连接不可用"); return@launch }
+                if (conn == null) { stop(); vm.showToast("NAS 连接不可用"); return@launch }
                 NasPlayback.createDataSourceFactory(app, conn, true)
             } else VideoCacheManager.playbackFactory(app, app.repo.getPlaybackClient(), true)
             val media = DefaultMediaSourceFactory(DefaultDataSource.Factory(app, source))
-                .createMediaSource(MediaItem.fromUri(cached ?: video.src))
+                .createMediaSource(MediaItem.Builder().setUri(cached ?: video.src).setMediaId(request.mediaId).build())
             val instance = player ?: ExoPlayer.Builder(app).build().also {
                 player = it
                 it.volume = 0f
                 it.repeatMode = Player.REPEAT_MODE_ONE
-                it.addListener(object : Player.Listener {
-                    override fun onPlayerError(error: PlaybackException) { owner = null; vm.showToast("暂时无法预览此视频") }
-                })
             }
+            val listener = object : AnalyticsListener {
+                override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
+                    if (current() && request.matches(eventTime)) request.rendered(renderTimeMs)
+                }
+
+                override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
+                    if (current() && request.matches(eventTime)) {
+                        stop()
+                        vm.showToast("暂时无法预览此视频")
+                    }
+                }
+            }
+            analytics = listener
+            instance.addAnalyticsListener(listener)
             instance.setMediaSource(media)
+            request.preparedAt = SystemClock.elapsedRealtime()
             instance.prepare()
             instance.play()
             delay(12_000)
-            if (active(token)) stop()
+            if (current()) stop()
         }
     }
     fun watchNetwork(): () -> Unit {
@@ -129,8 +155,12 @@ internal fun PreviewHost(vm: WaterfallViewModel, nas: NasViewModel, route: Strin
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-internal fun BoxScope.PosterPreview(video: VideoEntry) {
-    val preview = LocalPreview.current ?: return
+internal fun BoxScope.PosterPreview(video: VideoEntry, version: Long = 0L, enabled: Boolean = true) {
+    val preview = LocalPreview.current.takeIf { enabled }
+    if (preview == null) {
+        PlaybackPoster(video.poster, video.posterTitle(), Modifier.matchParentSize(), version = version, discoveryKey = video.likeKey)
+        return
+    }
     val token = remember(video.likeKey) { Any() }
     val active = preview.active(token)
     DisposableEffect(token) { onDispose { if (preview.active(token)) preview.stop() } }
@@ -143,6 +173,8 @@ internal fun BoxScope.PosterPreview(video: VideoEntry) {
             if (it.boundsInWindow().isEmpty && preview.active(token)) preview.stop()
         }, update = { it.player = preview.player }, onRelease = { it.player = null })
     }
+    PlaybackPoster(video.poster, video.posterTitle(), Modifier.matchParentSize(),
+        visible = !active || preview.load?.firstFrame != true, version = version, discoveryKey = video.likeKey)
     IconButton(onClick = { if (active) preview.stop() else preview.start(token, video) },
         modifier = Modifier.align(Alignment.CenterStart).size(44.dp).pointerInput(token) {
             detectDragGesturesAfterLongPress(onDragStart = { preview.start(token, video) }, onDrag = { change, delta ->

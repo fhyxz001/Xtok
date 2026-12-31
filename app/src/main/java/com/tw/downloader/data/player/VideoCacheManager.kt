@@ -11,6 +11,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.FileDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -40,11 +42,27 @@ object VideoCacheManager {
         }
     }
 
-    fun playbackFactory(context: Context, client: OkHttpClient, privateMode: Boolean): DataSource.Factory {
+    fun playbackFactory(
+        context: Context, client: OkHttpClient, privateMode: Boolean, onCacheRead: (() -> Unit)? = null,
+    ): DataSource.Factory {
         val upstream = OkHttpDataSource.Factory(client).setUserAgent(MediaRepository.DESKTOP_UA)
         if (privateMode) return upstream
         return CacheDataSource.Factory()
             .setCache(getCache(context))
+            .apply {
+                if (onCacheRead != null) setCacheReadDataSourceFactory(DataSource.Factory {
+                    FileDataSource().apply {
+                        addTransferListener(object : TransferListener {
+                            override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+                            override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+                            override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+                            override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+                                if (bytesTransferred > 0) onCacheRead()
+                            }
+                        })
+                    }
+                })
+            }
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }

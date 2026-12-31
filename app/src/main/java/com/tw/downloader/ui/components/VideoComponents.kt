@@ -117,15 +117,14 @@ fun VideoCard(
     coverVersion: Long = 0L,
     progress: Float = 0f,
 ) {
-    val title = video.title.ifBlank { video.tweetAccount.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "视频 ${video.id}" }
+    val title = video.posterTitle()
     Column(Modifier.fillMaxWidth().clip(posterShape)
         .semantics { if (selecting) selected = checked }
         .combinedClickable(onClickLabel = if (selecting) "切换选择" else "播放", onLongClickLabel = "多选",
             onLongClick = onSelect, onClick = if (selecting && onSelect != null) onSelect else onPlay)) {
         Box(Modifier.fillMaxWidth().aspectRatio(.82f).clip(posterShape)
             .then(if (checked) Modifier.border(2.dp, Accent, posterShape) else Modifier)) {
-            VideoPoster(video.poster, Modifier.matchParentSize(), coverVersion)
-            if (!selecting) PosterPreview(video)
+            PosterPreview(video, version = coverVersion, enabled = !selecting)
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(62.dp)
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(.76f)))))
             Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp),

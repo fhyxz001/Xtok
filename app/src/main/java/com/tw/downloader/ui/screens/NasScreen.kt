@@ -37,6 +37,9 @@ import com.tw.downloader.viewmodel.VideoLikes
 @Composable
 internal fun NasScreen(
     vm: NasViewModel,
+    active: Boolean,
+    privateQuery: String,
+    onPrivateQuery: (String) -> Unit,
     likes: VideoLikes,
     history: PlaybackHistory,
     resumePolicy: ResumePolicy,
@@ -45,11 +48,14 @@ internal fun NasScreen(
     onSave: (() -> Unit) -> Unit,
     onPublished: () -> Unit,
     onPlay: (List<VideoEntry>, Int, Boolean) -> Unit,
+    onShortFeed: (NasConnection, List<NasFeedItem>, Int) -> Unit,
 ) {
     val connection = vm.connection
     val path = vm.currentPath
     var searching by rememberSaveable(connection?.id, path) { mutableStateOf(false) }
-    var query by remember(connection?.id, path, history.incognito) { mutableStateOf("") }
+    var savedQuery by rememberSaveable(connection?.id, path, history.incognito) { mutableStateOf("") }
+    val query = if (history.incognito) privateQuery else savedQuery
+    fun updateQuery(text: String) { if (history.incognito) onPrivateQuery(text) else savedQuery = text }
     val media = vm.media
     val index = media[connection]
     var tab by rememberSaveable(connection?.id) { mutableIntStateOf(0) }
@@ -57,7 +63,8 @@ internal fun NasScreen(
     var locations by remember(connection) { mutableStateOf(false) }
     var more by remember(connection, tab, path) { mutableStateOf<NasEntry?>(null) }
     var removing by remember(connection) { mutableStateOf(emptyList<NasEntry>()) }
-    var selectedRoots by remember(connection, index.roots) { mutableStateOf(emptySet<String>()) }
+    var selectedRoots by rememberSaveable(connection?.id, index.roots) { mutableStateOf(emptyList<String>()) }
+    val grid = key(connection?.id, path, tab) { rememberLazyGridState() }
     val source = when (tab) {
         1 -> index.videos
         2 -> index.offline.values.toList()
@@ -86,23 +93,10 @@ internal fun NasScreen(
             videos.forEach { add(NasFeedItem.Video(it)) }
         }
     }
-    var shortFeedStart by remember(connection?.id, path, tab) { mutableStateOf<Int?>(null) }
-    fun closeSearch() { searching = false; query = "" }
+    fun openShortFeed() { connection?.let { onShortFeed(it, feedItems, 0) } }
+    fun closeSearch() { searching = false; updateQuery("") }
     LaunchedEffect(Unit) { vm.ensureLoaded() }
-    if (connection != null && shortFeedStart != null) {
-        NasShortFeedScreen(
-            connection = connection,
-            items = feedItems,
-            initialIndex = shortFeedStart ?: 0,
-            privateMode = history.incognito,
-            offlineUri = { entry ->
-                vm.videoEntry(entry)?.let { video -> vm.media.offlineUri(video) }
-            },
-            onClose = { shortFeedStart = null },
-        )
-        return
-    }
-    BackHandler(searching || selected.isNotEmpty() || (tab == 0 && path.isNotEmpty())) {
+    BackHandler(active && (searching || selected.isNotEmpty() || (tab == 0 && path.isNotEmpty()))) {
         when { selected.isNotEmpty() -> selected = emptySet(); searching -> closeSearch(); else -> vm.goUp() }
     }
 
@@ -114,7 +108,7 @@ internal fun NasScreen(
             else GridLoading()
             return@TabPage
         }
-        if (searching) SearchHeader(query, hint, { query = it }, ::closeSearch)
+        if (searching) SearchHeader(query, hint, ::updateQuery, ::closeSearch)
         else PageHeader("NAS 文件", connection?.name.orEmpty()) {
             if (connection != null) {
                 ToolButton(Icons.Rounded.Search, hint) { searching = true }
@@ -214,7 +208,7 @@ internal fun NasScreen(
         if (tools) ActionSheet(if (tab == 0) "目录 /$path" else "媒体库管理", { tools = false }) {
             if (tab == 0) {
                 ActionRow(Icons.Rounded.CreateNewFolder, "加入媒体库", detail = "含子目录") {
-                    tools = false; media.scan(connection, index.roots + path); tab = 1; selectedRoots = emptySet()
+                    tools = false; media.scan(connection, index.roots + path); tab = 1; selectedRoots = emptyList()
                 }
                 if (connection.supportsUpload) {
                     ActionRow(Icons.Rounded.Upload, "上传手机视频", detail = "可多选 · 不覆盖") {
@@ -253,7 +247,7 @@ internal fun NasScreen(
             }
             if (supportsShortMode && feedItems.isNotEmpty()) {
                 ToolButton(Icons.Rounded.Slideshow, "短视频模式（支持图片合集）", Accent) {
-                    shortFeedStart = 0
+                    openShortFeed()
                 }
             }
             ToolButton(Icons.Rounded.Shuffle, "随机播放 · 本轮不重复", enabled = videos.isNotEmpty()) {
@@ -287,7 +281,7 @@ internal fun NasScreen(
             }
         } else if (tab == 1 && index.roots.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChipPill("全部", selectedRoots.isEmpty()) { selectedRoots = emptySet() }
+                FilterChipPill("全部", selectedRoots.isEmpty()) { selectedRoots = emptyList() }
                 index.roots.forEach { root ->
                     FilterChipPill("/$root", root in selectedRoots) {
                         selectedRoots = if (root in selectedRoots) selectedRoots - root else selectedRoots + root
@@ -353,13 +347,13 @@ internal fun NasScreen(
                 if (path.isEmpty()) "刷新" else "返回上一级", { if (path.isEmpty()) vm.refresh() else vm.goUp() })
             else -> key(connection.id, path, query, tab, selectedRoots) {
                 PullToRefreshBox(tab == 0 && vm.loading, refresh, modifier = Modifier.fillMaxSize()) {
-                    LazyVerticalGrid(videoColumns(), contentPadding = gridPadding, horizontalArrangement = gridGap,
+                    LazyVerticalGrid(videoColumns(), state = grid, contentPadding = gridPadding, horizontalArrangement = gridGap,
                         verticalArrangement = gridGap, modifier = Modifier.fillMaxSize()) {
                         if (supportsShortMode && images.isNotEmpty()) {
                             item(key = "image_album_entry", span = { GridItemSpan(maxLineSpan) }) {
                                 Row(
                                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Surface)
-                                        .clickable { shortFeedStart = 0 }.padding(14.dp),
+                                        .clickable { openShortFeed() }.padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Icon(Icons.Rounded.Collections, null, tint = Accent, modifier = Modifier.size(26.dp))

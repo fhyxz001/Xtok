@@ -48,7 +48,9 @@ internal class HomeFeed(
 ) {
     val timeline = HomeTimeline()
     private val defaults = FeedFilters()
-    val pager: FeedPager = FeedPager(scope, fetch, { visibleCount() }, onRefreshFailed)
+    val pager: FeedPager = FeedPager(scope, fetch, { visibleCount() }, onRefreshFailed,
+        stagedRefreshCount = { staged -> defaults.applyTo(staged.map(enrich), "", hiddenIds()).size },
+        onRefreshCommitted = timeline::reset)
     val items by derivedStateOf { pager.items.map(enrich) }
     private val candidates by derivedStateOf { defaults.applyTo(items, "", hiddenIds()) }
     private fun visibleCount() = candidates.size
@@ -59,7 +61,6 @@ internal class HomeFeed(
     }
 
     fun refresh() {
-        timeline.reset()
         pager.refresh(defaults.query(range, pageSize()))
     }
 }

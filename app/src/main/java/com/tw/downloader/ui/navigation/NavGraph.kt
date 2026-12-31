@@ -2,17 +2,19 @@ package com.tw.downloader.ui.navigation
 
 import android.Manifest
 import android.app.Activity
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -31,6 +33,7 @@ import com.tw.downloader.ui.components.barHeight
 import com.tw.downloader.viewmodel.DownloadTab
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import com.tw.downloader.ui.components.ActionSheet
@@ -59,6 +62,8 @@ import com.tw.downloader.data.nas.sourceKey
 import com.tw.downloader.ui.components.AppBottomBar
 import com.tw.downloader.ui.components.AppEaseOut
 import com.tw.downloader.ui.components.MainTab
+import com.tw.downloader.ui.components.DiscoveryCoverScope
+import com.tw.downloader.ui.components.LocalDiscoveryCover
 import com.tw.downloader.ui.components.PreviewHost
 import com.tw.downloader.ui.screens.*
 import com.tw.downloader.ui.theme.Background
@@ -79,6 +84,7 @@ object Routes {
     const val SEARCH = "search"
     const val LOCAL = "local"
     const val NAS = "nas"
+    const val NAS_SHORT = "nas_short"
     const val NAS_EDIT = "nas_edit"
     const val NAS_UPLOAD = "nas_upload"
     const val MANAGER = "manager"
@@ -88,6 +94,20 @@ object Routes {
     const val PROXY_EDIT = "proxy_edit"
 }
 
+private val tabRoutes = setOf(Routes.HOME, Routes.WATERFALL, Routes.LOCAL, Routes.NAS, Routes.DOWNLOADS, Routes.MANAGER)
+private val immersiveRoutes = setOf(Routes.PLAYER, Routes.NAS_SHORT)
+private fun fullPageFade(from: String?, to: String?): Boolean =
+    from in immersiveRoutes || to in immersiveRoutes || (from in tabRoutes && to in tabRoutes)
+
+private data class NasShortSession(val connectionKey: String, val items: List<NasFeedItem>, val start: Int, val committedAt: Long)
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun NavigationContent(vm: WaterfallViewModel, nas: NasViewModel, route: String, content: @Composable SharedTransitionScope.() -> Unit) {
+    PreviewHost(vm, nas, route) { SharedTransitionLayout(Modifier.fillMaxSize(), content) }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun TwNavGraph(navController: NavHostController) {
     val vm: WaterfallViewModel = viewModel()
@@ -102,12 +122,18 @@ fun TwNavGraph(navController: NavHostController) {
     }
 
     var queue by remember { mutableStateOf<PlaybackQueue?>(null) }
+    var discoveryCover by remember { mutableStateOf<VideoEntry?>(null) }
+    var playerCommittedAt by remember { mutableLongStateOf(0L) }
+    var nasShort by remember { mutableStateOf<NasShortSession?>(null) }
+    var nasPrivateQuery by remember(nasVm.selectedConnectionId, nasVm.currentPath, vm.playbackHistory.incognito) { mutableStateOf("") }
     var editingScheme by remember { mutableStateOf<ProxyScheme?>(null) }
     var editingConnection by remember { mutableStateOf<NasConnection?>(null) }
     var nasUpload by remember { mutableStateOf(emptyList<LocalMediaItem>()) }
 
-    fun openPlayer(next: PlaybackQueue) {
+    fun openPlayer(next: PlaybackQueue, cover: VideoEntry? = null) {
         if (navController.currentDestination?.route == Routes.PLAYER) return
+        playerCommittedAt = SystemClock.elapsedRealtime()
+        discoveryCover = cover?.takeIf { it.poster.isNotBlank() }
         queue = next
         navController.navigate(Routes.PLAYER)
     }
@@ -145,7 +171,7 @@ fun TwNavGraph(navController: NavHostController) {
     }
     fun playFile(item: LocalMediaItem) = openPlayer(PlaybackQueue.Local(listOf(item.uri), 0))
     fun back() { navController.popBackStack() }
-    var searchAuthor by remember { mutableStateOf("") }
+    var searchAuthor by rememberSaveable { mutableStateOf("") }
     var searchInDiscovery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     fun search() {
         searchAuthor = ""
@@ -246,18 +272,22 @@ fun TwNavGraph(navController: NavHostController) {
         if (!vm.openDownloads) return@LaunchedEffect
         vm.openDownloads = false
         // Do not save a transient player or search screen as a tab's return destination.
-        while (navController.currentDestination?.route in setOf(Routes.PLAYER, Routes.SEARCH, Routes.DUPLICATES, Routes.NAS_UPLOAD)) {
+        while (navController.currentDestination?.route in setOf(Routes.PLAYER, Routes.SEARCH, Routes.DUPLICATES, Routes.NAS_UPLOAD, Routes.NAS_SHORT)) {
             if (!navController.popBackStack()) break
         }
         switchTab(MainTab.DOWNLOADS)
     }
-    val showBottomBar = currentRoute in setOf(Routes.HOME, Routes.WATERFALL, Routes.DOWNLOADS, Routes.LOCAL, Routes.NAS, Routes.MANAGER) &&
+    var lastTabRoute by rememberSaveable { mutableStateOf(Routes.HOME) }
+    SideEffect { if (currentRoute in tabRoutes) lastTabRoute = currentRoute }
+    val showBottomBar = currentRoute in tabRoutes &&
         !(currentRoute == Routes.HOME && fullscreen) &&
         !(currentRoute == Routes.WATERFALL && (vm.selectMode || vm.selectedIds.isNotEmpty())) &&
         !(currentRoute == Routes.LOCAL && (vm.localSelectMode || vm.localSelectedUris.isNotEmpty()))
 
     val tabEnter = fadeIn(tween(160))
     val tabExit = fadeOut(tween(120))
+    val immersiveEnter = fadeIn(tween(240, easing = AppEaseOut))
+    val immersiveExit = fadeOut(tween(220, easing = AppEaseOut))
 
     val pushEnter = slideInHorizontally(
         initialOffsetX = { it / 3 },
@@ -281,42 +311,58 @@ fun TwNavGraph(navController: NavHostController) {
             .fillMaxSize()
             .background(Background),
     ) {
-        PreviewHost(vm, nasVm, currentRoute) {
+        NavigationContent(vm, nasVm, currentRoute) {
+            val shared = this
             NavHost(
                 navController = navController,
                 startDestination = Routes.HOME,
                 modifier = Modifier.fillMaxSize(),
+                // Tabs fade, pushed pages slide, immersive routes fade behind any shared poster.
+                // Dialogs/sheets use their own overlay motion and do not alter the tab stack.
+                enterTransition = {
+                    val from = initialState.destination.route
+                    val to = targetState.destination.route
+                    if (to in immersiveRoutes) immersiveEnter else if (fullPageFade(from, to)) tabEnter else pushEnter
+                },
+                exitTransition = {
+                    val from = initialState.destination.route
+                    val to = targetState.destination.route
+                    if (from in immersiveRoutes) immersiveExit else if (fullPageFade(from, to)) tabExit else pushExit
+                },
+                popEnterTransition = {
+                    val from = initialState.destination.route
+                    val to = targetState.destination.route
+                    if (to in immersiveRoutes) immersiveEnter else if (fullPageFade(from, to)) tabEnter else popEnter
+                },
+                popExitTransition = {
+                    val from = initialState.destination.route
+                    val to = targetState.destination.route
+                    if (from in immersiveRoutes) immersiveExit else if (fullPageFade(from, to)) tabExit else popExit
+                },
             ) {
-                composable(Routes.HOME, enterTransition = { tabEnter }, exitTransition = { tabExit },
-                    popEnterTransition = { tabEnter }) {
+                composable(Routes.HOME) {
                     HomeScreen(vm, active = currentRoute == Routes.HOME && !drawerOpen,
                         onMenu = { drawerOpen = true }, onSearch = ::search,
                         onDiscover = { switchTab(MainTab.DISCOVER) },
                         fullscreen = fullscreen, setFullscreen = { fullscreen = it })
                 }
-                composable(
-                    Routes.WATERFALL,
-                    enterTransition = { tabEnter },
-                    exitTransition = { tabExit },
-                    popEnterTransition = { tabEnter },
-                ) {
-                    WaterfallScreen(
-                        vm = vm, onSearch = ::search,
-                        onIdolPlayer = { items, index ->
-                            openPlayer(PlaybackQueue.Discovery(items.map { it.toVideoEntry() }, index))
-                        },
-                        onNavigateToPlayer = { visibleList, index ->
-                            openPlayer(PlaybackQueue.Feed(visibleList.map { it.id }, index))
-                        },
-                    )
+                composable(Routes.WATERFALL) {
+                    val cover = discoveryCover
+                    CompositionLocalProvider(LocalDiscoveryCover provides DiscoveryCoverScope(shared, this, cover?.likeKey, cover?.poster, fromGrid = true)) {
+                        WaterfallScreen(
+                            vm = vm, onSearch = ::search,
+                            onIdolPlayer = { items, index ->
+                                val videos = items.map { it.toVideoEntry() }
+                                openPlayer(PlaybackQueue.Discovery(videos, index), videos.getOrNull(index))
+                            },
+                            onNavigateToPlayer = { visibleList, index ->
+                                openPlayer(PlaybackQueue.Feed(visibleList.map { it.id }, index), visibleList.getOrNull(index)?.toVideoEntry())
+                            },
+                        )
+                    }
                 }
 
-                composable(
-                    Routes.LOCAL,
-                    enterTransition = { tabEnter },
-                    exitTransition = { tabExit },
-                    popEnterTransition = { tabEnter },
-                ) {
+                composable(Routes.LOCAL) {
                     LocalVideosScreen(
                         vm = vm,
                         onNas = ::nas, onDuplicates = { navController.navigate(Routes.DUPLICATES) },
@@ -330,14 +376,12 @@ fun TwNavGraph(navController: NavHostController) {
                     )
                 }
 
-                composable(
-                    Routes.NAS,
-                    enterTransition = { tabEnter },
-                    exitTransition = { tabExit },
-                    popEnterTransition = { tabEnter },
-                ) {
+                composable(Routes.NAS) {
                     NasScreen(
                         vm = nasVm,
+                        active = currentRoute == Routes.NAS,
+                        privateQuery = nasPrivateQuery,
+                        onPrivateQuery = { nasPrivateQuery = it },
                         likes = vm.likes,
                         history = vm.playbackHistory,
                         resumePolicy = vm.playerPrefs.resumePolicy,
@@ -345,19 +389,36 @@ fun TwNavGraph(navController: NavHostController) {
                         onEditConnection = ::editNas,
                         onSave = { save -> if (vm.folders.destination.isBlank()) vm.withStorageAccess(save) else save() },
                         onPublished = vm::loadLocalVideos,
+                        onShortFeed = { connection, items, index ->
+                            if (navController.currentDestination?.route == Routes.NAS) {
+                                nasShort = NasShortSession(connection.sourceKey(), items, index, SystemClock.elapsedRealtime())
+                                navController.navigate(Routes.NAS_SHORT)
+                            }
+                        },
                         onPlay = { videos, index, shuffle ->
                             openPlayer(PlaybackQueue.Nas(videos, nasVm.selectedConnectionId, index, shuffle))
                         },
                     )
                 }
 
-                composable(
-                    Routes.NAS_UPLOAD,
-                    enterTransition = { pushEnter },
-                    exitTransition = { pushExit },
-                    popEnterTransition = { popEnter },
-                    popExitTransition = { popExit },
-                ) {
+                composable(Routes.NAS_SHORT) {
+                    val session = nasShort
+                    val connection = nasVm.connections.firstOrNull { it.sourceKey() == session?.connectionKey && !it.needsPassword }
+                    if (session == null || connection == null) {
+                        LaunchedEffect(Unit) { if (navController.currentDestination?.route == Routes.NAS_SHORT) back() }
+                        return@composable
+                    }
+                    DisposableEffect(session) { onDispose { if (nasShort === session) nasShort = null } }
+                    NasShortFeedScreen(connection, session.items, session.start,
+                        privateMode = vm.playbackHistory.incognito,
+                        routeActive = currentRoute == Routes.NAS_SHORT,
+                        initialCommittedAt = session.committedAt,
+                        poster = { entry -> nasVm.videoEntry(entry)?.poster.orEmpty() },
+                        offlineUri = { entry -> nasVm.videoEntry(entry)?.let { nasVm.media.offlineUri(it) } },
+                        onClose = { if (navController.currentDestination?.route == Routes.NAS_SHORT) back() })
+                }
+
+                composable(Routes.NAS_UPLOAD) {
                     NasUploadScreen(nasVm, nasUpload, onBack = {
                         nasUpload = emptyList()
                         back()
@@ -371,13 +432,7 @@ fun TwNavGraph(navController: NavHostController) {
                     })
                 }
 
-                composable(
-                    Routes.NAS_EDIT,
-                    enterTransition = { pushEnter },
-                    exitTransition = { pushExit },
-                    popEnterTransition = { popEnter },
-                    popExitTransition = { popExit },
-                ) {
+                composable(Routes.NAS_EDIT) {
                     fun finishEdit() {
                         editingConnection = null
                         if (navController.currentDestination?.route == Routes.NAS_EDIT) navController.popBackStack()
@@ -390,12 +445,7 @@ fun TwNavGraph(navController: NavHostController) {
                     )
                 }
 
-                composable(
-                    Routes.MANAGER,
-                    enterTransition = { tabEnter },
-                    exitTransition = { tabExit },
-                    popEnterTransition = { tabEnter },
-                ) {
+                composable(Routes.MANAGER) {
                     ManagerScreen(
                         vm = vm, onSearch = ::search, onAuthor = ::authorVideos,
                         onSettings = { navController.navigate(Routes.SETTINGS) },
@@ -403,8 +453,7 @@ fun TwNavGraph(navController: NavHostController) {
                     )
                 }
 
-                composable(Routes.DOWNLOADS, enterTransition = { tabEnter }, exitTransition = { tabExit },
-                    popEnterTransition = { tabEnter }) {
+                composable(Routes.DOWNLOADS) {
                     DownloadScreen(vm, ::playFile, { video -> openPlayer(PlaybackQueue.Saved(listOf(video), 0)) }) {
                         vm.filterFolder(null)
                         vm.filterLocal(LocalFilter.DOWNLOADED)
@@ -419,33 +468,7 @@ fun TwNavGraph(navController: NavHostController) {
                     }
                 }
 
-                composable(
-                    Routes.PLAYER,
-                    enterTransition = {
-                        scaleIn(
-                            initialScale = 0.91f,
-                            animationSpec = tween(300, easing = AppEaseOut),
-                        ) + slideInVertically(
-                            initialOffsetY = { it / 14 },
-                            animationSpec = tween(300, easing = AppEaseOut),
-                        ) + fadeIn(tween(240, easing = AppEaseOut))
-                    },
-                    exitTransition = {
-                        fadeOut(tween(180))
-                    },
-                    popEnterTransition = {
-                        fadeIn(tween(200))
-                    },
-                    popExitTransition = {
-                        scaleOut(
-                            targetScale = 0.92f,
-                            animationSpec = tween(250, easing = AppEaseOut),
-                        ) + slideOutVertically(
-                            targetOffsetY = { it / 14 },
-                            animationSpec = tween(250, easing = AppEaseOut),
-                        ) + fadeOut(tween(200, easing = AppEaseOut))
-                    },
-                ) {
+                composable(Routes.PLAYER) {
                     val session = queue
                     if (session == null) {
                         // Process recreation cannot safely restore a network playlist from the route alone.
@@ -454,7 +477,12 @@ fun TwNavGraph(navController: NavHostController) {
                     }
                     val latestSession by rememberUpdatedState(session)
                     DisposableEffect(Unit) {
-                        onDispose { if (queue === latestSession) queue = null }
+                        onDispose {
+                            if (queue === latestSession) {
+                                queue = null
+                                discoveryCover = null
+                            }
+                        }
                     }
                     val playerVideos = when (session) {
                         is PlaybackQueue.Discovery -> {
@@ -506,46 +534,42 @@ fun TwNavGraph(navController: NavHostController) {
                             remember(session, vm.items) { session.resolve(vm.items) }
                         }
                     }
-                    PlayerScreen(
-                        videos = playerVideos,
-                        initialIndex = session.start,
-                        vm = vm,
-                        nasConnections = nasVm.connections,
-                        offlineUri = nasVm.media::offlineUri,
-                        shuffled = session.shuffled,
-                        idolQueue = session is PlaybackQueue.Discovery,
-                        onBack = { if (navController.currentDestination?.route == Routes.PLAYER) navController.popBackStack() },
-                        onNeedMore = {
-                            when (session) {
-                                is PlaybackQueue.Feed -> vm.loadMore()
-                                is PlaybackQueue.Discovery -> when (vm.discovery.source) {
-                                    DiscoverySource.TWI_IDOL -> if (!vm.discovery.idolBoard.isRandom) vm.discovery.loadIdols()
-                                    DiscoverySource.TWI_CLIP -> vm.discovery.loadClips()
-                                    DiscoverySource.SFM_COMPILE -> vm.discovery.loadSfm()
-                                    DiscoverySource.PEKTINO -> Unit
+                    val cover = discoveryCover
+                    CompositionLocalProvider(LocalDiscoveryCover provides DiscoveryCoverScope(shared, this, cover?.likeKey, cover?.poster)) {
+                        PlayerScreen(
+                            videos = playerVideos,
+                            initialIndex = session.start,
+                            vm = vm,
+                            nasConnections = nasVm.connections,
+                            offlineUri = nasVm.media::offlineUri,
+                            shuffled = session.shuffled,
+                            routeActive = currentRoute == Routes.PLAYER,
+                            initialCommittedAt = playerCommittedAt,
+                            openingCover = cover,
+                            idolQueue = session is PlaybackQueue.Discovery,
+                            onBack = { if (navController.currentDestination?.route == Routes.PLAYER) navController.popBackStack() },
+                            onNeedMore = {
+                                when (session) {
+                                    is PlaybackQueue.Feed -> vm.loadMore()
+                                    is PlaybackQueue.Discovery -> when (vm.discovery.source) {
+                                        DiscoverySource.TWI_IDOL -> if (!vm.discovery.idolBoard.isRandom) vm.discovery.loadIdols()
+                                        DiscoverySource.TWI_CLIP -> vm.discovery.loadClips()
+                                        DiscoverySource.SFM_COMPILE -> vm.discovery.loadSfm()
+                                        DiscoverySource.PEKTINO -> Unit
+                                    }
+                                    else -> Unit
                                 }
-                                else -> Unit
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
 
-                composable(
-                    Routes.SETTINGS,
-                    enterTransition = { pushEnter }, exitTransition = { pushExit },
-                    popEnterTransition = { popEnter }, popExitTransition = { popExit },
-                ) {
+                composable(Routes.SETTINGS) {
                     SettingsScreen(vm, onBack = { navController.popBackStack() }, onProxy = { navController.navigate(Routes.PROXY) },
                         onPreferences = { navController.navigate(Routes.PREFERENCES) })
                 }
 
-                composable(
-                    Routes.PROXY,
-                    enterTransition = { pushEnter },
-                    exitTransition = { pushExit },
-                    popEnterTransition = { popEnter },
-                    popExitTransition = { popExit },
-                ) {
+                composable(Routes.PROXY) {
                     ProxyScreen(
                         vm = vm,
                         onBack = { navController.popBackStack() },
@@ -556,13 +580,7 @@ fun TwNavGraph(navController: NavHostController) {
                     )
                 }
 
-                composable(
-                    Routes.PROXY_EDIT,
-                    enterTransition = { pushEnter },
-                    exitTransition = { pushExit },
-                    popEnterTransition = { popEnter },
-                    popExitTransition = { popExit },
-                ) {
+                composable(Routes.PROXY_EDIT) {
                     ProxyEditScreen(
                         scheme = editingScheme,
                         onBack = { navController.popBackStack() },
@@ -599,7 +617,7 @@ fun TwNavGraph(navController: NavHostController) {
         ) {
             val queue = vm.downloads
             val failures = queue.tasks.count { it.failure.isNotBlank() }
-            AppBottomBar(currentRoute, if (queue.pending) queue.percent else null, failures) { tab ->
+            AppBottomBar(if (currentRoute in tabRoutes) currentRoute else lastTabRoute, if (queue.pending) queue.percent else null, failures) { tab ->
                 if (tab == MainTab.DOWNLOADS && currentRoute != Routes.DOWNLOADS) {
                     vm.downloadTab = when {
                         queue.pending -> DownloadTab.TASKS

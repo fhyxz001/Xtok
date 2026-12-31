@@ -1,7 +1,6 @@
 package com.tw.downloader.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -44,11 +43,9 @@ internal fun HomeScreen(vm: WaterfallViewModel, active: Boolean, onMenu: () -> U
     }
     val loaded = channel.items
     val ranked = channel.ranked
-    val videos = remember(channel, generation, loaded, ranked, pager.loading) {
-        if (pager.loading) emptyList() else timeline.resolve(loaded, ranked)
-    }
+    val videos = remember(channel, generation, loaded, ranked) { timeline.resolve(loaded, ranked) }
     LaunchedEffect(channel, videos, generation) {
-        if (timeline.generation == generation && !pager.loading) timeline.rememberOrder(videos)
+        if (timeline.generation == generation) timeline.rememberOrder(videos)
     }
     val bottom = if (fullscreen) Modifier else Modifier.windowInsetsPadding(
         WindowInsets.navigationBars.add(WindowInsets(bottom = barHeight)).only(WindowInsetsSides.Bottom))
@@ -60,12 +57,20 @@ internal fun HomeScreen(vm: WaterfallViewModel, active: Boolean, onMenu: () -> U
                     home = HomeChrome(!active, channel, setFullscreen, header),
                     onNeedMore = { if (active) pager.more() })
             }
+            if (pager.loading && !fullscreen) {
+                LinearProgressIndicator(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 55.dp)
+                    .width(56.dp).height(2.dp), color = Cyan, trackColor = Color.Transparent)
+            }
         } else {
             TwTheme(AppTheme.NIGHT) {
                 Column(Modifier.fillMaxSize()) {
                     header()
                     when {
-                        pager.loading || pager.loadingMore -> Box(Modifier.fillMaxSize(), Alignment.Center) { LoadingPulse() }
+                        pager.loading || pager.loadingMore -> Box(Modifier.fillMaxSize()) {
+                            PlaybackPoster("", "正在加载${channel.range.label}", Modifier.matchParentSize())
+                            CircularProgressIndicator(Modifier.align(Alignment.Center).offset(y = 56.dp).size(20.dp),
+                                color = Cyan, strokeWidth = 2.dp)
+                        }
                         pager.loadError.isNotEmpty() -> EmptyPanel(Icons.Rounded.CloudOff, "视频暂时加载失败",
                             pager.loadError, "重新加载", channel::refresh) { TextButton(onClick = onDiscover) { Text("浏览其他来源") } }
                         else -> EmptyPanel(Icons.Rounded.VideoLibrary, "暂时没有新视频", "可以切换频道，或去发现看看其他来源。",
@@ -101,16 +106,5 @@ private fun HomeHeader(active: FeedRange, choose: (FeedRange) -> Unit, menu: () 
             }
         }
         ToolButton(Icons.Rounded.Search, "全局搜索", PureWhite, action = search)
-    }
-}
-
-@Composable
-private fun LoadingPulse() {
-    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "双点加载")
-    val distance by transition.animateFloat(-9f, 9f, androidx.compose.animation.core.infiniteRepeatable(
-        androidx.compose.animation.core.tween(480), androidx.compose.animation.core.RepeatMode.Reverse), label = "交错")
-    Box(contentAlignment = Alignment.Center) {
-        Box(Modifier.offset(x = distance.dp).size(13.dp).background(Cyan, CircleShape))
-        Box(Modifier.offset(x = (-distance).dp).size(13.dp).background(Heart.copy(.94f), CircleShape))
     }
 }

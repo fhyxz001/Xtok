@@ -1,7 +1,8 @@
 package com.tw.downloader.ui.screens
 
-import android.net.Uri
-import android.view.ViewGroup
+import android.os.SystemClock
+import android.view.LayoutInflater
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -45,11 +46,13 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.tw.downloader.R
 import com.tw.downloader.data.nas.NasConnection
 import com.tw.downloader.data.nas.NasEntry
 import com.tw.downloader.data.nas.NasPlayback
@@ -57,7 +60,14 @@ import com.tw.downloader.data.nas.NasProtocol
 import com.tw.downloader.data.nas.NasUrls
 import com.tw.downloader.data.nas.OpenListAuth
 import com.tw.downloader.data.nas.sourceKey
+import com.tw.downloader.data.player.PlaybackLoad
+import com.tw.downloader.data.player.StartupSource
+import com.tw.downloader.ui.components.PlaybackPoster
+import com.tw.downloader.ui.components.PlaybackWait
+import com.tw.downloader.ui.components.rememberPlaybackWait
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 internal sealed interface NasFeedItem {
@@ -92,10 +102,13 @@ internal fun NasShortFeedScreen(
     items: List<NasFeedItem>,
     initialIndex: Int = 0,
     privateMode: Boolean = false,
+    routeActive: Boolean = true,
+    initialCommittedAt: Long? = null,
+    poster: (NasEntry) -> String = { "" },
     offlineUri: suspend (NasEntry) -> String? = { null },
     onClose: () -> Unit,
 ) {
-    BackHandler(onBack = onClose)
+    BackHandler(enabled = routeActive, onBack = onClose)
     if (items.isEmpty()) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             IconButton(
@@ -145,20 +158,31 @@ internal fun NasShortFeedScreen(
 
     var visible by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     var paused by remember(settledPage) { mutableStateOf(false) }
-    var buffering by remember { mutableStateOf(false) }
-    var errorMsg by remember(settledPage) { mutableStateOf("") }
-    var retryToken by remember { mutableIntStateOf(0) }
-    var loadedKey by remember { mutableStateOf("") }
+    val video = (activeItem as? NasFeedItem.Video)?.entry
+    var retryToken by remember(settledPage, video) { mutableIntStateOf(0) }
+    val attempt = retryToken
+    var opened by remember { mutableStateOf(false) }
+    val load = remember(exoPlayer, settledPage, video, attempt) {
+        video?.let { PlaybackLoad(if (!opened) initialCommittedAt ?: SystemClock.elapsedRealtime() else SystemClock.elapsedRealtime()) }
+    }
+    SideEffect { opened = true }
+    val latestLoad by rememberUpdatedState(load)
+    val latestRouteActive by rememberUpdatedState(routeActive)
+    val errorMsg = load?.error.orEmpty()
+    val wait = rememberPlaybackWait(load, visible && !paused && routeActive)
+    fun current() = latestRouteActive && latestLoad === load && pagerState.settledPage == settledPage && retryToken == attempt
 
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) {
-                buffering = state == Player.STATE_BUFFERING
+    DisposableEffect(exoPlayer) { onDispose { exoPlayer.release() } }
+    DisposableEffect(exoPlayer, load) {
+        if (load == null) return@DisposableEffect onDispose { }
+        val analytics = object : AnalyticsListener {
+            override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
+                if (current() && load.matches(eventTime)) load.rendered(renderTimeMs)
             }
 
-            override fun onPlayerError(error: PlaybackException) {
-                buffering = false
-                errorMsg = when (error.errorCode) {
+            override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
+                if (!current() || !load.matches(eventTime)) return
+                load.error = when (error.errorCode) {
                     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连接失败，请检查地址与网络"
                     PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "无权访问或链接失效（${error.errorCode}）"
@@ -167,10 +191,18 @@ internal fun NasShortFeedScreen(
                 }
             }
         }
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (current() && exoPlayer.currentMediaItem?.mediaId == load.mediaId) {
+                    load.buffering = state == Player.STATE_BUFFERING
+                }
+            }
+        }
+        exoPlayer.addAnalyticsListener(analytics)
         exoPlayer.addListener(listener)
         onDispose {
+            exoPlayer.removeAnalyticsListener(analytics)
             exoPlayer.removeListener(listener)
-            exoPlayer.release()
         }
     }
 
@@ -191,35 +223,31 @@ internal fun NasShortFeedScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    // Load active video or pause when settled on an image album.
-    LaunchedEffect(activeItem, connKey, retryToken) {
-        if (activeItem is NasFeedItem.Video) {
-            val entry = activeItem.entry
-            val itemKey = "$connKey|${entry.path}|${entry.modifiedMs}|$retryToken"
-            if (loadedKey != itemKey) {
-                errorMsg = ""
-                buffering = true
-                val resolvedUrl = runCatching {
-                    resolveNasMediaUrl(connection, entry, offlineUri)
-                }.getOrElse {
-                    buffering = false
-                    errorMsg = "无法解析视频地址：${it.message ?: "网络或鉴权失败"}"
-                    return@LaunchedEffect
-                }
-                loadedKey = itemKey
-                exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(resolvedUrl)))
-                exoPlayer.prepare()
-            }
-        } else {
-            buffering = false
-            exoPlayer.pause()
-            exoPlayer.clearMediaItems()
-            loadedKey = ""
+    LaunchedEffect(exoPlayer, load, routeActive) {
+        if (!routeActive || load?.preparedAt != null) return@LaunchedEffect
+        exoPlayer.pause()
+        exoPlayer.clearMediaItems()
+        if (video == null || load == null) return@LaunchedEffect
+        try {
+            val url = resolveNasMediaUrl(connection, video, offlineUri)
+            ensureActive()
+            if (!current()) return@LaunchedEffect
+            load.resolvedAt = SystemClock.elapsedRealtime()
+            if (!privateMode) load.source = if (url.startsWith("content:") || url.startsWith("file:") || url.startsWith('/'))
+                StartupSource.LOCAL else StartupSource.NAS
+            exoPlayer.setMediaItem(MediaItem.Builder().setUri(url).setMediaId(load.mediaId).build())
+            load.preparedAt = SystemClock.elapsedRealtime()
+            exoPlayer.prepare()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (current()) load.error = "无法打开视频，请检查 NAS 网络与访问权限"
         }
     }
 
-    LaunchedEffect(exoPlayer, activeItem, visible, paused, errorMsg) {
-        exoPlayer.playWhenReady = activeItem is NasFeedItem.Video && visible && !paused && errorMsg.isEmpty()
+    val prepared = load?.preparedAt != null
+    LaunchedEffect(exoPlayer, load, prepared, visible, paused, errorMsg, routeActive) {
+        exoPlayer.playWhenReady = prepared && routeActive && visible && !paused && errorMsg.isEmpty()
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -234,13 +262,12 @@ internal fun NasShortFeedScreen(
                     entry = item.entry,
                     exoPlayer = if (isSettled) exoPlayer else null,
                     paused = paused && isSettled,
-                    buffering = buffering && isSettled,
+                    poster = poster(item.entry),
+                    firstFrame = isSettled && load?.firstFrame == true,
+                    wait = if (isSettled) wait else PlaybackWait.NONE,
                     errorMsg = if (isSettled) errorMsg else "",
                     onTogglePause = { if (isSettled) paused = !paused },
-                    onRetry = {
-                        errorMsg = ""
-                        retryToken++
-                    },
+                    onRetry = { if (isSettled) retryToken++ },
                 )
                 is NasFeedItem.ImageAlbum -> NasImageAlbumPage(
                     connection = connection,
@@ -301,7 +328,9 @@ private fun NasShortVideoPage(
     entry: NasEntry,
     exoPlayer: ExoPlayer?,
     paused: Boolean,
-    buffering: Boolean,
+    poster: String,
+    firstFrame: Boolean,
+    wait: PlaybackWait,
     errorMsg: String,
     onTogglePause: () -> Unit,
     onRetry: () -> Unit,
@@ -317,29 +346,33 @@ private fun NasShortVideoPage(
         if (exoPlayer != null) {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        )
-                        this.player = exoPlayer
+                    (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, FrameLayout(ctx), false) as PlayerView).apply {
+                        setKeepContentOnPlayerReset(true)
                     }
                 },
-                update = { it.player = exoPlayer },
+                update = { if (it.player !== exoPlayer) it.player = exoPlayer },
+                onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
         }
+        PlaybackPoster(poster, entry.name, Modifier.matchParentSize(), visible = !firstFrame, contentScale = ContentScale.Fit)
 
-        if (buffering && errorMsg.isEmpty()) {
+        if (errorMsg.isEmpty() && (wait == PlaybackWait.STARTING || wait == PlaybackWait.BUFFERING)) {
             CircularProgressIndicator(
                 color = Color.White,
                 strokeWidth = 2.5.dp,
-                modifier = Modifier.align(Alignment.Center).size(36.dp),
+                modifier = Modifier.align(Alignment.Center).size(if (wait == PlaybackWait.BUFFERING) 24.dp else 36.dp),
             )
         }
 
-        if (errorMsg.isNotEmpty()) {
+        val message = errorMsg.ifBlank {
+            when (wait) {
+                PlaybackWait.STARTUP_SLOW -> "等待首帧时间较长，请检查 NAS 网络"
+                PlaybackWait.BUFFERING_SLOW -> "播放缓冲时间较长，请检查 NAS 网络"
+                else -> ""
+            }
+        }
+        if (message.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -351,7 +384,7 @@ private fun NasShortVideoPage(
             ) {
                 Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
                 Spacer(Modifier.height(8.dp))
-                Text(errorMsg, color = Color.White, fontSize = 13.sp)
+                Text(message, color = Color.White, fontSize = 13.sp)
                 Spacer(Modifier.height(6.dp))
                 TextButton(onClick = onRetry) { Text("重试", color = Color.White) }
             }

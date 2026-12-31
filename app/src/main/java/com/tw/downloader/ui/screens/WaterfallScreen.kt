@@ -212,7 +212,6 @@ private fun Spotlight(video: VideoEntry, range: FeedRange, liked: Boolean, onLik
     val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - pageGutter * 2
     Box(Modifier.fillMaxWidth().height((width / 1.73f).coerceIn(176.dp, 288.dp)).clip(RoundedCornerShape(20.dp))
         .combinedClickable(onClickLabel = "播放", onClick = play, onLongClick = select, onLongClickLabel = "多选")) {
-        VideoPoster(video.poster, Modifier.matchParentSize())
         PosterPreview(video)
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(
             0f to Color.Black.copy(.25f), .32f to Color.Transparent, 1f to Color.Black.copy(.92f))))

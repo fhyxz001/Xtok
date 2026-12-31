@@ -7,7 +7,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,7 +43,7 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
         LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
             item {
                 SettingsGroup("播放") {
-                    SettingSwitch(Icons.AutoMirrored.Rounded.VolumeOff, "静音播放", vm.playerPrefs.muted) { muted ->
+                    SettingSwitch(AppIcons.Muted, "静音播放", vm.playerPrefs.muted) { muted ->
                         vm.updatePlayerPrefs(vm.playerPrefs.copy(muted = muted))
                     }
                     ActionRow(Icons.Rounded.PlayCircleOutline, "再次打开视频时", detail = vm.playerPrefs.resumePolicy.label) { panel = SettingsPanel.RESUME }
@@ -53,12 +52,12 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
             item {
                 SettingsGroup("浏览") {
                     ActionRow(Icons.Rounded.Palette, "主题", detail = personal.theme.label) { panel = SettingsPanel.THEME }
-                    ActionRow(Icons.Rounded.Tune, "内容偏好", detail = "推荐与屏蔽", onClick = onPreferences)
+                    ActionRow(AppIcons.Filter, "内容偏好", detail = "推荐与屏蔽", onClick = onPreferences)
                 }
             }
             item {
                 SettingsGroup("隐私与网络") {
-                    ActionRow(Icons.Rounded.History, "播放历史", detail = if (history.persistent) "保存在此设备" else "仅本次使用") { panel = SettingsPanel.HISTORY }
+                    ActionRow(AppIcons.History, "播放历史", detail = if (history.persistent) "保存在此设备" else "仅本次使用") { panel = SettingsPanel.HISTORY }
                     ActionRow(Icons.Rounded.Wifi, "网络与流量", detail = "预览、预加载与代理") { panel = SettingsPanel.NETWORK }
                 }
             }
@@ -85,7 +84,7 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
             }
         }
         SettingsPanel.HISTORY -> ActionSheet("播放历史", ::close) {
-            SettingSwitch(Icons.Rounded.History, "保留播放历史", history.persistent,
+            SettingSwitch(AppIcons.History, "保留播放历史", history.persistent,
                 if (history.persistent) "保存在此设备，下次可继续观看" else "仅本次使用，重启后不保留") { keep ->
                 if (keep) vm.playbackStore.setPersistence(true) else { close(); disableHistory = true }
             }
@@ -148,7 +147,8 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
 
 @Composable
 private fun ChoiceRow(label: String, selected: Boolean, select: () -> Unit) {
-    ActionRow(if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, label, onClick = select)
+    ActionRow(if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+        label, color = if (selected) ActionInk else TextPrimary, onClick = select)
 }
 
 @Composable
@@ -177,7 +177,7 @@ private fun UpdateRouteSheet(vm: WaterfallViewModel, close: () -> Unit) {
                 ActionRow(
                     if (selected) Icons.Rounded.Check else Icons.Rounded.Public,
                     label,
-                    if (selected) Accent else TextPrimary,
+                    if (selected) ActionInk else TextPrimary,
                 ) {
                     if (mode == MIRROR_CUSTOM) {
                         customMirrorInput = vm.mirrorSelection.customUrl
@@ -227,7 +227,7 @@ private fun UpdateRouteSheet(vm: WaterfallViewModel, close: () -> Unit) {
                         vm.showToast("已保存更新线路")
                         close()
                     }
-                }) { Text("保存", color = Accent) }
+                }) { Text("保存", color = ActionInk) }
             },
             dismissButton = {
                 TextButton(onClick = { customMirrorDialog = false }) {
@@ -357,13 +357,13 @@ internal fun UpdateDialog(
             when {
                 checkingUpdate || updateDownloading -> Unit
                 hasReadyApk && needsInstallPermission -> TextButton(onClick = onInstall) {
-                    Text("去授权 / 安装", color = Accent)
+                    Text("去授权 / 安装", color = ActionInk)
                 }
                 updateError.isNotEmpty() && release == null -> TextButton(onClick = onCheckUpdate) {
-                    Text("重新检查", color = Accent)
+                    Text("重新检查", color = ActionInk)
                 }
                 release != null -> TextButton(onClick = onDownload) {
-                    Text(if (updateError.isEmpty()) "立即更新" else "重试", color = Accent)
+                    Text(if (updateError.isEmpty()) "立即更新" else "重试", color = ActionInk)
                 }
             }
         },

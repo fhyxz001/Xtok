@@ -3,7 +3,6 @@ package com.tw.downloader.ui.screens
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -87,8 +86,8 @@ internal fun ColumnScope.IdolRanking(
                 LazyVerticalGrid(
                     videoColumns(),
                     state = grid,
-                    contentPadding = gridPadding,
-                    horizontalArrangement = gridGap,
+                    contentPadding = videoGridPadding,
+                    horizontalArrangement = videoGridGap,
                     verticalArrangement = gridGap,
                     modifier = Modifier.fillMaxSize(),
                 ) {

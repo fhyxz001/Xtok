@@ -2,6 +2,7 @@ package com.tw.downloader.ui.screens
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -37,12 +38,12 @@ internal fun NasUploadScreen(
     LaunchedEffect(Unit) { vm.ensureLoaded() }
     BackHandler { if (videos.isNotEmpty() && directory.isNotEmpty()) vm.goUp() else onBack() }
 
-    TabPage {
+    Column(Modifier.fillMaxSize().background(Background).safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { SubpageHeader("选择 NAS 目录", onBack) }
             if (videos.isNotEmpty() && !vm.readingConfig && !vm.configError) {
-                if (connection != null) ToolButton(Icons.Rounded.Settings, "编辑连接") { onEditConnection(connection) }
-                ToolButton(Icons.Rounded.Add, "添加连接", Accent, action = onAddConnection)
+                if (connection != null) ToolButton(AppIcons.Settings, "编辑连接") { onEditConnection(connection) }
+                ToolButton(AppIcons.Add, "添加连接", Accent, action = onAddConnection)
             }
         }
         when {
@@ -52,7 +53,7 @@ internal fun NasUploadScreen(
             connection == null -> EmptyPanel(Icons.Rounded.Dns, "还没有 NAS 连接", "添加支持写入的 WebDAV 或 SMB 连接。", "添加连接", onAddConnection)
             else -> {
                 if (vm.connections.size > 1) {
-                    SectionTabs(vm.connections.map { it.name }, vm.connections.indexOf(connection)) { vm.selectConnection(vm.connections[it].id) }
+                    FilterTabs(vm.connections.map { it.name }, vm.connections.indexOf(connection)) { vm.selectConnection(vm.connections[it].id) }
                 }
                 val destination = "${connection.name} /$directory"
                 val folders = vm.entries.filter { it.isDirectory }
@@ -72,7 +73,7 @@ internal fun NasUploadScreen(
                             ActionRow(Icons.Rounded.Lock, "请重新输入此连接的密码") { onEditConnection(connection) }
                         }
                         vm.loading -> item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
-                        vm.error.isNotEmpty() -> item { ActionRow(Icons.Rounded.Refresh, vm.error, Error, "重试", vm::refresh) }
+                        vm.error.isNotEmpty() -> item { ActionRow(AppIcons.Refresh, vm.error, Error, "重试", vm::refresh) }
                         folders.isEmpty() -> item {
                             Text("当前目录没有子文件夹。", color = TextSecondary, modifier = Modifier.padding(pageGutter))
                         }
@@ -85,7 +86,7 @@ internal fun NasUploadScreen(
                     Text(if (media.busy) "NAS 正在处理其他任务，请稍候。" else media.result.ifEmpty { "正在加载 NAS 媒体库…" },
                         color = TextSecondary, modifier = Modifier.padding(horizontal = pageGutter))
                 }
-                Button(onClick = { confirm = true }, enabled = ready,
+                Button(onClick = { confirm = true }, enabled = ready, shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = pageGutter, vertical = 12.dp)) {
                     Text("推送 ${videos.size} 个视频到此目录")
                 }

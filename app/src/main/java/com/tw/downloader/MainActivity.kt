@@ -21,9 +21,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.tw.downloader.ui.navigation.Routes
 import com.tw.downloader.ui.navigation.TwNavGraph
+import com.tw.downloader.ui.navigation.usesVideoCanvas
 import com.tw.downloader.ui.theme.Background
 import com.tw.downloader.ui.theme.TextPrimary
 import com.tw.downloader.ui.theme.TwTheme
@@ -130,27 +132,33 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             TwTheme(settings.theme) {
+                val navController = if (gated) null else rememberNavController()
+                val route = navController?.currentBackStackEntryAsState()?.value?.destination?.route ?: Routes.HOME
                 val light = Background.luminance() > .5f
-                DisposableEffect(light) {
-                    val style = if (light) SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT) else SystemBarStyle.dark(Color.TRANSPARENT)
+                // The feed stays black even before a player exists (loading, error or an empty library).
+                val lightBars = light && (navController == null || !usesVideoCanvas(route))
+                DisposableEffect(lightBars) {
+                    val style = if (lightBars) SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT) else SystemBarStyle.dark(Color.TRANSPARENT)
                     enableEdgeToEdge(style, style)
+                    onDispose { }
+                }
+                DisposableEffect(light) {
                     if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(true)
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     onDispose { }
                 }
-                if (gated) {
+                if (navController == null) {
                     Box(Modifier.fillMaxSize().background(Background), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("应用已锁定", color = TextPrimary, style = MaterialTheme.typography.titleLarge)
                             Spacer(Modifier.height(16.dp))
-                            Button({ authenticate { gated = false } }) { Text("验证身份并解锁") }
+                            Button({ authenticate { gated = false } }, shape = MaterialTheme.shapes.small) { Text("验证身份并解锁") }
                         }
                     }
                 } else {
-                    val navController = rememberNavController()
                     LaunchedEffect(Unit) { (application as TwApp).archive.retry() }
                     CompositionLocalProvider(LocalContentColor provides TextPrimary) {
-                        TwNavGraph(navController = navController)
+                        TwNavGraph(navController, route)
                     }
                     LaunchedEffect(openDownloads) {
                         if (openDownloads) {

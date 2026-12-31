@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -55,9 +56,12 @@ fun PageHeader(title: String, detail: String = "", actions: @Composable RowScope
         Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = pageGutter, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, style = MaterialTheme.typography.headlineLarge, color = TextPrimary)
-        Text(detail, style = MaterialTheme.typography.bodyMedium, color = TextTertiary,
-            modifier = Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.headlineLarge, color = TextPrimary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = TextTertiary,
+                modifier = Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         actions()
     }
 }
@@ -65,7 +69,7 @@ fun PageHeader(title: String, detail: String = "", actions: @Composable RowScope
 @Composable
 fun ToolButton(icon: ImageVector, label: String, tint: Color = TextPrimary, enabled: Boolean = true, action: () -> Unit) {
     IconButton(onClick = action, enabled = enabled) {
-        Icon(icon, label, tint = if (enabled) tint else TextTertiary, modifier = Modifier.size(24.dp))
+        Icon(icon, label, tint = if (enabled) tint else TextPrimary.copy(.32f), modifier = Modifier.size(24.dp))
     }
 }
 
@@ -74,28 +78,32 @@ fun SearchHeader(query: String, hint: String, onChange: (String) -> Unit, onClos
     val focus = remember { FocusRequester() }
     val manager = LocalFocusManager.current
     LaunchedEffect(Unit) { if (query.isEmpty()) focus.requestFocus() }
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = pageGutter, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    fun submit() { onSubmit(); manager.clearFocus() }
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        ToolButton(AppIcons.Back, "返回", action = onClose)
         Row(
-            Modifier.weight(1f).clip(MaterialTheme.shapes.small).background(SurfaceVariant).padding(start = 14.dp),
+            Modifier.weight(1f).clip(MaterialTheme.shapes.small).background(SurfaceVariant).padding(start = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Rounded.Search, null, tint = TextSecondary, modifier = Modifier.size(21.dp))
+            Icon(AppIcons.Search, null, tint = TextSecondary, modifier = Modifier.size(18.dp))
             BasicTextField(
                 value = query, onValueChange = onChange, singleLine = true,
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp).focusRequester(focus),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextPrimary),
                 cursorBrush = SolidColor(Accent), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSubmit(); manager.clearFocus() }),
+                keyboardActions = KeyboardActions(onSearch = { submit() }),
                 decorationBox = { input ->
-                    Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.heightIn(min = 40.dp), contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) Text(hint, color = TextTertiary, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         input()
                     }
                 },
             )
-            if (query.isNotEmpty()) ToolButton(Icons.Rounded.Cancel, "清空", TextTertiary) { onChange(""); focus.requestFocus() }
+            if (query.isNotEmpty()) IconButton(onClick = { onChange(""); focus.requestFocus() }, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Rounded.Cancel, "清空", tint = TextTertiary, modifier = Modifier.size(18.dp))
+            }
         }
-        TextButton(onClick = onClose) { Text("取消") }
+        TextButton(onClick = ::submit) { Text("搜索", color = ActionInk, style = MaterialTheme.typography.titleMedium) }
     }
 }
 
@@ -121,11 +129,11 @@ fun SelectionBar(count: Int, all: Boolean, action: String, onCancel: () -> Unit,
         Modifier.fillMaxWidth().background(BottomBarBg).navigationBarsPadding()
             .height(barHeight).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        ToolButton(Icons.Rounded.Close, "退出多选", action = onCancel)
+        ToolButton(AppIcons.Close, "退出多选", action = onCancel)
         Text("已选 $count", color = TextPrimary, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f), maxLines = 1)
-        TextButton(onClick = onAll) { Text(if (all) "取消全选" else "全选") }
+        TextButton(onClick = onAll) { Text(if (all) "取消全选" else "全选", color = TextPrimary) }
         Spacer(Modifier.width(6.dp))
-        Button(onClick = onAction, enabled = enabled, colors = ButtonDefaults.buttonColors(
+        Button(onClick = onAction, enabled = enabled, shape = MaterialTheme.shapes.small, colors = ButtonDefaults.buttonColors(
             containerColor = if (destructive) Error else Accent,
             contentColor = if (destructive) MaterialTheme.colorScheme.onError else OnAccent,
         )) { Text(action) }
@@ -147,7 +155,7 @@ fun EmptyPanel(icon: ImageVector, title: String, detail: String, actionLabel: St
         Spacer(Modifier.height(6.dp))
         Text(detail, style = MaterialTheme.typography.bodyMedium, color = TextSecondary, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(16.dp))
-        if (actionLabel.isNotEmpty()) Button(onClick = onAction) { Text(actionLabel) }
+        if (actionLabel.isNotEmpty()) Button(onClick = onAction, shape = MaterialTheme.shapes.small) { Text(actionLabel) }
         extra()
     }
 }
@@ -158,23 +166,35 @@ fun ActionSheet(title: String, onDismiss: () -> Unit, content: @Composable Colum
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = BackgroundElevated,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-            Text(title, color = TextPrimary, style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, color = TextPrimary, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
             content()
         }
     }
 }
 
 @Composable
-internal fun SettingSwitch(icon: ImageVector, label: String, checked: Boolean, detail: String = "", change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = change)
+internal fun SettingSwitch(icon: ImageVector, label: String, checked: Boolean, detail: String = "",
+                           enabled: Boolean = true, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = change)
         .heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = TextPrimary, modifier = Modifier.size(22.dp))
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             Text(label, style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
             if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         }
-        Switch(checked = checked, onCheckedChange = null)
+        SwitchIndicator(checked, enabled)
+    }
+}
+
+/** The containing row owns the single accessible switch and its full touch target. */
+@Composable
+internal fun SwitchIndicator(checked: Boolean, enabled: Boolean) {
+    val track by animateColorAsState(if (checked) Accent else BorderStrong.copy(.55f), label = "switch track")
+    val offset by animateDpAsState(if (checked) 18.dp else 0.dp, label = "switch thumb")
+    Box(Modifier.size(44.dp, 26.dp).background(if (enabled) track else track.copy(.22f), CircleShape).padding(2.dp)) {
+        Box(Modifier.offset(x = offset).size(22.dp).background(PureWhite.copy(if (enabled) 1f else .5f), CircleShape))
     }
 }
 
@@ -212,8 +232,9 @@ fun openExternalUrl(context: Context, rawUrl: String?) {
 
 @Composable
 fun SubpageHeader(title: String, onBack: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        ToolButton(Icons.Rounded.ChevronLeft, "返回", action = onBack)
-        Text(title, style = MaterialTheme.typography.titleLarge, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+        ToolButton(AppIcons.Back, "返回", action = onBack)
+        Text(title, modifier = Modifier.align(Alignment.Center).padding(horizontal = 48.dp),
+            style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

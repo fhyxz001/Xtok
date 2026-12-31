@@ -12,8 +12,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 
@@ -60,7 +58,7 @@ fun HeartBurstItem(
     val liftY = -p * 180f
 
     Icon(
-        imageVector = Icons.Rounded.Favorite,
+        imageVector = AppIcons.Like,
         contentDescription = null,
         tint = burst.color,
         modifier = Modifier

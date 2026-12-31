@@ -32,7 +32,7 @@ private fun highlight(value: String, words: List<String>) = buildAnnotatedString
     for (term in words) {
         var index = value.indexOf(term, ignoreCase = true)
         while (index >= 0) {
-            addStyle(SpanStyle(color = Accent), index, index + term.length)
+            addStyle(SpanStyle(color = ActionInk), index, index + term.length)
             index = value.indexOf(term, index + term.length, ignoreCase = true)
         }
     }
@@ -141,7 +141,7 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
                             catch (_: Exception) { vm.showToast("清空索引失败") }
                         }
                     }) { Text("清空在线索引 · "+indexed.size+" 条") }
-                    if (privateMode) Text("无痕模式 · 不记录本次搜索", color = Accent)
+                    if (privateMode) Text("无痕模式 · 不记录本次搜索", color = ActionInk)
                 }
                 if (!privateMode && library.recent.isNotEmpty()) {
                     item {
@@ -150,7 +150,7 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
                             TextButton(onClick = { store.update { it.copy(recent = emptyList()) } }) { Text("清空") }
                         }
                     }
-                    items(library.recent) { term -> ActionRow(Icons.Rounded.Search, term) { query = term } }
+                    items(library.recent) { term -> ActionRow(AppIcons.Search, term) { query = term } }
                 }
             }
         } else if (searching || (!currentOnly && (reading || vm.localLoading))) {
@@ -171,7 +171,7 @@ internal fun GlobalSearchScreen(vm: WaterfallViewModel, nas: NasViewModel, back:
         } else key(tab, query) {
             val playlist = remember(hits) { hits.map { it.video } }
             LazyColumn(contentPadding = gridPadding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(authors) { author -> ActionRow(Icons.Rounded.Person, "@${author.displayHandle}", detail = author.note) {
+                items(authors) { author -> ActionRow(AppIcons.Profile, "@${author.displayHandle}", detail = author.note) {
                     save(); query = author.handle; tab = SearchScope.AUTHOR
                 } }
                 item {

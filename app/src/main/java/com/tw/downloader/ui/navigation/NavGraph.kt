@@ -23,12 +23,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.TextButton
+import com.tw.downloader.ui.components.AppIcons
 import com.tw.downloader.ui.components.barHeight
 import com.tw.downloader.viewmodel.DownloadTab
 import kotlinx.coroutines.delay
@@ -36,7 +39,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
-import com.tw.downloader.ui.components.ActionSheet
 import com.tw.downloader.ui.components.ActionRow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,7 +52,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
 import com.tw.downloader.data.model.AuthorRelation
 import com.tw.downloader.data.model.LocalMediaItem
 import com.tw.downloader.data.model.ProxyScheme
@@ -96,6 +97,8 @@ object Routes {
 
 private val tabRoutes = setOf(Routes.HOME, Routes.WATERFALL, Routes.LOCAL, Routes.NAS, Routes.DOWNLOADS, Routes.MANAGER)
 private val immersiveRoutes = setOf(Routes.PLAYER, Routes.NAS_SHORT)
+internal fun usesVideoCanvas(route: String) = route == Routes.HOME || route in immersiveRoutes
+
 private fun fullPageFade(from: String?, to: String?): Boolean =
     from in immersiveRoutes || to in immersiveRoutes || (from in tabRoutes && to in tabRoutes)
 
@@ -109,7 +112,7 @@ private fun NavigationContent(vm: WaterfallViewModel, nas: NasViewModel, route: 
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-fun TwNavGraph(navController: NavHostController) {
+fun TwNavGraph(navController: NavHostController, currentRoute: String) {
     val vm: WaterfallViewModel = viewModel()
     val nasVm: NasViewModel = viewModel()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -238,8 +241,6 @@ fun TwNavGraph(navController: NavHostController) {
         }
     }
 
-    val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route ?: Routes.HOME
     val nasTasksVisible = currentRoute == Routes.DOWNLOADS && vm.nasDownloadTab
     LaunchedEffect(vm, lifecycle, nasTasksVisible) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.watchNasDownloadCompletions(refresh = !nasTasksVisible) }
@@ -602,6 +603,19 @@ fun TwNavGraph(navController: NavHostController) {
             }
         }
 
+        fun selectTab(tab: MainTab) {
+            if (tab == MainTab.DOWNLOADS && currentRoute != Routes.DOWNLOADS) {
+                val downloads = vm.downloads
+                vm.downloadTab = when {
+                    downloads.pending -> DownloadTab.TASKS
+                    downloads.tasks.any { it.failure.isNotBlank() } -> DownloadTab.FAILED
+                    downloads.tasks.isNotEmpty() -> DownloadTab.TASKS
+                    vm.completedDownloads.isNotEmpty() -> DownloadTab.COMPLETED
+                    else -> DownloadTab.TASKS
+                }
+            }
+            switchTab(tab)
+        }
         // Selection actions take the place of primary navigation.
         AnimatedVisibility(
             visible = showBottomBar,
@@ -615,20 +629,10 @@ fun TwNavGraph(navController: NavHostController) {
                 animationSpec = tween(200, easing = AppEaseOut),
             ) + fadeOut(tween(180)),
         ) {
-            val queue = vm.downloads
-            val failures = queue.tasks.count { it.failure.isNotBlank() }
-            AppBottomBar(if (currentRoute in tabRoutes) currentRoute else lastTabRoute, if (queue.pending) queue.percent else null, failures) { tab ->
-                if (tab == MainTab.DOWNLOADS && currentRoute != Routes.DOWNLOADS) {
-                    vm.downloadTab = when {
-                        queue.pending -> DownloadTab.TASKS
-                        failures > 0 -> DownloadTab.FAILED
-                        queue.tasks.isNotEmpty() -> DownloadTab.TASKS
-                        vm.completedDownloads.isNotEmpty() -> DownloadTab.COMPLETED
-                        else -> DownloadTab.TASKS
-                    }
-                }
-                switchTab(tab)
-            }
+            val downloads = vm.downloads
+            AppBottomBar(if (currentRoute in tabRoutes) currentRoute else lastTabRoute,
+                if (downloads.pending) downloads.percent else null,
+                downloads.tasks.count { it.failure.isNotBlank() }, ::selectTab)
         }
 
         vm.notice?.let { notice ->
@@ -690,23 +694,24 @@ fun TwNavGraph(navController: NavHostController) {
                         indication = null,
                         onClick = {},
                     )
+                    .verticalScroll(rememberScrollState())
                     .padding(vertical = 16.dp),
             ) {
                 Text(
                     "我的菜单",
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                 )
                 HorizontalDivider(color = TextPrimary.copy(alpha = 0.08f), modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-                ActionRow(Icons.Rounded.Refresh, "换一批视频", detail = "刷新当前频道") {
+                ActionRow(AppIcons.Refresh, "换一批视频", detail = "刷新当前频道") {
                     dismissDrawer(); vm.home.refresh()
                 }
-                ActionRow(Icons.Rounded.Tune, "内容偏好") { dismissDrawer(); navController.navigate(Routes.PREFERENCES) }
+                ActionRow(AppIcons.Filter, "内容偏好") { dismissDrawer(); navController.navigate(Routes.PREFERENCES) }
+                ActionRow(AppIcons.Download, "下载中心") { dismissDrawer(); selectTab(MainTab.DOWNLOADS) }
                 ActionRow(Icons.Rounded.Dns, "NAS 文件") { dismissDrawer(); nas() }
-                Spacer(Modifier.weight(1f))
                 HorizontalDivider(color = TextPrimary.copy(alpha = 0.08f), modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-                ActionRow(Icons.Rounded.Settings, "设置") { dismissDrawer(); navController.navigate(Routes.SETTINGS) }
+                ActionRow(AppIcons.Settings, "设置") { dismissDrawer(); navController.navigate(Routes.SETTINGS) }
             }
         }
     }

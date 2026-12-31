@@ -108,14 +108,14 @@ internal fun NasScreen(
 
     TabPage {
         if (vm.readingConfig || vm.configError) {
-            PageHeader("NAS")
+            PageHeader("NAS 文件")
             if (vm.configError) EmptyPanel(Icons.Rounded.Lock, "无法安全读取 NAS 配置",
                 "原配置已保留，请解锁设备后重试。", "重试", vm::loadConnections)
             else GridLoading()
             return@TabPage
         }
         if (searching) SearchHeader(query, hint, { query = it }, ::closeSearch)
-        else PageHeader("NAS", connection?.name.orEmpty()) {
+        else PageHeader("NAS 文件", connection?.name.orEmpty()) {
             if (connection != null) {
                 ToolButton(Icons.Rounded.Search, hint) { searching = true }
                 ToolButton(Icons.Rounded.Settings, "编辑连接") { onEditConnection(connection) }

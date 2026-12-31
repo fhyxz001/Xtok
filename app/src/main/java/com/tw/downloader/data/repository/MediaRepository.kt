@@ -122,12 +122,12 @@ class MediaRepository(context: Context) {
     suspend fun fetchMedia(
         range: FeedRange = FeedRange.DAILY,
         page: Int = 1,
-        perPage: Int = getPerPage(),
+        perPage: Int = DEFAULT_FEED_PAGE_SIZE,
         category: String = "",
         sort: String = "",
     ): WaterfallPage = withContext(Dispatchers.IO) {
         val safePage = page.coerceAtLeast(1)
-        val safePerPage = if (perPage in ALLOWED_PER_PAGE) perPage else 30
+        val safePerPage = if (perPage in ALLOWED_PER_PAGE) perPage else DEFAULT_FEED_PAGE_SIZE
         if (range == FeedRange.FOR_YOU) {
             val sources = listOf(FeedRange.DAILY, FeedRange.WEEKLY, FeedRange.RANDOM)
             val pages = sources.map { source -> async {
@@ -635,14 +635,6 @@ class MediaRepository(context: Context) {
 
     fun saveProxyConfig(config: ProxyConfig) {
         prefs.edit().putString("proxy_config", json.encodeToString(config)).apply()
-    }
-
-    fun getPerPage(): Int =
-        prefs.getInt("waterfall_per_page", 30).let { if (it in ALLOWED_PER_PAGE) it else 30 }
-
-    fun savePerPage(perPage: Int) {
-        val safe = if (perPage in ALLOWED_PER_PAGE) perPage else 30
-        prefs.edit().putInt("waterfall_per_page", safe).apply()
     }
 
     internal fun discoverySelection() = DiscoverySelection(

@@ -30,13 +30,15 @@ import com.tw.downloader.utils.FormatUtils
 import com.tw.downloader.data.download.DownloadTask
 import com.tw.downloader.viewmodel.WaterfallViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 @Composable
 internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Unit,
                             playNasDownload: (VideoEntry) -> Unit, onBrowseDownloads: () -> Unit) {
     if (vm.nasDownloadTab) {
-        NasRemoteDownloadScreen(vm.nasDownloads, { vm.nasDownloadTab = false }, playNasDownload)
+        NasRemoteDownloadScreen(vm.nasDownloads, { vm.nasDownloadTab = false; vm.nasDownloadFocus = null },
+            playNasDownload, vm.nasDownloadFocus, { vm.nasDownloadFocus = null })
         return
     }
     val queue = vm.downloads
@@ -52,7 +54,7 @@ internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Un
         PageHeader("下载中心") {
             ToolButton(Icons.Rounded.Settings, "下载设置") { settings = true }
         }
-        SectionTabs(listOf("手机", "NAS"), 0) { if (it == 1) vm.nasDownloadTab = true }
+        SectionTabs(downloadDestinations, 0) { if (it == 1) vm.nasDownloadTab = true }
         SectionTabs(listOf("任务 ${pending.size}", "已完成 ${completed.size}", "失败 ${failed.size}", "已删除"), tab.ordinal) {
             vm.downloadTab = DownloadTab.entries[it]
             vm.downloadFocus = null
@@ -80,17 +82,14 @@ internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Un
             val byUri = remember(vm.localItems) { vm.localItems.associateBy { it.uri } }
             val listState = rememberLazyListState()
             val focus = vm.downloadFocus
-            LaunchedEffect(focus, completed) {
-                if (focus == null) return@LaunchedEffect
-                val index = completed.indexOfFirst { it.id == focus }
-                if (index >= 0) listState.scrollToItem(index)
+            val focused = rememberDownloadHighlight(focus, completed.indexOfFirst { it.id == focus }, listState) {
                 vm.downloadFocus = null
             }
             if (completed.isEmpty()) EmptyPanel(Icons.Rounded.DownloadDone, "还没有已完成的下载", "保存成功后可在这里直接播放。")
             LazyColumn(state = listState, contentPadding = gridPadding, verticalArrangement = gridGap) {
                 items(completed, key = { it.id }) { record ->
                     val local = byUri[record.filePath]
-                    Row(Modifier.fillMaxWidth().clip(posterShape).background(Surface).clickable {
+                    Row(Modifier.fillMaxWidth().clip(posterShape).background(if (focused == record.id) Accent.copy(alpha = .15f) else Surface).clickable {
                         if (local != null) play(local) else if (vm.localLoading) vm.showToast("正在检查本地文件")
                         else vm.showToast("文件已移除或无权读取，请检查文件夹授权")
                     }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -107,7 +106,7 @@ internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Un
             }
         } else key(tab) {
             val rows = if (tab == DownloadTab.TASKS) pending else failed
-            if (rows.isEmpty()) EmptyPanel(Icons.Rounded.Download, if (tab == DownloadTab.TASKS) "暂无下载任务" else "暂无失败任务",
+            if (rows.isEmpty()) EmptyPanel(Icons.Rounded.Download, if (tab == DownloadTab.TASKS) "暂无手机下载任务" else "暂无失败任务",
                 "保存位置 · ${folderName(vm.folders.destination)}", "下载设置", { settings = true })
             LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
                 items(rows, key = { it.token }) { task -> DownloadRow(vm, task) { cancel = task } }
@@ -167,10 +166,32 @@ private fun DownloadRow(vm: WaterfallViewModel, task: DownloadTask, cancel: () -
     }
 }
 
+internal val downloadDestinations = listOf("手机下载", "NAS 下载任务")
+
+@Composable
+internal fun rememberDownloadHighlight(id: String?, index: Int, state: LazyListState, onLocated: () -> Unit): String? {
+    var highlighted by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(id, index, state) {
+        if (id != null && index >= 0) {
+            state.scrollToItem(index)
+            highlighted = id
+            onLocated()
+        }
+    }
+    LaunchedEffect(highlighted) {
+        if (highlighted != null) {
+            delay(3_000)
+            highlighted = null
+        }
+    }
+    return highlighted
+}
+
 @Composable
 internal fun FolderSheet(vm: WaterfallViewModel, downloadSettings: Boolean, dismiss: () -> Unit) {
     val folders = vm.folders
     var removing by remember { mutableStateOf<String?>(null) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) vm.addFolder(uri, downloadSettings)
     }
@@ -183,17 +204,7 @@ internal fun FolderSheet(vm: WaterfallViewModel, downloadSettings: Boolean, dism
     ActionSheet(if (downloadSettings) "下载设置" else "本地文件夹", dismiss) {
         if (downloadSettings) {
             val center = vm.center
-            val queue = center.queue
             SettingSwitch(Icons.Rounded.Wifi, "仅 Wi-Fi 下载", center.wifiOnly) { center.configure(wifi = it) }
-            @Composable fun choices(title: String, range: IntRange, value: Int, select: (Int) -> Unit) {
-                Text(title, modifier = Modifier.padding(start = 20.dp, top = 8.dp), color = TextSecondary,
-                    style = MaterialTheme.typography.bodyMedium)
-                LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(range.toList()) { n -> FilterChipPill(if (n == 0) "不重试" else n.toString(), n == value) { select(n) } }
-                }
-            }
-            choices("同时下载任务数", 1..4, queue.concurrency) { center.configure(limit = it) }
-            choices("网络失败自动重试次数", 0..3, queue.retries) { center.configure(retries = it) }
         } else ActionRow(Icons.Rounded.VideoLibrary, "全部视频", detail = "${vm.localItems.size} 个") { vm.filterFolder(null); dismiss() }
         Text(if (downloadSettings) "保存位置 · 仅对新任务生效" else "仅扫描所选文件夹内的视频，不含子目录",
             Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -211,6 +222,11 @@ internal fun FolderSheet(vm: WaterfallViewModel, downloadSettings: Boolean, dism
             }
         }
         ActionRow(Icons.Rounded.CreateNewFolder, if (downloadSettings) "选择其他保存目录" else "添加或重新授权文件夹", Accent) { picker.launch(null) }
+        if (downloadSettings) {
+            ActionRow(if (advanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, "高级下载选项",
+                detail = if (advanced) "收起" else "并发与重试") { advanced = !advanced }
+            if (advanced) DownloadAdvancedOptions(vm)
+        }
     }
     removing?.let { key ->
         AlertDialog(onDismissRequest = { removing = null }, title = { Text("移除文件夹？") },
@@ -218,6 +234,21 @@ internal fun FolderSheet(vm: WaterfallViewModel, downloadSettings: Boolean, dism
             confirmButton = { TextButton(onClick = { vm.removeFolder(key); removing = null }) { Text("移除") } },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("取消") } })
     }
+}
+
+@Composable
+private fun DownloadAdvancedOptions(vm: WaterfallViewModel) {
+    val center = vm.center
+    val queue = center.queue
+    @Composable fun choices(title: String, range: IntRange, value: Int, select: (Int) -> Unit) {
+        Text(title, modifier = Modifier.padding(start = 20.dp, top = 8.dp), color = TextSecondary,
+            style = MaterialTheme.typography.bodyMedium)
+        LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(range.toList()) { n -> FilterChipPill(if (n == 0) "不重试" else n.toString(), n == value) { select(n) } }
+        }
+    }
+    choices("同时下载任务数", 1..4, queue.concurrency) { center.configure(limit = it) }
+    choices("网络失败自动重试次数", 0..3, queue.retries) { center.configure(retries = it) }
 }
 
 @Composable
@@ -250,7 +281,7 @@ internal fun DuplicatesScreen(vm: WaterfallViewModel, back: () -> Unit, play: (L
                 data.groups.forEachIndexed { index, group ->
                     item { Text("第 ${index + 1} 组 · 每个 ${FormatUtils.fmtFileSize(group.first().sizeBytes)}", color = Accent) }
                     items(group, key = { it.uri }) { item ->
-                        Row(Modifier.fillMaxWidth().clip(posterShape).background(Surface).clickable { play(item) }.padding(10.dp),
+                        Row(Modifier.fillMaxWidth().clip(posterShape).background(if (focused == record.id) Accent.copy(alpha = .15f) else Surface).clickable { play(item) }.padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             VideoPoster(item.coverPath ?: vm.localThumbOverrides[item.uri].orEmpty(), Modifier.size(54.dp).clip(posterShape))
                             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {

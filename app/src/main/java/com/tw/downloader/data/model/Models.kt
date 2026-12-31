@@ -74,6 +74,7 @@ val WATERFALL_CATEGORIES = listOf(
     CategoryItem("gay", "Gay"),
 )
 
+internal const val DEFAULT_FEED_PAGE_SIZE = 30
 val ALLOWED_PER_PAGE = listOf(10, 20, 30, 50, 100)
 
 enum class WaterfallSort(val code: String, val label: String) {

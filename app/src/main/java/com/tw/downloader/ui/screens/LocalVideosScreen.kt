@@ -158,7 +158,7 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                             Icon(Icons.Rounded.ArrowDropDown, "选择文件夹")
                         }
-                        TextButton(onClick = onNas) { Text("NAS") }
+                        TextButton(onClick = onNas) { Text("NAS 文件") }
                         TextButton(onClick = onDuplicates) { Text("查找重复") }
                     }
                 }

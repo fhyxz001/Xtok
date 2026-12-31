@@ -72,6 +72,7 @@ internal class Recommendations(context: Context, private val incognito: () -> Bo
     private var profile by mutableStateOf(runCatching {
         Json.decodeFromString<Interests>(prefs.getString("profile", "{}").orEmpty())
     }.getOrDefault(Interests()))
+    val hasLearnedPreferences get() = profile.authors.isNotEmpty() || profile.finished.isNotEmpty()
     private val seed = kotlin.random.Random.nextInt()
     fun rank(items: List<MediaItem>) = recommend(items, if (enabled && !incognito()) profile else Interests(), seed, System.currentTimeMillis())
     fun enable(value: Boolean) {

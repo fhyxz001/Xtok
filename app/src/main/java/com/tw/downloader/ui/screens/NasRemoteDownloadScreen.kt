@@ -1,8 +1,10 @@
 package com.tw.downloader.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -15,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,7 +34,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun NasRemoteDownloadScreen(client: NasDownloadClient, showPhone: () -> Unit, play: (VideoEntry) -> Unit) {
+internal fun NasRemoteDownloadScreen(client: NasDownloadClient, showPhone: () -> Unit, play: (VideoEntry) -> Unit,
+                                     focus: String?, onLocated: () -> Unit) {
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var settings by remember { mutableStateOf(false) }
@@ -45,32 +49,37 @@ internal fun NasRemoteDownloadScreen(client: NasDownloadClient, showPhone: () ->
         }
     }
     TabPage {
-        PageHeader("下载中心") {
+        PageHeader("NAS 下载任务") {
             if (client.address.isNotBlank()) ToolButton(Icons.Rounded.Refresh, "刷新 NAS 下载", enabled = !client.loading) {
                 scope.launch { client.refresh() }
             }
             ToolButton(Icons.Rounded.Settings, "NAS 下载连接设置") { settings = true }
         }
-        SectionTabs(listOf("手机", "NAS"), 1) { if (it == 0) showPhone() }
+        SectionTabs(downloadDestinations, 1) { if (it == 0) showPhone() }
         if (client.address.isBlank()) {
             EmptyPanel(Icons.Rounded.CloudDownload, "连接 NAS 下载服务", "下载在 NAS 上运行，不占手机存储。", "连接设置", { settings = true })
         } else {
             if (client.error.isNotBlank()) ActionRow(Icons.Rounded.Settings, client.error, Error, "连接设置") { settings = true }
             if (client.loading && client.tasks.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (client.tasks.isEmpty() && client.error.isBlank() && !client.loading) {
-                EmptyPanel(Icons.Rounded.CloudDownload, "暂无 NAS 下载", "在 Pektino 视频的更多菜单中选择「下载到 NAS」。")
+                EmptyPanel(Icons.Rounded.CloudDownload, "暂无 NAS 下载任务", "在 Pektino 视频的更多菜单中选择「下载到 NAS」。")
             }
-            LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
+            val listState = rememberLazyListState()
+            val focused = rememberDownloadHighlight(focus, client.tasks.indexOfFirst { it.id == focus }, listState, onLocated)
+            LazyColumn(state = listState, contentPadding = gridPadding, verticalArrangement = gridGap) {
                 items(client.tasks, key = { it.id }) { task ->
                     Card {
-                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.fillMaxWidth().background(if (focused == task.id) Accent.copy(alpha = .15f) else Color.Transparent).padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Column(Modifier.weight(1f)) {
                                 Text(task.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                                 Text(task.label, color = if (task.status == "failed") Error else TextSecondary,
                                     style = MaterialTheme.typography.bodySmall)
                                 if (task.error.isNotBlank()) Text(task.error, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                             }
-                            if (task.playable) ToolButton(Icons.Rounded.PlayArrow, "播放 NAS 视频", Accent) { client.video(task)?.let(play) }
+                            if (task.playable) ToolButton(Icons.Rounded.PlayArrow, "播放 NAS 上的文件", Accent) { client.video(task)?.let(play) }
                         }
                     }
                 }

@@ -163,7 +163,7 @@ internal fun BoxScope.ShortVideoControls(
                 }
                 if (vm.prefersNas(entry)) RailButton(Icons.Rounded.CloudDownload, "下载到 NAS", "到 NAS") {
                     vm.downloadOnNas(entry)
-                } else RailButton(download.stage.icon, download.stage.action, download.label, tint) { vm.downloadSingle(entry) }
+                } else RailButton(download.stage.icon, download.stage.action, download.label, tint) { vm.downloadToPhone(entry) }
             }
             if (share != null) RailButton(ImageVector.vectorResource(R.drawable.ic_send), "分享视频链接", "分享", onCopy = { copyText(share) }) {
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, share)

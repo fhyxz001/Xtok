@@ -33,6 +33,8 @@ internal class DownloadQueue(
         private set
     var error by mutableStateOf("")
         private set
+    var lastCompletedId by mutableStateOf<String?>(null)
+        private set
     var completed by mutableIntStateOf(0)
         private set
     var concurrency by mutableIntStateOf(2)
@@ -173,6 +175,7 @@ internal class DownloadQueue(
         while (true) {
             try {
                 transfer(task) { tick -> withContext(main) { progress[task.id] = tick } }
+                lastCompletedId = task.id
                 completed++
                 edit { list -> list.filterNot { it.token == task.token } }.join()
                 return

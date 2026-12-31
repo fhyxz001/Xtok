@@ -23,6 +23,7 @@ import androidx.media3.datasource.DataSource
 import coil.imageLoader
 import com.tw.downloader.TwApp
 import com.tw.downloader.data.download.DownloadStore
+import com.tw.downloader.data.download.NasDownloadTask
 import com.tw.downloader.data.local.HistorySnapshot
 import com.tw.downloader.data.model.*
 import com.tw.downloader.data.network.readResponse
@@ -38,8 +39,10 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,7 +56,7 @@ internal enum class LocalFilter(val label: String) {
 }
 internal enum class DownloadTab { TASKS, COMPLETED, FAILED, DELETED }
 internal enum class DownloadStage(val action: String) {
-    NEW("下载到本地"), WAITING("暂停下载"), DOWNLOADING("暂停下载"), PAUSED("继续下载"), FAILED("重试下载"), SAVED("查看已下载")
+    NEW("下载到手机"), WAITING("暂停下载"), DOWNLOADING("暂停下载"), PAUSED("继续下载"), FAILED("重试下载"), SAVED("查看文件")
 }
 internal data class DownloadState(val stage: DownloadStage, val label: String)
 
@@ -111,8 +114,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     val loadError get() = feed.loadError
     val loadMoreError get() = feed.loadMoreError
     val hasNext get() = feed.hasNext
-    var perPage by mutableIntStateOf(repo.getPerPage())
-        private set
+    private val perPage = DEFAULT_FEED_PAGE_SIZE
 
     // Channel tabs & filters
     var currentRange by mutableStateOf(repo.getSavedRange())
@@ -186,9 +188,12 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     internal var downloadTab by mutableStateOf(DownloadTab.TASKS)
     internal var openDownloads by mutableStateOf(false)
     internal var nasDownloadTab by mutableStateOf(false)
+    internal var nasDownloadFocus by mutableStateOf<String?>(null)
+    private var watchedNasDownloads by mutableStateOf(emptyMap<String, Int>())
     internal var downloadFocus by mutableStateOf<String?>(null)
     internal fun showDownloads(tab: DownloadTab, id: String? = null) {
         nasDownloadTab = false
+        nasDownloadFocus = null
         downloadTab = tab
         downloadFocus = id
         openDownloads = true
@@ -196,7 +201,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     internal fun downloadState(id: String, alias: String): DownloadState {
         if (isDownloaded(id, alias)) return DownloadState(DownloadStage.SAVED, "已下载")
-        val task = downloads.taskFor(id, alias) ?: return DownloadState(DownloadStage.NEW, "下载")
+        val task = downloads.taskFor(id, alias) ?: return DownloadState(DownloadStage.NEW, "到手机")
         return when {
             task.failure.isNotBlank() -> DownloadState(DownloadStage.FAILED, "重试")
             task.paused -> DownloadState(DownloadStage.PAUSED, "继续")
@@ -313,9 +318,12 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     private fun offerLikeUndo(record: LikeRecord) {
         notice = ActionNotice("已取消喜欢", "撤销") { likes.restoreLike(record) }
     }
-    private fun downloadNotice(message: String, tab: DownloadTab) {
+    private fun downloadNotice(message: String, tab: DownloadTab, id: String? = null) {
         // A background transfer must not replace an undo the user is about to tap.
-        if (notice?.label != "撤销") notice = ActionNotice(message, "查看") { showDownloads(tab) }
+        if (notice?.label != "撤销") {
+            val action = if (tab == DownloadTab.COMPLETED) "查看文件" else "查看任务"
+            notice = ActionNotice(message, action) { showDownloads(tab, id) }
+        }
     }
 
     // Transient UI toast message
@@ -406,7 +414,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
             snapshotFlow { downloads.completed }.collect { count ->
                 if (count != last) {
                     last = count
-                    downloadNotice("视频已保存到本地", DownloadTab.COMPLETED)
+                    downloadNotice("视频已保存到手机", DownloadTab.COMPLETED, downloads.lastCompletedId)
                     refreshHistoryState()
                     loadLocalVideos()
                 }
@@ -502,13 +510,6 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateSearchQuery(q: String) { searchQuery = q }
-
-    fun updatePerPage(value: Int) {
-        if (value !in ALLOWED_PER_PAGE || value == perPage) return
-        perPage = value
-        repo.savePerPage(value)
-        if (feed.initialized) loadData()
-    }
 
     fun loadData() {
         prefetchJob?.cancel()
@@ -700,7 +701,8 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         clearSelection()
     }
 
-    internal fun showNasDownloads() {
+    internal fun showNasDownloads(id: String? = null) {
+        nasDownloadFocus = id
         nasDownloadTab = true
         openDownloads = true
     }
@@ -708,26 +710,55 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     internal fun prefersNas(entry: VideoEntry) = nasDownloads.preferred &&
         com.tw.downloader.data.download.canDownloadOnNas(entry)
 
+    private fun nasDownloadNotice(task: NasDownloadTask) {
+        if (notice?.label == "撤销") return
+        val message = when (task.status) {
+            "success" -> "视频已保存到 NAS"
+            "failed" -> task.error.takeIf { it.isNotBlank() }?.let { "NAS 下载失败：$it" } ?: "NAS 下载失败"
+            else -> "已交给 NAS 下载"
+        }
+        val version = nasDownloads.connectionVersion
+        notice = ActionNotice(message, if (task.playable) "查看文件" else "查看任务") {
+            showNasDownloads(task.id.takeIf { version == nasDownloads.connectionVersion })
+        }
+    }
+
+    // Only watch tasks submitted from this app session while the app is visible.
+    internal suspend fun watchNasDownloadCompletions(refresh: Boolean) {
+        while (true) {
+            snapshotFlow { watchedNasDownloads.isNotEmpty() }.first { it }
+            val version = nasDownloads.connectionVersion
+            watchedNasDownloads = watchedNasDownloads.filterValues { it == version }
+            if (watchedNasDownloads.isEmpty()) continue
+            if (refresh) nasDownloads.refresh()
+            if (version == nasDownloads.connectionVersion) {
+                val terminal = nasDownloads.tasks.filter {
+                    watchedNasDownloads[it.id] == version && (it.status == "success" || it.status == "failed")
+                }
+                watchedNasDownloads = watchedNasDownloads - terminal.map { it.id }.toSet()
+                terminal.firstOrNull()?.let(::nasDownloadNotice)
+            }
+            delay(if (nasDownloads.error.isEmpty()) 3_000L else 12_000L)
+        }
+    }
+
     internal fun downloadOnNas(entry: VideoEntry) {
+        if (nasDownloads.address.isBlank()) { showNasDownloads(); return }
         viewModelScope.launch {
             try {
+                val version = nasDownloads.connectionVersion
                 val task = nasDownloads.submit(entry) ?: return@launch
-                if (notice?.label != "撤销") notice = ActionNotice(
-                    when (task.status) {
-                        "success" -> "NAS 上已有此视频"
-                        "failed" -> "NAS 下载失败：${task.error}"
-                        else -> "已交给 NAS 下载"
-                    }, "查看", ::showNasDownloads)
+                if (version != nasDownloads.connectionVersion) return@launch
+                if (task.status == "pending" || task.status == "running") {
+                    watchedNasDownloads = watchedNasDownloads + (task.id to version)
+                }
+                nasDownloadNotice(task)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 showToast(nasDownloads.userMessage(e))
             }
         }
-    }
-
-    fun downloadSingle(entry: VideoEntry) {
-        if (prefersNas(entry)) downloadOnNas(entry) else downloadToPhone(entry)
     }
 
     internal fun downloadToPhone(entry: VideoEntry) {
@@ -757,7 +788,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     val skipped = videos.size - count
                     val detail = if (skipped > 0) "，已跳过 $skipped 个" else ""
-                    downloadNotice("已提交 $count 个下载任务$detail", DownloadTab.TASKS)
+                    downloadNotice("已提交 $count 个手机下载任务$detail", DownloadTab.TASKS)
                 }
             }
             viewModelScope.launch {

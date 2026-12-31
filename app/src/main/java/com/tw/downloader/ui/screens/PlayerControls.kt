@@ -97,7 +97,7 @@ internal fun PlayerControls(
                     val state = vm.downloadState(entry.id, entry.urlCd)
                     if (vm.prefersNas(entry)) ToolButton(Icons.Rounded.CloudDownload, "下载到 NAS", PureWhite) {
                         vm.downloadOnNas(entry)
-                    } else ToolButton(state.stage.icon, state.stage.action, PureWhite) { vm.downloadSingle(entry) }
+                    } else ToolButton(state.stage.icon, state.stage.action, PureWhite) { vm.downloadToPhone(entry) }
                 }
             }
             key(entry.src) { Timeline(player, entry, playing, landscape, onPlay, onRotate) }
@@ -187,14 +187,12 @@ internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode
     val item = if (entry.isLocal || entry.isNas) null else vm.findOnline(entry)
     val clip = if (entry.isLocal || entry.isNas) null else vm.discovery.findClip(entry.id, entry.src)
     ActionSheet(entry.title.ifBlank { entry.id }, onClose) {
-        if (com.tw.downloader.data.download.canDownloadOnNas(entry)) {
-            ActionRow(Icons.Rounded.CloudDownload, "下载到 NAS") {
-                if (vm.nasDownloads.address.isBlank()) vm.showNasDownloads() else vm.downloadOnNas(entry)
-                onClose()
+        if (!entry.isLocal && !entry.isNas && entry.provider != com.tw.downloader.data.download.XTOK_NAS_SOURCE) {
+            if (com.tw.downloader.data.download.canDownloadOnNas(entry)) {
+                ActionRow(Icons.Rounded.CloudDownload, "下载到 NAS") { vm.downloadOnNas(entry); onClose() }
             }
-            if (vm.prefersNas(entry)) ActionRow(Icons.Rounded.FileDownload, "下载到手机") {
-                vm.downloadToPhone(entry); onClose()
-            }
+            val phone = vm.downloadState(entry.id, entry.urlCd)
+            ActionRow(phone.stage.icon, phone.stage.action) { vm.downloadToPhone(entry); onClose() }
         }
         if (item != null && !item.downloaded) ActionRow(Icons.Rounded.VisibilityOff, if (item.ignored) "恢复显示" else "不感兴趣") {
             vm.toggleIgnore(item); onClose(); if (!item.ignored) onSkip()
@@ -254,16 +252,6 @@ internal fun PlaybackOptionsSheet(vm: WaterfallViewModel, landscape: Boolean, cu
                 FilterChipPill(mode.label, mode == currentMode) { onModeChosen(); vm.updatePlayerPrefs(prefs.copy(mode = mode)) }
             }
         }
-        choices("重新打开视频时") {
-            ResumePolicy.entries.forEach { policy ->
-                FilterChipPill(policy.label, prefs.resumePolicy == policy) { vm.updatePlayerPrefs(prefs.copy(resumePolicy = policy)) }
-            }
-        }
-        choices("长按临时倍速 · 松开恢复") {
-            HOLD_SPEEDS.forEach { speed ->
-                FilterChipPill(speed.rateLabel(), prefs.holdSpeed == speed) { vm.updatePlayerPrefs(prefs.copy(holdSpeed = speed)) }
-            }
-        }
         choices("画面比例 · 横竖屏分别记忆") {
             FilterChipPill("竖屏", !wide) { wide = false }
             FilterChipPill("横屏", wide) { wide = true }
@@ -280,11 +268,6 @@ internal fun PlaybackOptionsSheet(vm: WaterfallViewModel, landscape: Boolean, cu
             FilterChipPill("左侧亮度", prefs.brightnessGesture) { vm.updatePlayerPrefs(prefs.copy(brightnessGesture = !prefs.brightnessGesture)) }
             FilterChipPill("右侧音量", prefs.volumeGesture) { vm.updatePlayerPrefs(prefs.copy(volumeGesture = !prefs.volumeGesture)) }
             FilterChipPill("双指缩放", prefs.zoomGesture) { vm.updatePlayerPrefs(prefs.copy(zoomGesture = !prefs.zoomGesture)) }
-        }
-        choices("滑动灵敏度") {
-            listOf(.5f, 1f, 1.5f, 2f).forEach { factor ->
-                FilterChipPill(factor.rateLabel(), factor == prefs.sensitivity) { vm.updatePlayerPrefs(prefs.copy(sensitivity = factor)) }
-            }
         }
     }
 }

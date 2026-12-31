@@ -32,7 +32,6 @@ import com.tw.downloader.data.repository.DiscoverySource
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
-import com.tw.downloader.viewmodel.DownloadStage
 import com.tw.downloader.viewmodel.FeedFilters
 import com.tw.downloader.viewmodel.WaterfallViewModel
 import kotlinx.coroutines.launch
@@ -120,7 +119,7 @@ private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
                     SourcePickerTitle(vm.discovery, Modifier.weight(1f))
                     ToolButton(Icons.Rounded.Search, "搜索当前列表或本机索引", action = onSearch)
                     ToolButton(Icons.Rounded.Tune, "筛选和排序", if (filtered) Accent else TextPrimary) { filtering = true }
-                    ToolButton(Icons.Rounded.Checklist, "批量下载", enabled = videos.isNotEmpty()) { vm.toggleSelectMode() }
+                    ToolButton(Icons.Rounded.Checklist, "批量下载到手机", enabled = videos.isNotEmpty()) { vm.toggleSelectMode() }
                 }
             }
             if (!selecting && searching) {
@@ -269,11 +268,11 @@ internal fun FeedMenu(vm: WaterfallViewModel, item: MediaItem, idol: Boolean = f
         val download = vm.downloadState(item.id, item.urlCd)
         val entry = item.toVideoEntry()
         val onNas = com.tw.downloader.data.download.canDownloadOnNas(entry)
-        ActionRow(download.stage.icon, if (onNas && download.stage == DownloadStage.NEW) "下载到手机" else download.stage.action) {
+        ActionRow(download.stage.icon, download.stage.action) {
             vm.downloadToPhone(entry); dismiss()
         }
         if (onNas) ActionRow(Icons.Rounded.CloudDownload, "下载到 NAS") {
-            if (vm.nasDownloads.address.isBlank()) vm.showNasDownloads() else vm.downloadOnNas(entry)
+            vm.downloadOnNas(entry)
             dismiss()
         }
         if (!idol) ActionRow(Icons.Rounded.Checklist, "批量选择") { vm.toggleSelect(item.id); dismiss() }

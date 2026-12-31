@@ -251,7 +251,7 @@ private fun ColumnScope.ClipRanking(
         val video = media.toVideoEntry()
         ActionSheet(media.title, { menu = null }) {
             val download = vm.downloadState(media.id, media.urlCd)
-            ActionRow(download.stage.icon, download.stage.action) { vm.downloadSingle(video); menu = null }
+            ActionRow(download.stage.icon, download.stage.action) { vm.downloadToPhone(video); menu = null }
             if (clip.tweetUrl.isNotEmpty()) {
                 ActionRow(Icons.AutoMirrored.Rounded.OpenInNew, "打开 X 原帖") {
                     menu = null; openExternalUrl(context, clip.tweetUrl)

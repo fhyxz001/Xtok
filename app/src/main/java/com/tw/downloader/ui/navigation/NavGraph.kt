@@ -40,6 +40,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -89,6 +92,7 @@ object Routes {
 fun TwNavGraph(navController: NavHostController) {
     val vm: WaterfallViewModel = viewModel()
     val nasVm: NasViewModel = viewModel()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
     LaunchedEffect(vm.playbackHistory.persistent) {
         if (!vm.playbackHistory.persistent) nasVm.clearFolderHistory()
@@ -210,6 +214,10 @@ fun TwNavGraph(navController: NavHostController) {
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: Routes.HOME
+    val nasTasksVisible = currentRoute == Routes.DOWNLOADS && vm.nasDownloadTab
+    LaunchedEffect(vm, lifecycle, nasTasksVisible) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.watchNasDownloadCompletions(refresh = !nasTasksVisible) }
+    }
     var drawerOpen by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
     fun switchTab(tab: MainTab) {
@@ -677,7 +685,7 @@ fun TwNavGraph(navController: NavHostController) {
                     dismissDrawer(); vm.home.refresh()
                 }
                 ActionRow(Icons.Rounded.Tune, "内容偏好") { dismissDrawer(); navController.navigate(Routes.PREFERENCES) }
-                ActionRow(Icons.Rounded.Dns, "NAS 视频") { dismissDrawer(); nas() }
+                ActionRow(Icons.Rounded.Dns, "NAS 文件") { dismissDrawer(); nas() }
                 Spacer(Modifier.weight(1f))
                 HorizontalDivider(color = TextPrimary.copy(alpha = 0.08f), modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                 ActionRow(Icons.Rounded.Settings, "设置") { dismissDrawer(); navController.navigate(Routes.SETTINGS) }

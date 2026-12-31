@@ -281,7 +281,7 @@ internal fun DuplicatesScreen(vm: WaterfallViewModel, back: () -> Unit, play: (L
                 data.groups.forEachIndexed { index, group ->
                     item { Text("第 ${index + 1} 组 · 每个 ${FormatUtils.fmtFileSize(group.first().sizeBytes)}", color = Accent) }
                     items(group, key = { it.uri }) { item ->
-                        Row(Modifier.fillMaxWidth().clip(posterShape).background(if (focused == record.id) Accent.copy(alpha = .15f) else Surface).clickable { play(item) }.padding(10.dp),
+                        Row(Modifier.fillMaxWidth().clip(posterShape).background(Surface).clickable { play(item) }.padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             VideoPoster(item.coverPath ?: vm.localThumbOverrides[item.uri].orEmpty(), Modifier.size(54.dp).clip(posterShape))
                             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {

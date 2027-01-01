@@ -220,7 +220,7 @@ private fun PortraitSeekBar(player: Player, entry: VideoEntry, modifier: Modifie
     var seekable by remember { mutableStateOf(false) }
     LaunchedEffect(player) {
         while (true) {
-            if (player.currentMediaItem?.mediaId == entry.likeKey) {
+            if (player.currentMediaItem?.localConfiguration?.tag == entry.likeKey) {
                 position = player.currentPosition.coerceAtLeast(0)
                 if (player.duration > 0) duration = player.duration
                 seekable = player.isCurrentMediaItemSeekable

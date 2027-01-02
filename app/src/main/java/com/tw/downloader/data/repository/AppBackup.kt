@@ -2,6 +2,7 @@ package com.tw.downloader.data.repository
 
 import android.net.Uri
 import com.tw.downloader.TwApp
+import com.tw.downloader.data.download.XTOK_NAS_SOURCE
 import com.tw.downloader.data.model.*
 import com.tw.downloader.data.nas.*
 import com.tw.downloader.ui.theme.AppTheme
@@ -72,7 +73,14 @@ internal data class AppBackup(
                 else -> {
                     val url = requireNotNull(video.src.toHttpUrlOrNull())
                     require(url.username.isEmpty() && url.password.isEmpty())
-                    require(video.poster.isBlank() || video.poster.toHttpUrlOrNull() != null)
+                    val poster = video.poster.takeIf { it.isNotBlank() }?.let { requireNotNull(it.toHttpUrlOrNull()) }
+                    if (video.provider == XTOK_NAS_SOURCE) {
+                        // Opened through the connected NAS by media key, never at the address in the file.
+                        if (!url.encodedPath.startsWith("/api/xtok/")) return@mapVideos null
+                    } else if (isLanHost(url.host) || poster != null && isLanHost(poster.host)) {
+                        // A shared backup must not make this phone call a router or another device at home.
+                        return@mapVideos null
+                    }
                     video.copy(nasSourceKey = "", nasPath = "")
                 }
             }
@@ -118,6 +126,6 @@ internal suspend fun readBackup(app: TwApp, uri: Uri): AppBackup = withContext(D
             bytes.write(buffer, 0, count)
         }
     }
-    val backup = Json.decodeFromString<AppBackup>(bytes.toByteArray().decodeToString(throwOnInvalidSequence = true))
+    val backup = nasJson.decodeFromString<AppBackup>(bytes.toByteArray().decodeToString(throwOnInvalidSequence = true))
     backup.validated(NasStore(app).loadConnections())
 }

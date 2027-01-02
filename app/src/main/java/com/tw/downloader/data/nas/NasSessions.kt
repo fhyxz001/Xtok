@@ -56,12 +56,14 @@ internal object OpenListAuth {
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .callTimeout(40, TimeUnit.SECONDS)
+        .proxySelector(LanDirectSelector())
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
 
+    // A login token belongs to the server that issued it, so a moved NAS has to sign in again.
     private fun cacheKey(conn: NasConnection): String =
-        "${conn.sourceKey()}\u0000${conn.password.hashCode()}\u0000${conn.password.length}"
+        "${conn.secretBinding()}\u0000${conn.password.hashCode()}\u0000${conn.password.length}"
 
     fun clear(conn: NasConnection) {
         synchronized(lock) { tokenCache.remove(cacheKey(conn)) }
@@ -147,6 +149,7 @@ internal object OpenListAuth {
     ): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
+        .proxySelector(LanDirectSelector())
         .followRedirects(followRedirects)
         .followSslRedirects(followRedirects)
         .addNetworkInterceptor { chain ->
@@ -174,15 +177,15 @@ internal object OpenListAuth {
     fun resolveFinalUrlForRetriever(conn: NasConnection, startUrl: String): Pair<String, Map<String, String>> {
         val noRedirectClient = originScopedClient(conn, readTimeoutSec = 10, followRedirects = false)
         var current = startUrl
-        repeat(5) {
+        // Stop at the first answer that is not a redirect. Most servers reply directly.
+        for (hop in 0 until 5) {
             val req = Request.Builder().url(current).header("Range", "bytes=0-0").header("User-Agent", "twAndroid/1.0").build()
             val location = runCatching {
                 noRedirectClient.newCall(req).execute().use { resp ->
                     if (resp.isRedirect) resp.header("Location") else null
                 }
-            }.getOrNull() ?: return@repeat
-            val resolved = current.toHttpUrlOrNull()?.resolve(location)?.toString() ?: return@repeat
-            current = resolved
+            }.getOrNull() ?: break
+            current = current.toHttpUrlOrNull()?.resolve(location)?.toString() ?: break
         }
         val finalHttp = current.toHttpUrlOrNull()
         val headers = if (finalHttp != null && NasUrls.isSameOrigin(conn, finalHttp)) {
@@ -208,6 +211,7 @@ class OpenListSession(private val conn: NasConnection) : NasSession {
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .callTimeout(60, TimeUnit.SECONDS)
+        .proxySelector(LanDirectSelector())
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
@@ -290,6 +294,7 @@ class WebDavSession(private val conn: NasConnection) : NasSession {
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .callTimeout(60, TimeUnit.SECONDS)
+        .proxySelector(LanDirectSelector())
         .build()
 
     private fun authHeader(): String? {
@@ -576,10 +581,12 @@ object NasSmbPool {
     private class Cached(val connection: NasConnection, val holder: SmbHolder)
 
     private val cache = ConcurrentHashMap<String, Cached>()
-    private val lock = Any()
+    private val locks = ConcurrentHashMap<String, Any>()
+    // Connecting can take 20 seconds. An unreachable server must not hold up the others.
+    private fun lock(id: String): Any = locks.getOrPut(id) { Any() }
 
     fun get(conn: NasConnection): SmbHolder {
-        synchronized(lock) {
+        synchronized(lock(conn.id)) {
             val cached = cache[conn.id]
             if (cached != null && cached.connection == conn) return cached.holder
             cached?.holder?.let { runCatching { it.close() } }
@@ -591,20 +598,8 @@ object NasSmbPool {
     }
 
     fun close(id: String) {
-        synchronized(lock) {
+        synchronized(lock(id)) {
             cache.remove(id)?.holder?.let { runCatching { it.close() } }
-        }
-    }
-
-    fun reset(conn: NasConnection) {
-        close(conn.id)
-        runCatching { get(conn) }
-    }
-
-    fun closeAll() {
-        synchronized(lock) {
-            cache.values.forEach { runCatching { it.holder.close() } }
-            cache.clear()
         }
     }
 }

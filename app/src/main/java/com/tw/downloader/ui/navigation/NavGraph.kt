@@ -75,6 +75,8 @@ object Routes {
     const val NAS_SHORT = "nas_short"
     const val NAS_EDIT = "nas_edit"
     const val NAS_UPLOAD = "nas_upload"
+    const val MY_NAS = "my_nas"
+    const val NAS_LIBRARY = "nas_library"
     const val MANAGER = "manager"
     const val PLAYER = "player"
     const val SETTINGS = "settings"
@@ -138,7 +140,7 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                 val connection = nasVm.connections.firstOrNull { it.sourceKey() == video.nasSourceKey }
                     ?: return vm.showToast("原 NAS 连接已删除或变更")
                 if (connection.needsPassword && !nasVm.media.cached(video)) return vm.showToast("请先在 NAS 中编辑连接并重新输入密码")
-                openPlayer(PlaybackQueue.Nas(playlist, connection.id, index))
+                openPlayer(PlaybackQueue.Nas(playlist, connection.id, index), video)
             }
             video.isLocal -> {
                 if (vm.localLoading) return vm.showToast("正在读取本地视频，请稍后重试")
@@ -146,9 +148,9 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                 val available = vm.localItems.associate { it.toVideoEntry().likeKey to it.uri }
                 val selected = available[video.likeKey] ?: return vm.showToast("本地视频已移除或无权读取")
                 val uris = playlist.mapNotNull { available[it.likeKey] }
-                openPlayer(PlaybackQueue.Local(uris, uris.indexOf(selected)))
+                openPlayer(PlaybackQueue.Local(uris, uris.indexOf(selected)), video)
             }
-            else -> openPlayer(PlaybackQueue.Saved(playlist, index))
+            else -> openPlayer(PlaybackQueue.Saved(playlist, index), video)
         }
     }
 
@@ -255,11 +257,17 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
         nasVm.resetSaveError()
         navController.navigate(Routes.NAS_EDIT)
     }
+    // ── My NAS: opened from a pairing link, or by any screen that needs a connection first ──
+    val tw = context.applicationContext as com.tw.downloader.TwApp
+    fun myNas() { navController.navigate(Routes.MY_NAS) { launchSingleTop = true } }
+    LaunchedEffect(tw.pairLink, vm.openNasSetup) {
+        if (tw.pairLink != null || vm.openNasSetup) { vm.openNasSetup = false; myNas() }
+    }
     LaunchedEffect(vm.openDownloads) {
         if (!vm.openDownloads) return@LaunchedEffect
         vm.openDownloads = false
         // Do not save a transient player or search screen as a tab's return destination.
-        while (navController.currentDestination?.route in setOf(Routes.PLAYER, Routes.SEARCH, Routes.DUPLICATES, Routes.NAS_UPLOAD, Routes.NAS_SHORT)) {
+        while (navController.currentDestination?.route in setOf(Routes.PLAYER, Routes.SEARCH, Routes.DUPLICATES, Routes.NAS_UPLOAD, Routes.NAS_SHORT, Routes.NAS_LIBRARY, Routes.MY_NAS)) {
             if (!navController.popBackStack()) break
         }
         switchTab(MainTab.DOWNLOADS)
@@ -350,17 +358,21 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                 }
 
                 composable(Routes.LOCAL) {
-                    LocalVideosScreen(
-                        vm = vm,
-                        onNas = ::nas, onDuplicates = { navController.navigate(Routes.DUPLICATES) },
-                        onPushToNas = { items ->
-                            nasUpload = items
-                            navController.navigate(Routes.NAS_UPLOAD) { launchSingleTop = true }
-                        },
-                        onNavigateToPlayer = { localList, index ->
-                            openPlayer(PlaybackQueue.Local(localList.map { it.uri }, index))
-                        },
-                    )
+                    val cover = discoveryCover
+                    CompositionLocalProvider(LocalDiscoveryCover provides DiscoveryCoverScope(shared, this, cover?.likeKey, cover?.poster, fromGrid = true)) {
+                        LocalVideosScreen(
+                            vm = vm,
+                            onNas = ::nas, onDuplicates = { navController.navigate(Routes.DUPLICATES) },
+                            onPushToNas = { items ->
+                                nasUpload = items
+                                navController.navigate(Routes.NAS_UPLOAD) { launchSingleTop = true }
+                            },
+                            onNavigateToPlayer = { localList, index ->
+                                openPlayer(PlaybackQueue.Local(localList.map { it.uri }, index),
+                                    localList.getOrNull(index)?.let { it.toVideoEntry(vm.localThumbOverrides[it.uri].orEmpty()) })
+                            },
+                        )
+                    }
                 }
 
                 composable(Routes.NAS) {
@@ -372,7 +384,7 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                         likes = vm.likes,
                         history = vm.playbackHistory,
                         resumePolicy = vm.playerPrefs.resumePolicy,
-                        onAddConnection = { editNas(null) },
+                        onAddConnection = ::myNas,
                         onEditConnection = ::editNas,
                         onSave = { save -> if (vm.folders.destination.isBlank()) vm.withStorageAccess(save) else save() },
                         onPublished = vm::loadLocalVideos,
@@ -386,6 +398,17 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                             openPlayer(PlaybackQueue.Nas(videos, nasVm.selectedConnectionId, index, shuffle))
                         },
                     )
+                }
+
+                composable(Routes.MY_NAS) {
+                    MyNasScreen(vm, nasVm, onBack = ::back,
+                        onLibrary = { navController.navigate(Routes.NAS_LIBRARY) { launchSingleTop = true } },
+                        onFiles = ::nas, onTasks = { vm.showNasDownloads() }, onEdit = ::editNas)
+                }
+                composable(Routes.NAS_LIBRARY) {
+                    NasLibraryScreen(vm, onBack = ::back, onConnect = ::myNas) { videos, index ->
+                        openPlayer(PlaybackQueue.Saved(videos, index))
+                    }
                 }
 
                 composable(Routes.NAS_SHORT) {
@@ -404,6 +427,9 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                         offlineUri = { entry -> nasVm.videoEntry(entry)?.let { nasVm.media.offlineUri(it) } },
                         likes = vm.likes,
                         videoEntry = { entry -> nasVm.videoEntry(entry) },
+                        prefs = vm.playerPrefs,
+                        onToggleMuted = vm::togglePlayerMuted,
+                        onMessage = vm::showToast,
                         onClose = { if (navController.currentDestination?.route == Routes.NAS_SHORT) back() })
                 }
 
@@ -435,11 +461,14 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                 }
 
                 composable(Routes.MANAGER) {
-                    ManagerScreen(
-                        vm = vm, onAuthor = ::authorVideos,
-                        onSettings = { navController.navigate(Routes.SETTINGS) },
-                        onPlay = ::playSaved,
-                    )
+                    val cover = discoveryCover
+                    CompositionLocalProvider(LocalDiscoveryCover provides DiscoveryCoverScope(shared, this, cover?.likeKey, cover?.poster, fromGrid = true)) {
+                        ManagerScreen(
+                            vm = vm, onAuthor = ::authorVideos,
+                            onSettings = { navController.navigate(Routes.SETTINGS) },
+                            onPlay = ::playSaved,
+                        )
+                    }
                 }
 
                 composable(Routes.DOWNLOADS) {
@@ -496,22 +525,22 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                                     if (latest.isNotEmpty()) queue = session.extend(latest)
                                 }
                             }
-                            remember(session, vm.discovery.idols, vm.discovery.clips) {
+                            remember(session, vm.discovery.idols, vm.discovery.clips, vm.discovery.sfmItems) {
                                 session.videos.map(vm.discovery::enrichEntry)
                             }
                         }
-                        is PlaybackQueue.Nas -> session.videos
+                        is PlaybackQueue.Nas -> remember(session, nasVm.connections) { session.videos.map(nasVm::current) }
                         is PlaybackQueue.Local -> {
                             val local = remember(vm.localItems) { vm.localItems.associateBy { it.uri } }
                             session.uris.mapNotNull { uri -> local[uri]?.toVideoEntry(vm.localThumbOverrides[uri].orEmpty()) }
                         }
-                        is PlaybackQueue.Saved -> remember(session, vm.onlineItems, vm.localItems) {
+                        is PlaybackQueue.Saved -> remember(session, vm.onlineItems, vm.localItems, nasVm.connections) {
                             val current = vm.onlineItems.associateBy { it.toVideoEntry().likeKey }
                             val local = vm.localItems.associateBy { it.uri }
                             session.videos.mapNotNull { video ->
                                 when {
                                     video.isLocal -> local[video.src]?.toVideoEntry(video.poster)
-                                    video.isNas -> video
+                                    video.isNas -> nasVm.current(video)
                                     else -> current[video.likeKey]?.toVideoEntry() ?: video
                                 }
                             }
@@ -536,6 +565,12 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                             initialCommittedAt = playerCommittedAt,
                             openingCover = cover,
                             idolQueue = session is PlaybackQueue.Discovery,
+                            // Going back should land on the video being watched, not on the one first opened.
+                            onPage = { video ->
+                                if (queue === latestSession && discoveryCover?.likeKey != video.likeKey) {
+                                    discoveryCover = video.takeIf { it.poster.isNotBlank() }
+                                }
+                            },
                             onBack = { if (navController.currentDestination?.route == Routes.PLAYER) navController.popBackStack() },
                             onNeedMore = {
                                 when (session) {
@@ -555,7 +590,7 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
 
                 composable(Routes.SETTINGS) {
                     SettingsScreen(vm, onBack = { navController.popBackStack() }, onProxy = { navController.navigate(Routes.PROXY) },
-                        onPreferences = { navController.navigate(Routes.PREFERENCES) })
+                        onPreferences = { navController.navigate(Routes.PREFERENCES) }, onNas = ::myNas)
                 }
 
                 composable(Routes.PROXY) {
@@ -592,6 +627,11 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
         }
 
         fun selectTab(tab: MainTab) {
+            if (tab == MainTab.HOME && navController.currentDestination?.route == Routes.HOME) {
+                // The familiar second tap on the home tab asks for a new batch.
+                if (!vm.home.pager.loading) vm.home.refresh()
+                return
+            }
             if (tab == MainTab.DOWNLOADS && currentRoute != Routes.DOWNLOADS) {
                 val downloads = vm.downloads
                 vm.downloadTab = when {
@@ -623,20 +663,33 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                 downloads.tasks.count { it.failure.isNotBlank() }, ::selectTab)
         }
 
-        vm.notice?.let { notice ->
-            LaunchedEffect(notice) {
+        val notice = vm.notice
+        var lastNotice by remember { mutableStateOf(notice) }
+        SideEffect { if (notice != null) lastNotice = notice }
+        LaunchedEffect(notice) {
+            if (notice != null) {
                 delay(5_000)
                 vm.dismissNotice(notice)
             }
-            Snackbar(
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+        }
+        // Over a video the bottom edge belongs to the progress bar. A notice there would swallow every drag for five seconds.
+        val overVideo = usesVideoCanvas(currentRoute)
+        AnimatedVisibility(
+            visible = notice != null,
+            modifier = if (overVideo) Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 12.dp, end = 12.dp, top = 62.dp)
+                else Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
                     .padding(start = 12.dp, end = 12.dp, bottom = if (showBottomBar) barHeight + 10.dp else 16.dp),
+            enter = fadeIn(tween(180)) + slideInVertically(tween(240, easing = AppEaseOut)) { if (overVideo) -it / 2 else it / 2 },
+            exit = fadeOut(tween(160)),
+        ) {
+            val shown = notice ?: lastNotice ?: return@AnimatedVisibility
+            Snackbar(
                 action = {
-                    TextButton(onClick = { vm.dismissNotice(notice); notice.action() }) {
-                        Text(notice.label, color = MaterialTheme.colorScheme.inversePrimary)
+                    TextButton(onClick = { vm.dismissNotice(shown); shown.action() }) {
+                        Text(shown.label, color = MaterialTheme.colorScheme.inversePrimary)
                     }
                 },
-            ) { Text(notice.message) }
+            ) { Text(shown.message) }
         }
 
     }

@@ -1,7 +1,13 @@
 package com.tw.downloader.data.repository
 
 import com.tw.downloader.data.model.MediaItem
+import com.tw.downloader.data.model.TWI_IDOL
+import com.tw.downloader.data.model.TWI_CLIP
+import com.tw.downloader.data.model.SFM_COMPILE
 import com.tw.downloader.data.model.SourceLinks
+import com.tw.downloader.data.model.clipIdPattern
+import com.tw.downloader.data.model.clipVideoId
+import com.tw.downloader.data.model.slugVideoId
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -138,20 +144,17 @@ internal data class RankedClip(
         tweetAccount = author,
         authorUrl = authorUrl,
         urlCd = urlCd,
+        provider = TWI_CLIP,
     )
 }
 
 internal data class ClipPage(val items: List<RankedClip>, val nextOffset: Int?)
 
-private val clipIdPattern = Regex("[A-Za-z0-9_-]{4,128}")
 private val pektinoClip = Regex("pektino-([A-Za-z0-9_-]{6,32})")
-private val mediaPrefixClip = Regex("(?:twixive|cosxive)-(\\d{10,25})")
-private val xPrefixClip = Regex("x-(\\d{10,25})(?:-(\\d+))?")
 private val tweetPath = Regex("/(?:i/web|i|[A-Za-z0-9_]{1,15})/status/(\\d{1,25})(?:/.*)?")
 private val profilePath = Regex("/([A-Za-z0-9_]{1,30})(?:/.*)?")
 private val handlePattern = Regex("[A-Za-z0-9_]{1,30}")
 private val captionHandlePrefix = Regex("^@[A-Za-z0-9_]{1,30}(?:\\s*·\\s*|\\s+|$)")
-private val fsUnsafe = Regex("[^A-Za-z0-9_-]")
 private val reservedXPaths = setOf(
     "i", "intent", "home", "share", "search", "hashtag", "explore",
     "messages", "settings", "notifications", "compose", "login", "signup",
@@ -189,22 +192,9 @@ internal fun parseTrustedXPost(rawUrl: String): SourceLinks {
     return SourceLinks(tweetUrl = parsed.toString(), tweetAccount = handle, authorUrl = authorUrl)
 }
 
-private fun extractClipIdentity(clip: String): Pair<String, String> {
-    pektinoClip.matchEntire(clip)?.let { match ->
-        val safeId = "twiclip_$clip".replace(fsUnsafe, "_").take(100)
-        return safeId to match.groupValues[1]
-    }
-    mediaPrefixClip.matchEntire(clip)?.let { match ->
-        return match.groupValues[1] to ""
-    }
-    xPrefixClip.matchEntire(clip)?.let { match ->
-        val tweetId = match.groupValues[1]
-        val suffix = match.groupValues[2]
-        val id = if (suffix.isNotEmpty() && suffix != "1") "${tweetId}_$suffix" else tweetId
-        return id to ""
-    }
-    return "twiclip_$clip".replace(fsUnsafe, "_").take(100) to ""
-}
+/** The shared video ID, plus the Pektino alias when the clip was collected from there. */
+private fun extractClipIdentity(clip: String): Pair<String, String> =
+    clipVideoId(clip) to pektinoClip.matchEntire(clip)?.groupValues?.get(1).orEmpty()
 
 internal fun parseClipPage(raw: String, board: ClipBoard, offset: Int): ClipPage {
     val body = Json.parseToJsonElement(raw) as? JsonObject
@@ -288,6 +278,7 @@ internal fun parseIdolPage(raw: String): IdolPage {
             tweetUrl = "https://x.com/i/web/status/$tweetId",
             tweetAccount = handle,
             authorUrl = if (handle.isNotEmpty()) "https://x.com/$handle" else "",
+            provider = TWI_IDOL,
         )
     }.distinctBy { it.id }
     val nextCursor = (body["nextCursor"] as? JsonPrimitive)
@@ -333,7 +324,7 @@ internal fun parseSfmCompileHtml(raw: String, page: Int): SfmCompilePage {
         val title = linkMatch?.groupValues?.get(3)?.trim()?.decodeHtmlBasic().orEmpty().ifEmpty { slug }
         val thumb = sfmPosterPattern.find(block)?.groupValues?.get(1)?.replaceFirst("http://", "https://").orEmpty()
         MediaItem(
-            id = "sfmcompile_$slug".replace(fsUnsafe, "_").take(100),
+            id = slugVideoId(slug),
             url = videoUrl,
             thumbnail = thumb,
             title = title.take(200),
@@ -344,6 +335,7 @@ internal fun parseSfmCompileHtml(raw: String, page: Int): SfmCompilePage {
             tweetUrl = detailUrl,
             tweetAccount = "",
             authorUrl = "",
+            provider = SFM_COMPILE,
         )
     }.distinctBy { it.id }
     val nextPage = (page + 1).takeIf { items.isNotEmpty() }

@@ -38,7 +38,7 @@ import kotlinx.coroutines.withContext
 internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Unit,
                             playNasDownload: (VideoEntry) -> Unit, onBrowseDownloads: () -> Unit) {
     if (vm.nasDownloadTab) {
-        NasRemoteDownloadScreen(vm.nasDownloads, { vm.nasDownloadTab = false; vm.nasDownloadFocus = null },
+        NasRemoteDownloadScreen(vm, { vm.nasDownloadTab = false; vm.nasDownloadFocus = null },
             playNasDownload, vm.nasDownloadFocus, { vm.nasDownloadFocus = null })
         return
     }
@@ -133,7 +133,7 @@ internal fun DownloadScreen(vm: WaterfallViewModel, play: (LocalMediaItem) -> Un
             confirmButton = { TextButton(onClick = { queue.cancel(task.id); cancel = null }) { Text("取消下载", color = Error) } },
             dismissButton = { TextButton(onClick = { cancel = null }) { Text("保留任务") } })
     }
-    if (settings) FolderSheet(vm, downloadSettings = true) { settings = false }
+    SheetHost(settings.takeIf { it }) { FolderSheet(vm, downloadSettings = true) { settings = false } }
 }
 
 @Composable

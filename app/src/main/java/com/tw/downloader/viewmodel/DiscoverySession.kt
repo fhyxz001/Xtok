@@ -21,7 +21,7 @@ internal class DiscoverySession(
     private val fetchClips: suspend (ClipBoard, Int, ClipSort) -> ClipPage,
     private val fetchIdols: suspend (IdolBoard, Int, String?, String?) -> IdolPage,
     private val resolveClipTweet: suspend (String) -> SourceLinks = { SourceLinks() },
-    private val fetchSfmCompile: suspend (SfmCompileBoard, Int) -> SfmCompilePage = { _, _ -> SfmCompilePage(emptyList(), null) },
+    private val fetchSFMCompile: suspend (SfmCompileBoard, Int) -> SfmCompilePage = { _, _ -> SfmCompilePage(emptyList(), null) },
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private data class Cached<T>(val data: T, val created: Long)
@@ -33,6 +33,7 @@ internal class DiscoverySession(
     private var clipJob: Job? = null
     private var idolJob: Job? = null
     private var sfmJob: Job? = null
+    private val resolveJobs = mutableListOf<Job>()
     private var randomSeed = "1"
 
     var source by mutableStateOf(DiscoverySource.PEKTINO)
@@ -119,6 +120,9 @@ internal class DiscoverySession(
 
     fun close() {
         select(DiscoverySource.PEKTINO)
+        // A lookup that outlives the session would still contact the site and report on a list that is gone.
+        resolveJobs.forEach { it.cancel() }
+        resolveJobs.clear()
         clipCache.clear()
         idolCache.clear()
         sfmCache.clear()
@@ -262,7 +266,7 @@ internal class DiscoverySession(
         sfmError = ""
         sfmJob = scope.launch {
             try {
-                val result = fetchSfmCompile(board, page)
+                val result = fetchSFMCompile(board, page)
                 ensureActive()
                 val prior = if (resetting) emptyList() else sfmItems
                 val combined = (prior + result.items).distinctBy { it.id }
@@ -293,9 +297,10 @@ internal class DiscoverySession(
                 durationSec = clip.duration ?: entry.durationSec,
             )
         }
-        val idol = idols.find { it.id == entry.id && it.url == entry.src }
-        if (idol != null) {
-            return entry.copy(durationSec = idol.duration ?: entry.durationSec)
+        val item = idols.find { it.id == entry.id && it.url == entry.src }
+            ?: sfmItems.find { it.id == entry.id && it.url == entry.src }
+        if (item != null) {
+            return entry.copy(durationSec = item.duration ?: entry.durationSec)
         }
         return entry
     }
@@ -303,7 +308,8 @@ internal class DiscoverySession(
     fun resolveClipSource(clip: RankedClip, onDone: (String) -> Unit = {}) {
         if (clip.clipId.isBlank() || clip.clipId in resolvingClipIds) return
         resolvingClipIds = resolvingClipIds + clip.clipId
-        scope.launch {
+        resolveJobs.removeAll { it.isCompleted }
+        resolveJobs += scope.launch {
             try {
                 val links = resolveClipTweet(clip.clipId)
                 if (links.tweetUrl.isNotEmpty()) {
@@ -342,7 +348,8 @@ internal class DiscoverySession(
             } catch (e: Exception) {
                 onDone("获取原帖失败：${e.message ?: "网络错误"}")
             } finally {
-                resolvingClipIds = resolvingClipIds - clip.clipId
+                // After close() the same clip may already be looked up again by a new session.
+                if (isActive) resolvingClipIds = resolvingClipIds - clip.clipId
             }
         }
     }
@@ -360,6 +367,10 @@ internal class DiscoverySession(
         if (idols.any { it.url == url && it.duration == null }) {
             idols = idols.map { if (it.url == url) it.copy(duration = seconds) else it }
             idolCache[idolBoard]?.let { idolCache[idolBoard] = it.copy(data = it.data.copy(items = idols)) }
+        }
+        if (sfmItems.any { it.url == url && it.duration == null }) {
+            sfmItems = sfmItems.map { if (it.url == url) it.copy(duration = seconds) else it }
+            sfmCache[sfmBoard]?.let { sfmCache[sfmBoard] = it.copy(data = it.data.copy(items = sfmItems)) }
         }
         clips?.takeIf { page -> page.items.any { it.videoUrl == url && it.duration == null } }?.let { page ->
             val updated = page.items.map { if (it.videoUrl == url && it.duration == null) it.copy(duration = seconds) else it }

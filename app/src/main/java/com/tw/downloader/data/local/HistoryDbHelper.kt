@@ -32,6 +32,16 @@ class HistoryDbHelper(context: Context) :
     }
 
     override fun onCreate(db: SQLiteDatabase) {
+        createTables(db)
+        createIndexes(db)
+    }
+
+    private fun createIndexes(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_videos_status ON videos(status)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_videos_url_cd ON videos(url_cd)")
+    }
+
+    private fun createTables(db: SQLiteDatabase) {
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS videos (
@@ -54,8 +64,6 @@ class HistoryDbHelper(context: Context) :
             )
             """.trimIndent()
         )
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_videos_status ON videos(status)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_videos_url_cd ON videos(url_cd)")
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS authors (
@@ -70,7 +78,20 @@ class HistoryDbHelper(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        onCreate(db)
+        // CREATE TABLE IF NOT EXISTS leaves an older table as it is, so add what it lacks. Rows are never touched.
+        createTables(db)
+        addMissingColumns(db, "videos", videoColumns)
+        addMissingColumns(db, "authors", mapOf("display_handle" to "TEXT DEFAULT ''", "note" to "TEXT DEFAULT ''"))
+        createIndexes(db)
+    }
+
+    private fun addMissingColumns(db: SQLiteDatabase, table: String, columns: Map<String, String>) {
+        val existing = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            val name = cursor.getColumnIndexOrThrow("name")
+            while (cursor.moveToNext()) existing += cursor.getString(name)
+        }
+        for ((name, type) in columns) if (name !in existing) db.execSQL("ALTER TABLE $table ADD COLUMN $name $type")
     }
 
     /**
@@ -109,8 +130,11 @@ class HistoryDbHelper(context: Context) :
                         db.endTransaction()
                     }
                 }
+            } catch (_: kotlinx.serialization.SerializationException) {
+                // Don't crash on malformed legacy JSON, and don't read it again on every start.
             } catch (_: Exception) {
-                // Don't crash on malformed legacy JSON
+                // Full or busy storage: the old records are still there, so try again next time.
+                return
             }
         }
         prefs.edit().putBoolean(KEY_LEGACY_MIGRATED, true).apply()
@@ -385,6 +409,12 @@ class HistoryDbHelper(context: Context) :
         private const val DB_VERSION = 2
         private const val PREFS_NAME = "tw_downloader"
         private const val KEY_LEGACY_MIGRATED = "legacy_records_migrated_v1"
+        private val videoColumns = mapOf(
+            "title" to "TEXT DEFAULT ''", "thumbnail" to "TEXT DEFAULT ''", "url" to "TEXT DEFAULT ''",
+            "tweet_url" to "TEXT DEFAULT ''", "tweet_account" to "TEXT DEFAULT ''", "author_url" to "TEXT DEFAULT ''",
+            "url_cd" to "TEXT DEFAULT ''", "file_path" to "TEXT DEFAULT ''", "duration" to "INTEGER", "pv" to "INTEGER",
+            "favorite" to "INTEGER", "posted_at" to "TEXT DEFAULT ''",
+        )
         private val VALID_STATUSES = setOf(
             VideoStatus.DOWNLOADED,
             VideoStatus.DELETED,

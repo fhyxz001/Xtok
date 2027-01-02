@@ -13,17 +13,26 @@ import kotlinx.serialization.json.Json
 import java.io.FileNotFoundException
 
 /** App-owned, single writer: leaving a player cannot reorder a final save and a clear. */
-internal class PlaybackStore(context: Context) {
+internal class PlaybackStore(
+    context: Context,
+    private val onProgress: (PlaybackHistory.Record) -> Unit = {},
+    private val onCleared: (List<PlaybackHistory.Record>) -> Unit = {},
+) {
     private val prefs = context.getSharedPreferences("playback_settings", Context.MODE_PRIVATE)
     private val file = AtomicFile(context.noBackupFilesDir.resolve("playback.json"))
     private val json = Json { ignoreUnknownKeys = true }
     private val changes = Channel<PlaybackHistory.Snapshot>(Channel.CONFLATED)
-    val history = PlaybackHistory { changes.trySend(it) }
+    private var last = emptyList<PlaybackHistory.Record>()
+    private var quiet = false
+    val history = PlaybackHistory {
+        changes.trySend(it)
+        report(it)
+    }
     var storageError by mutableStateOf(false)
         private set
 
     init {
-        history.incognito = false
+        history.incognito = prefs.getBoolean("incognito", false)
         history.setPersistence(prefs.getBoolean("persist", true))
         CoroutineScope(Dispatchers.Main.immediate).launch {
             if (history.persistent) {
@@ -32,6 +41,7 @@ internal class PlaybackStore(context: Context) {
                         json.decodeFromString<PlaybackHistory.Snapshot>(file.readFully().decodeToString())
                     }
                     history.restore(snapshot)
+                    last = history.records
                 } catch (_: FileNotFoundException) {
                     // No saved history yet.
                 } catch (e: CancellationException) {
@@ -45,6 +55,29 @@ internal class PlaybackStore(context: Context) {
             }
         }
     }
+
+    // Saving is also the point where a watch checkpoint or a deliberate "clear" becomes known.
+    private fun report(snapshot: PlaybackHistory.Snapshot) {
+        val previous = last
+        last = snapshot.records
+        if (quiet) return
+        val latest = snapshot.records.firstOrNull()
+        when {
+            latest != null -> if (latest !in previous) onProgress(latest)
+            // Switching to "this session only" also empties the file, but is a choice about this device.
+            snapshot.seen.isEmpty() && previous.isNotEmpty() && history.persistent -> onCleared(previous)
+        }
+    }
+
+    private fun quietly(change: () -> Unit) {
+        quiet = true
+        try { change() } finally { quiet = false }
+    }
+
+    fun applySynced(record: PlaybackHistory.Record, watchedAt: Long, finished: Boolean) =
+        quietly { history.applySynced(record, watchedAt, finished) }
+
+    fun removeSynced(videoId: String) = quietly { history.removeSynced(videoId) }
 
     private fun write(snapshot: PlaybackHistory.Snapshot) {
         if (snapshot.records.isEmpty() && snapshot.seen.isEmpty()) {

@@ -5,11 +5,19 @@
         <exclude domain="sharedpref" path="personal.xml" />
         <exclude domain="sharedpref" path="nas_private.xml" />
         <exclude domain="sharedpref" path="xtok_remote_download.xml" />
+        <exclude domain="sharedpref" path="nas_sync.xml" />
+        <exclude domain="sharedpref" path="media_folders.xml" />
+        <exclude domain="database" path="history.db" />
+        <exclude domain="database" path="history.db-wal" />
+        <exclude domain="database" path="history.db-shm" />
     </cloud-backup>
+    <!-- A direct phone-to-phone copy keeps the download history and followed authors. -->
     <device-transfer>
         <exclude domain="sharedpref" path="tw_downloader.xml" />
         <exclude domain="sharedpref" path="personal.xml" />
         <exclude domain="sharedpref" path="nas_private.xml" />
         <exclude domain="sharedpref" path="xtok_remote_download.xml" />
+        <exclude domain="sharedpref" path="nas_sync.xml" />
+        <exclude domain="sharedpref" path="media_folders.xml" />
     </device-transfer>
 </data-extraction-rules>

@@ -8,15 +8,22 @@ import android.view.LayoutInflater
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.pager.PagerDefaults
-import androidx.compose.foundation.pager.PagerSnapDistance
+
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -70,11 +77,20 @@ import kotlinx.coroutines.CancellationException
 import com.tw.downloader.data.player.PlaybackLoad
 import com.tw.downloader.data.player.StartupSource
 import com.tw.downloader.data.player.PlaybackRequest
+import com.tw.downloader.data.player.ScrubFrames
+import com.tw.downloader.data.player.SeekBarState
 import com.tw.downloader.data.player.VideoCacheManager
+import com.tw.downloader.ui.components.AppEaseOut
+import com.tw.downloader.ui.components.AppIcons
+import com.tw.downloader.ui.components.Haptic
 import com.tw.downloader.ui.components.HeartBurst
 import com.tw.downloader.ui.components.HeartBurstItem
 import com.tw.downloader.ui.components.PlaybackPoster
 import com.tw.downloader.ui.components.PlaybackWait
+import com.tw.downloader.ui.components.SheetHost
+import com.tw.downloader.ui.components.haptic
+import com.tw.downloader.ui.components.mix
+import com.tw.downloader.ui.components.motionEnabled
 import com.tw.downloader.ui.components.posterShape
 import com.tw.downloader.ui.components.posterTitle
 import com.tw.downloader.ui.components.rememberPlaybackWait
@@ -104,6 +120,7 @@ internal fun PlayerScreen(
     openingCover: VideoEntry? = null,
     onBack: () -> Unit,
     onNeedMore: () -> Unit = {},
+    onPage: (VideoEntry) -> Unit = {},
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -116,7 +133,10 @@ internal fun PlayerScreen(
     }
     val pager = rememberPagerState(initialPage = initialIndex.coerceIn(videos.indices)) { videos.size }
     // Only switch once a swipe commits. An aborted drag must not restart the video or change its progress.
-    val page = pager.settledPage.coerceIn(videos.indices)
+    val settled = pager.settledPage.coerceIn(videos.indices)
+    val anchor = remember { PageAnchor() }
+    val page = if (home == null) settled else anchor.locate(videos, settled)
+    SideEffect { anchor.keep(videos, settled, page) }
     val entry = videos[page]
     val timeline = home?.feed?.timeline
     val generation = timeline?.generation
@@ -134,7 +154,16 @@ internal fun PlayerScreen(
     val fit = if (landscape) prefs.landscapeFit else prefs.portraitFit
     val transform = remember(entry.src, landscape, fit, prefs.zoomGesture) { VideoTransform() }
     var opened by remember { mutableStateOf(false) }
-    var request by remember(entry.likeKey, entry.src, page) {
+    // The same clip may be queued twice. Count its turn instead of using the page number: removing an
+    // earlier entry shifts the page, and must not reload the video that is playing.
+    val turn = remember(videos, page) {
+        videos.subList(0, page).count { it.likeKey == entry.likeKey && it.src == entry.src }
+    }
+    val seek = remember(entry.likeKey, entry.src, turn) {
+        SeekBarState((entry.durationSec ?: 0L) * 1000L, SystemClock::elapsedRealtime)
+    }
+    val scrubbing = seek.scrubbing
+    var request by remember(entry.likeKey, entry.src, turn) {
         mutableStateOf(PlaybackRequest(committedAt = if (!opened) initialCommittedAt ?: SystemClock.elapsedRealtime()
             else SystemClock.elapsedRealtime()))
     }
@@ -192,7 +221,11 @@ internal fun PlayerScreen(
     val load = remember(exoPlayer, attempt) { PlaybackLoad(attempt.committedAt ?: SystemClock.elapsedRealtime()) }
     val latestLoad by rememberUpdatedState(load)
     val latestRouteActive by rememberUpdatedState(routeActive)
+    val latestVideos by rememberUpdatedState(videos)
+    val latestPage by rememberUpdatedState(page)
     var playingDownload by remember(load) { mutableStateOf(false) }
+    // Not the same as another address: an online video may also be streamed through the NAS.
+    var onDevice by remember(load) { mutableStateOf(false) }
     var prepared by remember(load) { mutableStateOf(false) }
     var ended by remember(load) { mutableStateOf(false) }
     var expiredUrl by remember(load) { mutableStateOf<String?>(null) }
@@ -232,7 +265,7 @@ internal fun PlayerScreen(
         onDispose { home?.fullscreen?.invoke(false) }
     }
     val homePaused = !routeActive || home?.paused == true
-    val resumeOnStart by rememberUpdatedState { prepared && requested && panel == null && !homePaused && error.isEmpty() }
+    val resumeOnStart by rememberUpdatedState { prepared && requested && panel == null && !homePaused && error.isEmpty() && !scrubbing }
     DisposableEffect(lifecycle, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -259,7 +292,7 @@ internal fun PlayerScreen(
     val cancelPlay by rememberUpdatedState { requested = false }
     val clock = remember(exoPlayer, entry.likeKey, entry.src) { WatchClock(SystemClock::elapsedRealtime) }
     fun currentAttempt() = latestRouteActive && latestLoad === load && request === attempt &&
-        pager.settledPage.coerceIn(videos.indices) == page
+        pager.settledPage.coerceIn(latestVideos.indices) == latestPage
     fun currentMedia() = currentAttempt() && exoPlayer.currentMediaItem?.mediaId == load.mediaId
     DisposableEffect(load) {
         val analytics = object : AnalyticsListener {
@@ -277,7 +310,7 @@ internal fun PlayerScreen(
             private fun handleFailure(failure: PlaybackException) {
                 if (playingDownload) {
                     request = PlaybackRequest(onlineOnly = true, positionMs = exoPlayer.currentPosition, committedAt = SystemClock.elapsedRealtime())
-                    vm.showToast("本地文件无法播放，已切换到在线")
+                    vm.showToast(vm.sourceFailed(exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()))
                     return
                 }
                 val video = currentVideo
@@ -400,7 +433,7 @@ internal fun PlayerScreen(
             ?: vm.playbackHistory.find(entry)?.resumePosition(prefs.resumePolicy) ?: 0L
         if (request.positionMs == null) {
             // Let another fling cancel this page before doing a disk lookup or creating a decoder.
-            if (page != initialIndex) delay(70)
+            if (page != initialIndex) delay(40)
             snapshotFlow { pager.isScrollInProgress }.first { !it }
         }
         val uri = try {
@@ -413,7 +446,7 @@ internal fun PlayerScreen(
                 load.error = "NAS 下载连接已变更，请从下载中心重新打开"
                 return@LaunchedEffect
             }
-            if (hosted) entry.src else offline ?: request.resolve(entry, vm::localSource)
+            if (hosted) entry.src else offline ?: request.resolve(entry) { _, _ -> vm.playbackSource(entry) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -424,13 +457,16 @@ internal fun PlayerScreen(
         if (!currentAttempt()) return@LaunchedEffect
         load.resolvedAt = SystemClock.elapsedRealtime()
         playingDownload = uri != entry.src
+        onDevice = entry.isLocal || uri.startsWith("content:") || uri.startsWith("file:") || uri.startsWith('/')
         try {
             load.source = if (privateMode) null else when {
                 uri.startsWith("content:") || uri.startsWith("file:") || uri.startsWith('/') || entry.isLocal -> StartupSource.LOCAL
                 entry.isNas || hosted -> StartupSource.NAS
                 else -> StartupSource.ONLINE_COLD
             }
-            val upstream = playbackFactory ?: VideoCacheManager.playbackFactory(context, playbackClient, privateMode,
+            // Signed NAS addresses change every few hours, so caching them would only fill the disk.
+            val upstream = playbackFactory ?: VideoCacheManager.playbackFactory(context, playbackClient,
+                privateMode || (playingDownload && uri.startsWith("http")),
                 onCacheRead = if (load.source == StartupSource.ONLINE_COLD) load::readCache else null)
             val source = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, upstream))
                 .createMediaSource(entry.toPlayerMediaItem(uri, load.mediaId))
@@ -444,13 +480,21 @@ internal fun PlayerScreen(
         prepared = true
         canRestart = resume > 0 && request.positionMs == null
         resumeHint = listOfNotNull(
-            if (hosted) "NAS 播放" else if (uri != entry.src) "本地播放" else if (privateMode) "无痕播放" else null,
+            if (hosted) "NAS 播放" else if (uri != entry.src) vm.sourceLabel(uri).ifEmpty { null } else if (privateMode) "无痕播放" else null,
             if (canRestart) "已续播至 " + FormatUtils.fmtDurationMs(resume) else null,
         ).joinToString(" · ")
     }
-    LaunchedEffect(load, visible, requested, panel, prepared, homePaused, error) {
-        exoPlayer.playWhenReady = prepared && visible && requested && panel == null && !homePaused && error.isEmpty()
+    LaunchedEffect(load, visible, requested, panel, prepared, homePaused, error, scrubbing) {
+        exoPlayer.playWhenReady = prepared && visible && requested && panel == null && !homePaused && error.isEmpty() && !scrubbing
     }
+    BindSeekBar(seek, exoPlayer, load, active = visible && routeActive, frames = when {
+        onDevice || entry.isNas || hosted -> ScrubFrames.ANY
+        // Private playback is never cached, so looking back would download the same part again.
+        privateMode -> ScrubFrames.NONE
+        else -> ScrubFrames.BUFFERED
+    })
+    val land by rememberUpdatedState { position: Long -> exoPlayer.landAt(position) }
+    LaunchedEffect(entry.likeKey) { onPage(entry) }
     LaunchedEffect(exoPlayer, prefs, mode, boosting) {
         exoPlayer.volume = if (prefs.muted) 0f else 1f
         exoPlayer.repeatMode = if (mode == PlayMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -475,8 +519,8 @@ internal fun PlayerScreen(
         val neighbors = indices.distinct().filter { it != page }.mapNotNull { videos.getOrNull(it) }
         vm.prefetchVideos(neighbors.filter { it.nasSourceKey == entry.nasSourceKey }, playbackFactory)
     }
-    LaunchedEffect(ended, visible, panel, nextPage, page, requested, homePaused) {
-        if (!ended || !visible || panel != null || homePaused || !requested) return@LaunchedEffect
+    LaunchedEffect(ended, visible, panel, nextPage, page, requested, homePaused, scrubbing) {
+        if (!ended || !visible || panel != null || homePaused || !requested || scrubbing) return@LaunchedEffect
         // Do not key this effect on scrolling: the animation would cancel itself on its first frame.
         snapshotFlow { pager.isScrollInProgress }.first { !it }
         if (pager.settledPage != page) return@LaunchedEffect
@@ -499,7 +543,7 @@ internal fun PlayerScreen(
         request = PlaybackRequest(onlineOnly = request.onlineOnly, positionMs = position, committedAt = SystemClock.elapsedRealtime())
     }
     val retryPending = transientError && !retried && error.isNotEmpty() && visible && requested && !homePaused && panel == null && !scrolling
-    val wait = rememberPlaybackWait(load, visible && requested && !homePaused && panel == null)
+    val wait = rememberPlaybackWait(load, visible && requested && !homePaused && panel == null && !scrubbing)
     val stalled = wait == PlaybackWait.STARTUP_SLOW || wait == PlaybackWait.BUFFERING_SLOW
     LaunchedEffect(error, stalled) {
         if (error.isNotEmpty() || stalled) locked = false
@@ -539,10 +583,22 @@ internal fun PlayerScreen(
     val tap by rememberUpdatedState { if (clean) clean = false else togglePlay() }
     val playing = requested && !ended && error.isEmpty()
     val canBoost by rememberUpdatedState(playing && panel == null)
+    val streak = remember { TapStreak(SystemClock::elapsedRealtime) }
+    fun likeAt(point: Offset) {
+        vm.likes.setLiked(currentVideo, true)
+        view.haptic(Haptic.CONFIRM)
+        if (bursts.size < 12) bursts.add(HeartBurst(System.nanoTime(), point.x, point.y, Random.nextFloat() * 50f - 25f, Heart))
+    }
+    val loading = error.isEmpty() && wait != PlaybackWait.NONE
+    // Everything except the bar steps aside while the time matters most.
+    val bare = clean || inputLocked
+    val overlay = animateFloatAsState(if (boosting || scrubbing) 0f else 1f, tween(160), label = "浮层")
+    val entrance = home?.entrance
     Box(Modifier.fillMaxSize().background(PlayerBg)) {
         // Keep one TextureView alive while changing pages, even while the next poster is covering it.
         Box(Modifier.fillMaxSize().graphicsLayer {
             translationY = (page - pager.currentPage - pager.currentPageOffsetFraction) * size.height
+            alpha = entrance?.invoke() ?: 1f
             clip = true
         }, contentAlignment = Alignment.Center) {
             val frame = when (fit) {
@@ -567,46 +623,62 @@ internal fun PlayerScreen(
                     VideoFit.CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                     else -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                 }
-            })
+            }, onRelease = { it.player = null })
         }
-        VerticalPager(state = pager, userScrollEnabled = !inputLocked, beyondViewportPageCount = 1,
+        VerticalPager(state = pager, userScrollEnabled = !inputLocked && !scrubbing, beyondViewportPageCount = 1,
             key = if (home == null) null else { index -> videos[index].id },
-            flingBehavior = PagerDefaults.flingBehavior(state = pager, pagerSnapDistance = PagerSnapDistance.atMost(1),
-                snapAnimationSpec = tween(200, easing = FastOutSlowInEasing), snapPositionalThreshold = .18f),
-            modifier = Modifier.fillMaxSize()) { index ->
+            flingBehavior = pageFling(pager),
+            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = entrance?.invoke() ?: 1f }) { index ->
             val video = videos.getOrNull(index) ?: return@VerticalPager
             val active = page == index
             val ready = active && load.firstFrame
-            Box(Modifier.fillMaxSize()
-                .playerGestures(active && prepared && !inputLocked, activity, exoPlayer, prefs, transform) { boosting }
-                .pointerInput(video.src, active, inputLocked) {
-                    if (inputLocked || !active) return@pointerInput
-                    detectTapGestures(
-                        onPress = { try { tryAwaitRelease() } finally { boosting = false } },
-                        onLongPress = { point ->
-                            if (!landscape && point.x / size.width in 0.20f..0.80f) panel = PlayerPanel.MORE
-                            else if (canBoost) boosting = true
-                        },
-                        onTap = { tap() },
-                        onDoubleTap = { point: Offset ->
-                            vm.likes.setLiked(currentVideo, true)
-                            bursts.add(HeartBurst(System.nanoTime(), point.x, point.y, Random.nextFloat() * 30f - 15f, Heart))
-                        },
-                    )
-                }, contentAlignment = Alignment.Center) {
-                val coverScale = when (fit) {
-                    VideoFit.FIT -> ContentScale.Fit
-                    VideoFit.CROP -> ContentScale.Crop
-                    else -> ContentScale.FillBounds
-                }
-                val coverFrame = when (fit) {
-                    VideoFit.WIDE -> Modifier.aspectRatio(16f / 9f)
-                    VideoFit.CLASSIC -> Modifier.aspectRatio(4f / 3f)
-                    else -> Modifier.fillMaxSize()
-                }
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize()
+                    .playerGestures(active && !inputLocked, activity, seek, prefs, transform,
+                        // A single clip has no page to turn, so its edges keep brightness and volume.
+                        pageOnly = !landscape && (home != null || videos.size > 1), boosting = { boosting }, onSeek = { land(it) })
+                    .pointerInput(video.src, active, inputLocked, landscape) {
+                        if (inputLocked || !active) return@pointerInput
+                        detectTapGestures(
+                            onPress = { point ->
+                                val again = streak.press()
+                                try {
+                                    if (tryAwaitRelease() && again) likeAt(point)
+                                } finally { boosting = false }
+                            },
+                            onLongPress = { point ->
+                                if (!landscape && point.x / size.width in 0.20f..0.80f) {
+                                    view.haptic(Haptic.LONG)
+                                    panel = PlayerPanel.MORE
+                                } else if (canBoost) {
+                                    view.haptic(Haptic.LONG)
+                                    boosting = true
+                                }
+                            },
+                            onTap = { if (streak.tap()) tap() },
+                            onDoubleTap = { point: Offset -> if (streak.doubleTap()) likeAt(point) },
+                        )
+                    }, contentAlignment = Alignment.Center) {
+                    val coverScale = when (fit) {
+                        VideoFit.FIT -> ContentScale.Fit
+                        VideoFit.CROP -> ContentScale.Crop
+                        else -> ContentScale.FillBounds
+                    }
+                    val coverFrame = when (fit) {
+                        VideoFit.WIDE -> Modifier.aspectRatio(16f / 9f)
+                        VideoFit.CLASSIC -> Modifier.aspectRatio(4f / 3f)
+                        else -> Modifier.fillMaxSize()
+                    }
                     PlaybackPoster(video.poster, video.posterTitle(), coverFrame,
                         visible = !ready, contentScale = coverScale)
+                }
+                if (!landscape && !inPip) AnimatedVisibility(!bare, enter = fadeIn(tween(140)), exit = fadeOut(tween(140))) {
+                    Box(Modifier.fillMaxSize()) {
+                        ShortVideoControls(video, vm, playing = ready && playing, opacity = { if (active) overlay.value else 1f },
+                            panel = { if (active) panel = it }, onLike = { vm.likes.toggle(video) })
+                        PortraitProgress(if (active) seek else null, paused = !playing, loading = loading,
+                            onSeek = { land(it) }, onRefused = { vm.showToast(seek.refusal()) })
+                    }
                 }
             }
         }
@@ -635,22 +707,24 @@ internal fun PlayerScreen(
                     }
                 }
             }
-            wait == PlaybackWait.STARTING || wait == PlaybackWait.BUFFERING -> {
+            // In portrait the progress line pulses instead, and the picture stays clear.
+            loading && (landscape || bare) -> {
                 val indicator = if (wait == PlaybackWait.BUFFERING) 24.dp else 36.dp
                 CircularProgressIndicator(Modifier.align(Alignment.Center).size(indicator), color = Cyan, strokeWidth = 3.dp)
             }
-            !playing -> PausedGlyph()
         }
+        PausedGlyph(!playing && !loading && !stalled && !scrubbing && error.isBlank())
         if (inputLocked) {
             IconButton(onClick = { locked = false }, modifier = Modifier.align(Alignment.CenterStart)
                 .displayCutoutPadding().padding(16.dp).background(Color.Black.copy(.58f), CircleShape)) {
                 Icon(Icons.Rounded.LockOpen, "解除播放锁定", tint = PureWhite)
             }
         }
-        AnimatedVisibility(visible = !clean && !boosting && !inputLocked, enter = fadeIn(tween(140)), exit = fadeOut(tween(140))) {
-            PlayerControls(exoPlayer, entry, page, videos.size, vm, landscape, playing, ::back, ::rotate,
+        AnimatedVisibility(visible = !bare, enter = fadeIn(tween(140)), exit = fadeOut(tween(140))) {
+            PlayerControls(seek, entry, page, videos.size, vm, landscape, playing, loading, { overlay.value }, ::back, ::rotate,
                 onPanel = { panel = it }, onPlay = ::togglePlay, onLike = { vm.likes.toggle(entry) },
-                onLock = { locked = true; boosting = false }, homeHeader = home?.header)
+                onLock = { locked = true; boosting = false }, onSeek = { land(it) },
+                onRefused = { vm.showToast(seek.refusal()) }, homeHeader = home?.header)
         }
         if (home != null && !clean && !landscape && page == videos.lastIndex && home.feed.pager.hasNext &&
             home.feed.pager.loadMoreError.isNotEmpty() && error.isEmpty() && !stalled && resumeHint.isEmpty()) {
@@ -661,13 +735,20 @@ internal fun PlayerScreen(
             }
         }
         GestureHint(transform)
-        if (!inputLocked && (boosting || (resumeHint.isNotEmpty() && load.firstFrame && error.isEmpty() && !clean))) {
-            Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 66.dp)
-                .background(Color.Black.copy(.75f), CircleShape).padding(horizontal = 14.dp, vertical = 6.dp),
+        BoostHint(boosting && !inputLocked, prefs.holdSpeed.rateLabel(),
+            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 66.dp))
+        // Keep the last text while the pill fades, an empty one would collapse in front of the viewer.
+        var hintText by remember { mutableStateOf("") }
+        SideEffect { if (resumeHint.isNotEmpty()) hintText = resumeHint }
+        AnimatedVisibility(resumeHint.isNotEmpty() && load.firstFrame && error.isEmpty() && !bare && !boosting && !scrubbing,
+            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 66.dp),
+            enter = fadeIn(tween(160)) + slideInVertically(tween(220, easing = AppEaseOut)) { -it / 2 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { -it / 2 }) {
+            Row(Modifier.background(Color.Black.copy(.75f), CircleShape).padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(if (boosting) "快进中  ${prefs.holdSpeed.rateLabel()}" else resumeHint, style = MaterialTheme.typography.labelLarge, color = PureWhite)
-                if (canRestart && !boosting && exoPlayer.isCurrentMediaItemSeekable) {
-                    TextButton(onClick = { exoPlayer.seekTo(0); requested = true; resumeHint = "" }) {
+                Text(resumeHint.ifEmpty { hintText }, style = MaterialTheme.typography.labelLarge, color = PureWhite)
+                if (canRestart && !seek.blocked) {
+                    TextButton(onClick = { exoPlayer.landAt(0L); requested = true; resumeHint = "" }) {
                         Text("从头播放", color = Cyan)
                     }
                 }
@@ -680,7 +761,8 @@ internal fun PlayerScreen(
         display = null
         requested = true
         scope.launch {
-            withFrameNanos { }
+            // The sheet is a window of its own, it would be captured in the small picture while it slides away.
+            delay(if (motionEnabled()) 320L else 32L)
             if (activity?.enterVideoPip(exoPlayer) != true) vm.showToast("无法进入画中画，请检查系统权限")
         }
     }
@@ -689,42 +771,92 @@ internal fun PlayerScreen(
             vm.showToast("屏幕保护已启用或投屏不可用")
         } else panel = PlayerPanel.CAST
     }
-    when (panel) {
-        PlayerPanel.QUEUE -> QueueSheet(videos, page, close) { index ->
-            panel = null
-            if (index != page) scope.launch { pager.scrollToPage(index) }
+    // "Not interested" turns the page while its sheet is still sliding away. Keep showing the video it was opened for.
+    var sheetEntry by remember { mutableStateOf(entry) }
+    SideEffect { if (panel != null) sheetEntry = entry }
+    val subject = if (panel != null) entry else sheetEntry
+    SheetHost(panel.takeIf { it != PlayerPanel.DELETE }) { shown ->
+        when (shown) {
+            PlayerPanel.QUEUE -> QueueSheet(videos, page, close) { index ->
+                panel = null
+                if (index != page) scope.launch { pager.scrollToPage(index) }
+            }
+            PlayerPanel.SPEED -> SpeedSheet(vm, close)
+            PlayerPanel.OPTIONS -> PlaybackOptionsSheet(vm, landscape, mode, { playShuffled = false }, close,
+                onPip = ::enterPip, onCast = ::openCast, onClear = { panel = null; clean = true })
+            PlayerPanel.MARKS -> TimeMarkSheet(vm, subject, exoPlayer, close)
+            PlayerPanel.CAST -> if (activity != null) CastSheet(activity, cast, { display = it; close() }, close, vm::showToast)
+            PlayerPanel.MORE -> MoreSheet(subject, vm, mode, landscape, close,
+                onMarks = { panel = PlayerPanel.MARKS },
+                onOptions = { panel = PlayerPanel.OPTIONS },
+                onRotate = ::rotate,
+                usingLocal = playingDownload,
+                switchSource = if (subject.isLocal || subject.isNas || (!playingDownload && !vm.isDownloaded(subject.id, subject.urlCd) && !vm.nasMedia.has(subject.id))) null else ({
+                    request = PlaybackRequest(onlineOnly = playingDownload, positionMs = exoPlayer.currentPosition,
+                        committedAt = SystemClock.elapsedRealtime())
+                    panel = null
+                }),
+                onCapture = { vm.captureLocalCover(subject.id, subject.src, exoPlayer.currentPosition); panel = null },
+                onDelete = { panel = PlayerPanel.DELETE },
+                onSkip = {
+                    // Home removes ignored/blocked entries from the live timeline itself.
+                    if (home == null) {
+                        if (page < videos.lastIndex) scope.launch { pager.animateScrollToPage(page + 1) } else onBack()
+                    }
+                })
+            PlayerPanel.DELETE -> Unit
         }
-        PlayerPanel.SPEED -> SpeedSheet(vm, close)
-        PlayerPanel.OPTIONS -> PlaybackOptionsSheet(vm, landscape, mode, { playShuffled = false }, close,
-            onPip = ::enterPip, onCast = ::openCast, onClear = { panel = null; clean = true })
-        PlayerPanel.MARKS -> TimeMarkSheet(vm, entry, exoPlayer, close)
-        PlayerPanel.CAST -> if (activity != null) CastSheet(activity, cast, { display = it; close() }, close, vm::showToast)
-        PlayerPanel.MORE -> MoreSheet(entry, vm, mode, landscape, close,
-            onMarks = { panel = PlayerPanel.MARKS },
-            onOptions = { panel = PlayerPanel.OPTIONS },
-            onRotate = ::rotate,
-            usingLocal = playingDownload,
-            switchSource = if (entry.isLocal || entry.isNas || (!playingDownload && !vm.isDownloaded(entry.id, entry.urlCd))) null else ({
-                request = PlaybackRequest(onlineOnly = playingDownload, positionMs = exoPlayer.currentPosition,
-                    committedAt = SystemClock.elapsedRealtime())
-                panel = null
-            }),
-            onCapture = { vm.captureLocalCover(entry.id, entry.src, exoPlayer.currentPosition); panel = null },
-            onDelete = { panel = PlayerPanel.DELETE },
-            onSkip = {
-                // Home removes ignored/blocked entries from the live timeline itself.
-                if (home == null) {
-                    if (page < videos.lastIndex) scope.launch { pager.animateScrollToPage(page + 1) } else onBack()
-                }
-            })
-        PlayerPanel.DELETE -> AlertDialog(onDismissRequest = close, title = { Text("删除本地视频？") },
-            text = { Text("将从设备删除「${entry.title.take(48)}」，此操作无法撤销。") },
-            confirmButton = { TextButton(onClick = {
-                vm.localItems.find { it.uri == entry.src }?.let { vm.deleteLocalItems(listOf(it)) }
-                panel = null
-            }) { Text("删除", color = Error) } },
-            dismissButton = { TextButton(onClick = close) { Text("取消") } })
-        null -> Unit
+    }
+    if (panel == PlayerPanel.DELETE) AlertDialog(onDismissRequest = close, title = { Text("删除本地视频？") },
+        text = { Text("将从设备删除「${entry.title.take(48)}」，此操作无法撤销。") },
+        confirmButton = { TextButton(onClick = {
+            vm.localItems.find { it.uri == entry.src }?.let { vm.deleteLocalItems(listOf(it)) }
+            panel = null
+        }) { Text("删除", color = Error) } },
+        dismissButton = { TextButton(onClick = close) { Text("取消") } })
+}
+
+/** Three chevrons run past while the finger holds the faster speed. */
+@Composable
+internal fun BoostHint(visible: Boolean, speed: String, modifier: Modifier) {
+    AnimatedVisibility(visible, modifier, enter = fadeIn(tween(120)) + scaleIn(tween(180, easing = AppEaseOut), initialScale = .8f),
+        exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = .9f)) {
+        val run = if (motionEnabled()) rememberInfiniteTransition(label = "倍速").animateFloat(
+            0f, 3f, infiniteRepeatable(tween(720, easing = LinearEasing)), label = "倍速箭头") else null
+        Row(Modifier.background(Color.Black.copy(.6f), CircleShape).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("$speed 快进中", style = MaterialTheme.typography.labelLarge, color = PureWhite)
+            Spacer(Modifier.width(6.dp))
+            repeat(3) { index ->
+                Icon(AppIcons.Play, null, tint = PureWhite, modifier = Modifier.padding(start = 2.dp).size(9.dp).graphicsLayer {
+                    val distance = ((run?.value ?: 1f) - index + 3f) % 3f
+                    alpha = if (run == null) .9f else mix(1f, .25f, distance / 2f)
+                })
+            }
+        }
+    }
+}
+
+/**
+ * A keyed pager finds its video again only while measuring. In the composition before that, its old page
+ * number may already point to the next video, which would start loading for one frame.
+ */
+internal class PageAnchor {
+    private var videos = emptyList<VideoEntry>()
+    private var settled = -1
+    private var page = -1
+
+    fun locate(next: List<VideoEntry>, now: Int): Int {
+        if (now != settled) return now
+        val id = videos.getOrNull(page)?.id ?: return now
+        if (next.getOrNull(page)?.id == id) return page
+        return next.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: now
+    }
+
+    fun keep(videos: List<VideoEntry>, settled: Int, page: Int) {
+        this.videos = videos
+        this.settled = settled
+        this.page = page
     }
 }
 

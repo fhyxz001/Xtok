@@ -84,7 +84,7 @@ object VideoCacheManager {
 
     // Never cancel the foreground player's dispatcher or compete for its connection pool.
     private fun isolated(client: OkHttpClient): OkHttpClient {
-        prefetchClient?.takeIf { it.proxy == client.proxy }?.let { return it }
+        prefetchClient?.takeIf { it.proxySelector == client.proxySelector }?.let { return it }
         return client.newBuilder()
             .connectionPool(ConnectionPool(4, 2, TimeUnit.MINUTES))
             .dispatcher(Dispatcher())

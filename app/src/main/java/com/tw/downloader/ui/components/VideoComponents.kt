@@ -12,7 +12,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,17 +22,21 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import coil.request.ImageRequest
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -54,23 +57,6 @@ private const val coverRatio = .75f
 fun videoColumns(): GridCells = if (LocalConfiguration.current.screenWidthDp < 540) {
     GridCells.Fixed(2)
 } else GridCells.Adaptive(166.dp)
-
-@Composable
-fun SectionTabs(labels: List<String>, active: Int, onChoose: (Int) -> Unit) {
-    val spacing = if (labels.size <= 3) Arrangement.SpaceEvenly else Arrangement.Start
-    TabStrip(labels, active, gutter = 6.dp, spacing = spacing) { index, chosen ->
-        val line by animateDpAsState(if (chosen) 24.dp else 0.dp, label = "channel")
-        Column(Modifier.selectable(chosen, role = Role.Tab) { onChoose(index) }.heightIn(min = 48.dp)
-            .padding(horizontal = 11.dp), horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center) {
-            Text(labels[index], style = MaterialTheme.typography.titleMedium,
-                fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal,
-                color = if (chosen) TextPrimary else TextTertiary, maxLines = 1)
-            Spacer(Modifier.height(6.dp))
-            Box(Modifier.width(line).height(3.dp).background(TextPrimary, CircleShape))
-        }
-    }
-}
 
 @Composable
 internal fun FilterTabs(labels: List<String>, active: Int, onChoose: (Int) -> Unit) {
@@ -116,10 +102,13 @@ fun VideoPoster(poster: String, modifier: Modifier, version: Long = 0L) {
 
 @Composable
 fun LikeButton(liked: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    IconButton(onClick, modifier) {
-        Box(Modifier.size(32.dp).background(Color.Black.copy(.45f), CircleShape), Alignment.Center) {
+    val view = LocalView.current
+    val pop = rememberLikePop(Unit, liked)
+    IconButton({ view.haptic(if (liked) Haptic.TAP else Haptic.CONFIRM); onClick() }, modifier) {
+        Box(Modifier.likeRing(pop, Heart).size(32.dp).background(Color.Black.copy(.45f), CircleShape), Alignment.Center) {
             Icon(if (liked) AppIcons.Like else AppIcons.LikeOutline,
-                if (liked) "取消喜欢" else "喜欢", tint = if (liked) Heart else PureWhite, modifier = Modifier.size(19.dp))
+                if (liked) "取消喜欢" else "喜欢", tint = if (liked) Heart else PureWhite,
+                modifier = Modifier.size(19.dp).graphicsLayer { scaleX = pop.scale.value; scaleY = pop.scale.value })
         }
     }
 }
@@ -203,23 +192,31 @@ internal fun CoverProgress(progress: Float, modifier: Modifier) {
     )
 }
 
+/**
+ * One slow highlight passes over all placeholder blocks together. Its position is read while drawing,
+ * so a loading page is composed once and not on every frame.
+ */
 @Composable
-internal fun rememberSkeletonPulse(): Float {
-    val transition = rememberInfiniteTransition(label = "skeleton")
-    val alpha by transition.animateFloat(
-        initialValue = .32f, targetValue = .78f,
-        animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse), label = "skeleton alpha",
-    )
-    return alpha
+internal fun Modifier.skeleton(): Modifier {
+    if (!motionEnabled()) return this
+    val sweep = rememberInfiniteTransition(label = "骨架屏").animateFloat(
+        -.5f, 1.5f, infiniteRepeatable(tween(1_300, easing = LinearEasing)), label = "骨架屏高光")
+    val light = TextPrimary.copy(.12f)
+    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+        drawContent()
+        val at = sweep.value * size.width
+        val band = size.width * .4f
+        drawRect(Brush.linearGradient(listOf(Color.Transparent, light, Color.Transparent),
+            start = Offset(at - band, 0f), end = Offset(at + band, band * .5f)), blendMode = BlendMode.SrcAtop)
+    }
 }
 
 @Composable
 fun GridLoading() {
-    val pulse = rememberSkeletonPulse()
-    LazyVerticalGrid(videoColumns(), contentPadding = videoGridPadding, verticalArrangement = gridGap,
+    LazyVerticalGrid(videoColumns(), Modifier.skeleton(), contentPadding = videoGridPadding, verticalArrangement = gridGap,
         horizontalArrangement = videoGridGap, userScrollEnabled = false) {
         items(10) {
-            Column(Modifier.graphicsLayer { alpha = pulse }) {
+            Column {
                 Box(Modifier.fillMaxWidth().aspectRatio(coverRatio).background(SurfaceVariant, posterShape))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(start = 2.dp, top = 8.dp, bottom = 3.dp).heightIn(min = 60.dp)) {
@@ -237,32 +234,30 @@ fun GridLoading() {
 
 @Composable
 fun PlaybackSkeleton(modifier: Modifier = Modifier) {
-    val pulse = rememberSkeletonPulse()
-    Box(modifier.fillMaxSize().background(PlayerBg)) {
-        Column(Modifier.align(Alignment.BottomStart).padding(start = 16.dp, end = 72.dp, bottom = 42.dp)
-            .graphicsLayer { alpha = pulse }) {
+    Box(modifier.fillMaxSize().background(PlayerBg).skeleton()) {
+        Column(Modifier.align(Alignment.BottomStart).padding(start = 16.dp, end = 84.dp, bottom = 44.dp)) {
             Box(Modifier.width(96.dp).height(18.dp).background(SurfaceVariant, RoundedCornerShape(4.dp)))
             Spacer(Modifier.height(8.dp))
             Box(Modifier.fillMaxWidth(.86f).height(14.dp).background(SurfaceVariant, RoundedCornerShape(4.dp)))
             Spacer(Modifier.height(6.dp))
             Box(Modifier.fillMaxWidth(.62f).height(14.dp).background(SurfaceVariant, RoundedCornerShape(4.dp)))
             Spacer(Modifier.height(14.dp))
-            Box(Modifier.width(120.dp).height(44.dp).background(SurfaceVariant, CircleShape))
+            Box(Modifier.width(112.dp).height(34.dp).background(SurfaceVariant, CircleShape))
         }
-        Column(Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 48.dp).width(56.dp)
-            .graphicsLayer { alpha = pulse }, horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            repeat(6) { Box(Modifier.size(44.dp).background(SurfaceVariant, CircleShape)) }
+        Column(Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 48.dp).width(60.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(26.dp)) {
+            repeat(6) { index -> Box(Modifier.size(if (index == 0) 48.dp else 38.dp).background(SurfaceVariant, CircleShape)) }
         }
+        Box(Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 8.dp).fillMaxWidth()
+            .height(2.dp).background(SurfaceVariant, CircleShape))
     }
 }
 
 @Composable
 fun SearchResultSkeleton(modifier: Modifier = Modifier) {
-    val pulse = rememberSkeletonPulse()
-    LazyColumn(modifier.fillMaxSize(), contentPadding = gridPadding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(modifier.fillMaxSize().skeleton(), contentPadding = gridPadding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(6) {
-            Row(Modifier.fillMaxWidth().graphicsLayer { alpha = pulse }, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(58.dp, 78.dp).background(SurfaceVariant, posterShape))
                 Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Box(Modifier.fillMaxWidth(.92f).height(16.dp).background(SurfaceVariant, RoundedCornerShape(4.dp)))

@@ -39,13 +39,32 @@ internal class NasStore(context: Context) {
         }
     }
 
-    fun saveConnections(connections: List<NasConnection>, changed: Set<String>) {
-        val editor = prefs.edit().putString(KEY_CONNECTIONS, configJson.encodeToString(connections))
+    /** Null until the first save: the caller then adopts the existing connections. */
+    fun loadProfile(): NasProfile? {
+        val raw = prefs.getString(KEY_PROFILE, null) ?: return null
+        val profile = runCatching { configJson.decodeFromString<NasProfile>(raw) }.getOrNull() ?: return null
+        val encrypted = prefs.getString(KEY_PROFILE_SECRET, null) ?: return profile
+        return profile.copy(password = runCatching { cipher.decryptSecret(profile.binding(), encrypted) }.getOrDefault(""))
+    }
+
+    /** One commit, so an address change can never reach the connections without the profile or the reverse. */
+    fun saveConnections(connections: List<NasConnection>, changed: Set<String>, profile: NasProfile? = null) {
+        val editor = prefs.edit()
+        // The list as it was before this version first touched it. It holds no passwords.
+        val previous = prefs.getString(KEY_CONNECTIONS, null)
+        if (previous != null && !prefs.contains(KEY_BACKUP)) editor.putString(KEY_BACKUP, previous)
+        editor.putString(KEY_CONNECTIONS, configJson.encodeToString(connections))
         changed.forEach { id ->
             val connection = connections.firstOrNull { it.id == id }
             if (connection != null && connection.rememberPassword && connection.password.isNotEmpty()) {
                 editor.putString(secret(id), cipher.encrypt(connection))
             } else editor.remove(secret(id))
+        }
+        if (profile != null) {
+            editor.putString(KEY_PROFILE, configJson.encodeToString(profile))
+            if (profile.passwordSaved && profile.password.isNotEmpty()) {
+                editor.putString(KEY_PROFILE_SECRET, cipher.encryptSecret(profile.binding(), profile.password))
+            } else editor.remove(KEY_PROFILE_SECRET)
         }
         check(editor.commit())
     }
@@ -77,6 +96,9 @@ internal class NasStore(context: Context) {
     private fun secret(id: String) = "encrypted_password.$id"
     private companion object {
         const val KEY_CONNECTIONS = "nas_connections"
+        const val KEY_BACKUP = "nas_connections.v1"
+        const val KEY_PROFILE = "nas_profile"
+        const val KEY_PROFILE_SECRET = "nas_profile_secret"
         const val KEY_SELECTED_ID = "nas_selected_id"
     }
 }

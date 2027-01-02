@@ -5,4 +5,10 @@
     <exclude domain="sharedpref" path="personal.xml" />
     <exclude domain="sharedpref" path="nas_private.xml" />
     <exclude domain="sharedpref" path="xtok_remote_download.xml" />
+    <exclude domain="sharedpref" path="nas_sync.xml" />
+    <exclude domain="sharedpref" path="media_folders.xml" />
+    <!-- Download history stays off cloud servers, like the watch history and likes in no_backup. -->
+    <exclude domain="database" path="history.db" />
+    <exclude domain="database" path="history.db-wal" />
+    <exclude domain="database" path="history.db-shm" />
 </full-backup-content>

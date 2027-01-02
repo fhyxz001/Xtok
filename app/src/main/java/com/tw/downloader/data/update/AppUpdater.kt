@@ -91,6 +91,7 @@ internal object AppUpdater {
     private const val PREFS_NAME = "tw_downloader"
     private const val KEY_MIRROR_MODE = "update_mirror_mode"
     private const val KEY_MIRROR_CUSTOM = "update_mirror_custom"
+    private const val MAX_APK_BYTES = 400L * 1024 * 1024
 
     private val BUILD_REGEX = Regex("\\(build\\s+(\\d+)\\)", RegexOption.IGNORE_CASE)
     private val RELEASE_TITLE_NUM_REGEX = Regex("\\d+")
@@ -392,6 +393,10 @@ internal object AppUpdater {
                             if (read < 0) break
                             out.write(buffer, 0, read)
                             downloaded += read
+                            // A mirror must not be able to fill the phone before the size and signature checks run.
+                            if (downloaded > (release.apk.sizeBytes.takeIf { it > 0L } ?: MAX_APK_BYTES)) {
+                                throw IOException("安装包大小异常")
+                            }
                             if (expectedTotal > 0L) {
                                 val pct = ((downloaded * 99L) / expectedTotal).toInt().coerceIn(0, 99)
                                 if (pct != lastPercent) {

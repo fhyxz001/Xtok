@@ -77,7 +77,7 @@ private class Preview(val app: TwApp, val vm: WaterfallViewModel, val nas: NasVi
             val cached = when {
                 video.isLocal -> video.src
                 video.isNas -> nas.media.offlineUri(video)
-                else -> vm.localSource(video.id, video.urlCd)
+                else -> vm.playbackSource(video)
             }
             ensureActive()
             if (!current()) return@launch
@@ -89,9 +89,9 @@ private class Preview(val app: TwApp, val vm: WaterfallViewModel, val nas: NasVi
                 val conn = nas.connections.find { it.sourceKey() == video.nasSourceKey && !it.needsPassword }
                 if (conn == null) { stop(); vm.showToast("NAS 连接不可用"); return@launch }
                 NasPlayback.createDataSourceFactory(app, conn, true)
-            } else VideoCacheManager.playbackFactory(app, app.repo.getPlaybackClient(), true)
+            } else VideoCacheManager.playbackFactory(app, vm.nasDownloads.playbackClient(video) ?: app.repo.getPlaybackClient(), true)
             val media = DefaultMediaSourceFactory(DefaultDataSource.Factory(app, source))
-                .createMediaSource(MediaItem.Builder().setUri(cached ?: video.src).setMediaId(request.mediaId).build())
+                .createMediaSource(MediaItem.Builder().setUri(cached ?: nas.current(video).src).setMediaId(request.mediaId).build())
             val instance = player ?: ExoPlayer.Builder(app).build().also {
                 player = it
                 it.volume = 0f

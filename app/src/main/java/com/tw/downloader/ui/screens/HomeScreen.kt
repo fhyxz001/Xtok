@@ -1,18 +1,30 @@
 package com.tw.downloader.ui.screens
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -22,14 +34,20 @@ import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.viewmodel.HomeFeed
 import com.tw.downloader.viewmodel.WaterfallViewModel
+import kotlin.math.abs
+
+private val homeTabs = listOf(FeedRange.DAILY, FeedRange.FOR_YOU)
 
 internal class HomeChrome(
     val paused: Boolean,
     val feed: HomeFeed,
     val fullscreen: (Boolean) -> Unit,
+    /** Opacity of the picture while a newly chosen channel appears. Read it only while drawing. */
+    val entrance: () -> Float,
     val header: @Composable () -> Unit,
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HomeScreen(vm: WaterfallViewModel, active: Boolean, onRefresh: () -> Unit, onSearch: () -> Unit,
                         onDiscover: () -> Unit, fullscreen: Boolean, setFullscreen: (Boolean) -> Unit) {
@@ -37,8 +55,12 @@ internal fun HomeScreen(vm: WaterfallViewModel, active: Boolean, onRefresh: () -
     val pager = channel.pager
     val timeline = channel.timeline
     val generation = timeline.generation
+    val view = LocalView.current
+    // Lives outside the channel's key, so the indicator can travel while the player below is replaced.
+    val tabAt = animateFloatAsState(homeTabs.indexOf(channel.range).coerceAtLeast(0).toFloat(),
+        spring(dampingRatio = .8f, stiffness = 460f), label = "频道指示条")
     val header: @Composable () -> Unit = {
-        HomeHeader(channel.range, vm::chooseHome, onRefresh, onSearch)
+        HomeHeader(channel.range, { tabAt.value }, vm::chooseHome, onRefresh, onSearch)
     }
     val loaded = channel.items
     val ranked = channel.ranked
@@ -46,19 +68,35 @@ internal fun HomeScreen(vm: WaterfallViewModel, active: Boolean, onRefresh: () -
     LaunchedEffect(channel, videos, generation) {
         if (timeline.generation == generation) timeline.rememberOrder(videos)
     }
+    val seen = remember { arrayOf(channel.range to generation) }
     val bottom = if (fullscreen) Modifier else Modifier.windowInsetsPadding(
         WindowInsets.navigationBars.add(WindowInsets(bottom = barHeight)).only(WindowInsetsSides.Bottom))
     Box(Modifier.fillMaxSize().background(Color.Black).then(bottom)) {
         if (videos.isNotEmpty()) {
             key(channel.range, generation) {
                 val start = remember { videos.indexOfFirst { it.id == timeline.currentId }.coerceAtLeast(0) }
-                PlayerScreen(videos, start, vm, onBack = onDiscover,
-                    home = HomeChrome(!active, channel, setFullscreen, header),
-                    onNeedMore = { if (active) pager.more() })
-            }
-            if (pager.loading && !fullscreen) {
-                LinearProgressIndicator(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 55.dp)
-                    .width(56.dp).height(2.dp), color = Cyan, trackColor = Color.Transparent)
+                // Only a change made on this page fades in. Returning to the tab already has its own transition.
+                val entrance = remember { Animatable(if (seen[0] == channel.range to generation) 1f else 0f) }
+                LaunchedEffect(Unit) {
+                    seen[0] = channel.range to generation
+                    entrance.animateTo(1f, tween(260))
+                }
+                val pull = rememberPullToRefreshState()
+                // Pulling down on the first video asks for a new batch. Full screen has no header to pull it out of.
+                PullToRefreshBox(isRefreshing = pager.loading && !fullscreen, onRefresh = {
+                    if (!fullscreen) {
+                        view.haptic(Haptic.TAP)
+                        onRefresh()
+                    }
+                }, modifier = Modifier.fillMaxSize(), state = pull, indicator = {
+                    PullToRefreshDefaults.Indicator(state = pull, isRefreshing = pager.loading && !fullscreen,
+                        modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 54.dp),
+                        containerColor = Color(0xFF26262B), color = PureWhite)
+                }) {
+                    PlayerScreen(videos, start, vm, onBack = onDiscover,
+                        home = HomeChrome(!active, channel, setFullscreen, { entrance.value }, header),
+                        onNeedMore = { if (active) pager.more() })
+                }
             }
         } else {
             TwTheme(AppTheme.NIGHT) {
@@ -80,22 +118,32 @@ internal fun HomeScreen(vm: WaterfallViewModel, active: Boolean, onRefresh: () -
 }
 
 @Composable
-private fun HomeHeader(active: FeedRange, choose: (FeedRange) -> Unit, refresh: () -> Unit, search: () -> Unit) {
+private fun HomeHeader(active: FeedRange, at: () -> Float, choose: (FeedRange) -> Unit, refresh: () -> Unit, search: () -> Unit) {
+    val view = LocalView.current
+    val spots = remember { mutableStateMapOf<Int, TabSpot>() }
     VideoHeader {
-        ToolButton(AppIcons.Refresh, "换一批", PureWhite, action = refresh)
-        Row(Modifier.weight(1f).selectableGroup(), horizontalArrangement = Arrangement.Center) {
-            listOf(FeedRange.DAILY, FeedRange.FOR_YOU).forEach { range ->
-                val label = range.label
+        ToolButton(AppIcons.Refresh, "换一批", PureWhite) { view.haptic(Haptic.TAP); refresh() }
+        Row(Modifier.weight(1f).selectableGroup().drawBehind { tabIndicator(spots, at(), PureWhite) },
+            horizontalArrangement = Arrangement.Center) {
+            homeTabs.forEachIndexed { index, range ->
                 val selected = active == range
-                Column(Modifier.selectable(selected, role = Role.Tab) { choose(range) }.widthIn(min = 62.dp)
-                    .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center) {
-                    Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = if (selected) 18.sp else 17.sp, maxLines = 1,
+                Box(Modifier
+                    .onPlaced { spots[index] = TabSpot(it.positionInParent().x + it.size.width / 2f, it.size.width.toFloat()) }
+                    .selectable(selected, remember { MutableInteractionSource() }, null, role = Role.Tab) {
+                        if (!selected) view.haptic(Haptic.TICK)
+                        choose(range)
+                    }
+                    .widthIn(min = 62.dp).heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text(range.label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 17.sp, maxLines = 1,
                         style = MaterialTheme.typography.titleMedium.copy(shadow = Shadow(Color.Black.copy(.5f), blurRadius = 6f)),
-                        color = PureWhite.copy(if (selected) 1f else .74f))
-                    Spacer(Modifier.height(4.dp))
-                    Box(Modifier.width(20.dp).height(2.5.dp).background(if (selected) PureWhite else Color.Transparent, CircleShape))
+                        color = PureWhite, modifier = Modifier.graphicsLayer {
+                            val near = (1f - abs(index - at())).coerceIn(0f, 1f)
+                            alpha = mix(.72f, 1f, near)
+                            scaleX = mix(1f, 1.07f, near)
+                            scaleY = scaleX
+                        })
                 }
             }
         }

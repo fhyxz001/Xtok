@@ -190,4 +190,45 @@ class DiscoverySessionTest {
         assertEquals("已补全原帖链接", msg)
         assertEquals("https://x.com/sample/status/1900000000000000777", session.clips!!.items.single().tweetUrl)
     }
+
+    @Test fun closingCancelsSourceLookupsInsteadOfReportingOnAClosedList() = runTest {
+        var finished = false
+        val session = DiscoverySession(
+            this,
+            fetchClips = { _, _, _ -> clipPage("twixive-1900000000000000007") },
+            fetchIdols = { _, _, _, _ -> error("no idol requests") },
+            resolveClipTweet = {
+                delay(1_000)
+                finished = true
+                SourceLinks("https://x.com/sample/status/1900000000000000777", "sample", "https://x.com/sample")
+            },
+        )
+        session.select(DiscoverySource.TWI_CLIP)
+        advanceUntilIdle()
+        var msg = ""
+        session.resolveClipSource(session.clips!!.items.single()) { msg = it }
+        runCurrent()
+        assertEquals(1, session.resolvingClipIds.size)
+        session.close()
+        advanceUntilIdle()
+        assertFalse(finished)
+        assertEquals("", msg)
+        assertTrue(session.resolvingClipIds.isEmpty())
+    }
+
+    @Test fun measuredLengthReachesEverySourceThatListsNone() = runTest {
+        val url = "https://sfmcompile.club/clip.mp4"
+        val session = DiscoverySession(
+            this,
+            fetchClips = { _, _, _ -> error("no clip requests") },
+            fetchIdols = { _, _, _, _ -> error("no idol requests") },
+            fetchSFMCompile = { _, _ -> SfmCompilePage(listOf(MediaItem("d1", url)), null) },
+        )
+        session.select(DiscoverySource.SFM_COMPILE)
+        advanceUntilIdle()
+        assertNull(session.sfmItems.single().duration)
+        session.itemReady(url, 8_900)
+        assertEquals(8L, session.sfmItems.single().duration)
+        assertEquals(8L, session.enrichEntry(com.tw.downloader.data.model.VideoEntry("d1", url)).durationSec)
+    }
 }

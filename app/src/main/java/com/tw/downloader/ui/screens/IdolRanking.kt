@@ -28,6 +28,7 @@ internal fun ColumnScope.IdolRanking(
     val session = vm.discovery
     val board = session.idolBoard
     val grid = rememberLazyGridState()
+    val swipe = rememberTabSwipe()
     var previousBoard by remember { mutableStateOf(board) }
     LaunchedEffect(board) {
         val current = board
@@ -35,15 +36,16 @@ internal fun ColumnScope.IdolRanking(
         previousBoard = current
     }
 
-    SectionTabs(IdolBoard.entries.map { it.label }, board.ordinal) { index ->
+    SectionTabs(IdolBoard.entries.map { it.label }, board.ordinal, swipe) { index ->
         val next = IdolBoard.entries[index]
         if (next != board) session.showIdols(next)
         else if (next.isRandom) session.loadIdols(refresh = true)
     }
 
-    val items = session.idols
-        .map(vm::withHistory)
-        .filterNot { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
+    // Merging the history is not cheap. Repeat it when the list or the history changes, not for every badge or like.
+    val items by remember(session) { derivedStateOf {
+        session.idols.map(vm::withHistory).filterNot { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
+    } }
 
     val nearEnd by remember {
         derivedStateOf {
@@ -59,12 +61,13 @@ internal fun ColumnScope.IdolRanking(
     }
 
     var menu by remember(board) { mutableStateOf<MediaItem?>(null) }
-    menu?.let { FeedMenu(vm, it, idol = true) { menu = null } }
+    SheetHost(menu) { item -> FeedMenu(vm, item, idol = true) { menu = null } }
 
     PullToRefreshBox(
         isRefreshing = session.idolLoading && items.isNotEmpty(),
         onRefresh = { session.loadIdols(refresh = true) },
-        modifier = Modifier.weight(1f).fillMaxWidth(),
+        modifier = Modifier.weight(1f).fillMaxWidth()
+            .swipeTabs(swipe, board.ordinal, IdolBoard.entries.size) { session.showIdols(IdolBoard.entries[it]) },
     ) {
         when {
             session.idolLoading && items.isEmpty() -> GridLoading()

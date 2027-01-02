@@ -16,6 +16,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.tw.downloader.data.nas.NasConnection
 import com.tw.downloader.data.nas.NasProtocol
+import com.tw.downloader.data.nas.isLanHost
+import com.tw.downloader.data.nas.movedTo
 import com.tw.downloader.data.nas.withEditedPassword
 import androidx.activity.compose.BackHandler
 import com.tw.downloader.ui.components.*
@@ -41,6 +43,8 @@ fun NasEditScreen(
     var password by remember { mutableStateOf("") }
     var rememberPassword by remember { mutableStateOf(existing?.rememberPassword ?: true) }
     var clearPassword by remember { mutableStateOf(false) }
+    var sameDevice by remember { mutableStateOf(false) }
+    val moved = existing != null && host.trim().isNotEmpty() && !host.trim().equals(existing.host, ignoreCase = true)
     val keepPassword = !clearPassword && !existing?.password.isNullOrEmpty()
     var showPassword by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
@@ -116,6 +120,15 @@ fun NasEditScreen(
                 placeholder = "192.168.1.10",
                 keyboardType = KeyboardType.Uri,
             )
+            if (moved) {
+                ConnectionSwitch("仍是同一台 NAS，只是换了地址", sameDevice, enabled = !saving) { sameDevice = it; errorMsg = "" }
+                Text(if (sameDevice) "保留播放历史、离线缓存和索引，已保存的密码会发送到新地址。" else "按新的 NAS 处理，需要重新输入密码。",
+                    color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
+            }
+            if (protocol != NasProtocol.SMB && !useTls && host.isNotBlank() && !isLanHost(host)) {
+                Text("这不是局域网 IP。使用 HTTP 时账号和密码会明文传输，建议打开 HTTPS。",
+                    color = Error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
+            }
             Spacer(Modifier.height(10.dp))
 
             ConnectionField(
@@ -213,6 +226,7 @@ fun NasEditScreen(
                     trimmedName.isEmpty() -> errorMsg = "请输入连接名称"
                     trimmedHost.isEmpty() -> errorMsg = "请输入主机地址"
                     trimmedHost.any { it in "@/?#\\" || it.isWhitespace() } -> errorMsg = "只填写主机名或 IP，不要包含账号、密码或路径"
+                    trimmedHost.count { it == ':' } == 1 -> errorMsg = "端口请填在下面的「端口」一栏"
                     portNum == null || portNum !in 1..65535 -> errorMsg = "端口必须为 1–65535 的整数"
                     protocol == NasProtocol.SMB && normalizedBase.isEmpty() ->
                         errorMsg = "SMB 需要填写共享名，如 video 或 video/电影"
@@ -228,7 +242,12 @@ fun NasEditScreen(
                             username = username.trim(),
                             password = password,
                             rememberPassword = rememberPassword,
-                        ).withEditedPassword(existing, clearPassword)
+                            identityHost = when {
+                                existing == null || (moved && !sameDevice) -> ""
+                                moved -> existing?.movedTo(trimmedHost)?.identityHost.orEmpty()
+                                else -> existing?.identityHost.orEmpty()
+                            },
+                        ).withEditedPassword(existing, clearPassword, moved && sameDevice)
                         if (edited == null) errorMsg = "请重新输入密码或明确清除原密码"
                         else onSave(edited)
                     }

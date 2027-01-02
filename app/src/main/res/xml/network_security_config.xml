@@ -1,8 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
+    <!-- A home NAS usually serves plain HTTP at an address only its owner knows, so it cannot be listed here.
+         The app itself limits the download service to private addresses. Everything public must use TLS. -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">pektino.com</domain>
+        <domain includeSubdomains="true">twiidol.com</domain>
+        <domain includeSubdomains="true">twiclip.app</domain>
+        <domain includeSubdomains="true">sfmcompile.club</domain>
+        <domain includeSubdomains="true">twimg.com</domain>
+        <domain includeSubdomains="true">api.github.com</domain>
+    </domain-config>
 </network-security-config>

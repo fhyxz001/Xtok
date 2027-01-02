@@ -97,14 +97,21 @@ internal fun AlternativeSources(
     val source = session.source
     var showInfo by remember(source) { mutableStateOf(false) }
     var showActions by remember(source) { mutableStateOf(false) }
-    if (showActions) ActionSheet(source.label, { showActions = false }) {
-        ActionRow(Icons.Rounded.Info, "来源说明与原站") { showActions = false; showInfo = true }
-        ActionRow(AppIcons.Close, "关闭扩展来源", detail = "清空本次浏览列表") {
-            showActions = false
-            session.close()
+    SheetHost(showActions.takeIf { it }) {
+        ActionSheet(source.label, { showActions = false }) {
+            ActionRow(Icons.Rounded.Info, "来源说明与原站") { showActions = false; showInfo = true }
+            val loaded = vm.discoveryList
+            if (loaded.isNotEmpty()) ActionRow(Icons.Rounded.CloudDownload, "把当前列表推送到 NAS", detail = "${loaded.size} 个") {
+                showActions = false
+                vm.pushToNas(loaded.map { it.toVideoEntry() })
+            }
+            ActionRow(AppIcons.Close, "关闭扩展来源", detail = "清空本次浏览列表") {
+                showActions = false
+                session.close()
+            }
         }
     }
-    if (showInfo) {
+    SheetHost(showInfo.takeIf { it }) {
         val boardUrl = when (source) {
             DiscoverySource.TWI_IDOL -> session.idolBoard.webUrl
             DiscoverySource.TWI_CLIP -> session.clipBoard.url
@@ -201,6 +208,7 @@ private fun ColumnScope.ClipRanking(
     val board = session.clipBoard
     val sort = session.clipSort
     val grid = rememberLazyGridState()
+    val swipe = rememberTabSwipe()
     var previousBoard by remember { mutableStateOf(board to sort) }
     LaunchedEffect(board, sort) {
         val current = board to sort
@@ -208,7 +216,7 @@ private fun ColumnScope.ClipRanking(
         previousBoard = current
     }
 
-    SectionTabs(ClipBoard.entries.map { it.label }, board.ordinal) { index ->
+    SectionTabs(ClipBoard.entries.map { it.label }, board.ordinal, swipe) { index ->
         val next = ClipBoard.entries[index]
         if (next != board) session.showClips(next, sort)
     }
@@ -226,11 +234,13 @@ private fun ColumnScope.ClipRanking(
     }
 
     val page = session.clips
-    val playItems = page?.items.orEmpty()
-        .map { it to vm.withHistory(it.toMediaItem()) }
-        .filterNot { (_, media) -> media.ignored || media.authorRelation == AuthorRelation.BLOCK }
-    val clipRows = playItems.map { it.first }
-    val mediaRows = playItems.map { it.second }
+    val playItems by remember(session) { derivedStateOf {
+        session.clips?.items.orEmpty()
+            .map { it to vm.withHistory(it.toMediaItem()) }
+            .filterNot { (_, media) -> media.ignored || media.authorRelation == AuthorRelation.BLOCK }
+    } }
+    val clipRows = remember(playItems) { playItems.map { it.first } }
+    val mediaRows = remember(playItems) { playItems.map { it.second } }
 
     val nearEnd by remember {
         derivedStateOf {
@@ -246,12 +256,15 @@ private fun ColumnScope.ClipRanking(
     }
 
     var menu by remember(board, sort) { mutableStateOf<RankedClip?>(null) }
-    menu?.let { clip ->
+    SheetHost(menu) { clip ->
         val media = vm.withHistory(clip.toMediaItem())
         val video = media.toVideoEntry()
         ActionSheet(media.title, { menu = null }) {
             val download = vm.downloadState(media.id, media.urlCd)
             ActionRow(download.stage.icon, download.stage.action) { vm.downloadToPhone(video); menu = null }
+            if (vm.canUseNas(video)) ActionRow(Icons.Rounded.CloudDownload, "下载到 NAS",
+                detail = if (vm.nasMedia.has(video.id)) "NAS 已有" else "") { vm.downloadOnNas(video); menu = null }
+            ActionRow(Icons.Rounded.WatchLater, if (vm.inLater(video)) "从稍后再看移除" else "稍后再看") { vm.toggleLater(video); menu = null }
             if (clip.tweetUrl.isNotEmpty()) {
                 ActionRow(Icons.AutoMirrored.Rounded.OpenInNew, "打开 X 原帖") {
                     menu = null; openExternalUrl(context, clip.tweetUrl)
@@ -294,7 +307,8 @@ private fun ColumnScope.ClipRanking(
     PullToRefreshBox(
         isRefreshing = session.loading && clipRows.isNotEmpty(),
         onRefresh = { session.loadClips(refresh = true) },
-        modifier = Modifier.weight(1f).fillMaxWidth(),
+        modifier = Modifier.weight(1f).fillMaxWidth()
+            .swipeTabs(swipe, board.ordinal, ClipBoard.entries.size) { session.showClips(ClipBoard.entries[it], sort) },
     ) {
         when {
             session.loading && clipRows.isEmpty() -> GridLoading()
@@ -384,6 +398,9 @@ private fun ColumnScope.SimpleMediaFeed(
 ) {
     val session = vm.discovery
     val grid = rememberLazyGridState()
+    val swipe = rememberTabSwipe()
+    var menu by remember(selectedTab) { mutableStateOf<MediaItem?>(null) }
+    SheetHost(menu) { FeedMenu(vm, it, idol = true) { menu = null } }
     var previousBoard by remember { mutableStateOf(selectedTab) }
     LaunchedEffect(selectedTab) {
         val current = selectedTab
@@ -391,13 +408,13 @@ private fun ColumnScope.SimpleMediaFeed(
         previousBoard = current
     }
 
-    SectionTabs(tabs, selectedTab) { index ->
+    SectionTabs(tabs, selectedTab, swipe) { index ->
         if (index != selectedTab) onSelectTab(index)
     }
 
-    val mediaRows = rawItems
-        .map(vm::withHistory)
-        .filterNot { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
+    val mediaRows by remember(rawItems) { derivedStateOf {
+        rawItems.map(vm::withHistory).filterNot { it.ignored || it.authorRelation == AuthorRelation.BLOCK }
+    } }
 
     val nearEnd by remember {
         derivedStateOf {
@@ -415,7 +432,7 @@ private fun ColumnScope.SimpleMediaFeed(
     PullToRefreshBox(
         isRefreshing = loading && mediaRows.isNotEmpty(),
         onRefresh = { onLoad(true) },
-        modifier = Modifier.weight(1f).fillMaxWidth(),
+        modifier = Modifier.weight(1f).fillMaxWidth().swipeTabs(swipe, selectedTab, tabs.size, onChoose = onSelectTab),
     ) {
         when {
             loading && mediaRows.isEmpty() -> GridLoading()
@@ -461,7 +478,7 @@ private fun ColumnScope.SimpleMediaFeed(
                             onPlay = { play(mediaRows, index) },
                             subtitle = meta,
                             badge = status.orEmpty(),
-                            onMore = null,
+                            onMore = { menu = media },
                             progress = vm.playbackHistory.find(video)?.progress ?: 0f,
                             modifier = Modifier.animateItem(),
                         )

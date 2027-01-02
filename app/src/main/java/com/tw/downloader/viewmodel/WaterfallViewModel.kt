@@ -23,14 +23,21 @@ import androidx.media3.datasource.DataSource
 import coil.imageLoader
 import com.tw.downloader.TwApp
 import com.tw.downloader.data.download.DownloadStore
-import com.tw.downloader.data.download.NasDownloadTask
+import com.tw.downloader.data.download.XTOK_NAS_SOURCE
 import com.tw.downloader.data.local.HistorySnapshot
 import com.tw.downloader.data.model.*
+import com.tw.downloader.data.nas.NasDownloadTask
+import com.tw.downloader.data.nas.SyncKind
 import com.tw.downloader.data.network.readResponse
 import com.tw.downloader.data.player.VideoCacheManager
 import com.tw.downloader.data.repository.DiscoverySource
+import com.tw.downloader.data.repository.LATER
 import com.tw.downloader.data.repository.LocalMediaRepository
+import com.tw.downloader.data.repository.NasFeed
+import com.tw.downloader.data.repository.authorData
 import com.tw.downloader.data.repository.deleteVideos
+import com.tw.downloader.data.repository.sharedData
+import com.tw.downloader.data.repository.sharedId
 import com.tw.downloader.data.update.AppUpdater
 import com.tw.downloader.data.update.MIRROR_CUSTOM
 import com.tw.downloader.data.update.MirrorSelection
@@ -42,7 +49,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,7 +79,11 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     internal val catalog = tw.catalog
     internal val center = tw.downloadCenter
     internal val downloads = center.queue
-    internal val nasDownloads = com.tw.downloader.data.download.NasDownloadClient(app)
+    internal val nasDownloads = tw.nasDownloads
+    internal val nasMedia = tw.nasMedia
+    internal val sync = tw.sync
+    internal val nasLibrary = NasRemoteLibrary(viewModelScope, nasDownloads, nasMedia, ::showToast)
+    private val nasFeed = NasFeed(nasDownloads, nasMedia)
     var localFolder by mutableStateOf<String?>(null)
         private set
     var unavailableFolders by mutableStateOf(emptySet<String>())
@@ -89,15 +102,18 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     private var history by mutableStateOf(HistorySnapshot())
     internal val discovery = DiscoverySession(
         scope = viewModelScope,
-        fetchClips = repo.twiClip::load,
-        fetchIdols = repo.twiIdol::load,
+        // Without a proxy on the phone, the NAS loads the list; anything it cannot do is loaded directly.
+        fetchClips = { board, offset, sort -> nasFeed.clips(board, offset, sort) ?: repo.twiClip.load(board, offset, sort) },
+        fetchIdols = { board, limit, cursor, seed -> nasFeed.idols(board, limit, cursor, seed) ?: repo.twiIdol.load(board, limit, cursor, seed) },
         resolveClipTweet = repo.twiClip::resolveTweet,
-        fetchSfmCompile = repo.sfmCompile::load,
+        fetchSFMCompile = { board, page -> nasFeed.sfmCompile(page) ?: repo.sfmCompile.load(board, page) },
     )
     internal fun withHistory(item: MediaItem) = history.enrich(item)
     private suspend fun fetchPage(query: FeedQuery, page: Int): WaterfallPage {
         val privateAtStart = playbackHistory.incognito
-        return repo.fetchMedia(query.range, page, query.perPage, query.category, query.sort).also { result ->
+        val loaded = nasFeed.waterfall(query.range, page, query.perPage, query.category, query.sort)
+            ?: repo.fetchMedia(query.range, page, query.perPage, query.category, query.sort)
+        return loaded.also { result ->
             if (!privateAtStart && !playbackHistory.incognito) index(result.items)
         }
     }
@@ -176,6 +192,24 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun localSource(id: String, alias: String) = localRepo.downloadedSource(id, alias)
 
+    /** Where to play an online video from: the phone, then the copy on the NAS, then the NAS relay. Null: the original address. */
+    internal suspend fun playbackSource(entry: VideoEntry): String? =
+        localSource(entry.id, entry.urlCd) ?: nasMedia.source(entry)
+
+    internal fun sourceLabel(uri: String): String = when {
+        uri.startsWith("http") && "/api/xtok/relay" in uri -> "NAS 中转"
+        uri.startsWith("http") && "/api/xtok/" in uri -> "NAS 播放"
+        uri.startsWith("http") -> ""
+        else -> "本地播放"
+    }
+
+    /** The player is about to fall back to the original address. Returns what to tell the user. */
+    internal fun sourceFailed(uri: String): String {
+        if (!uri.startsWith("http")) return "本地文件无法播放，已切换到在线"
+        nasMedia.playbackFailed()
+        return "NAS 暂时无法播放，已切换到在线"
+    }
+
     var searchQuery by mutableStateOf("")
         private set
 
@@ -213,7 +247,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     internal fun downloadBadge(item: MediaItem): String? {
         val state = downloadState(item.id, item.urlCd)
         return when (state.stage) {
-            DownloadStage.NEW -> null
+            DownloadStage.NEW -> if (nasMedia.has(item.id)) "NAS 已有" else null
             DownloadStage.PAUSED -> "已暂停"
             DownloadStage.FAILED -> "下载失败"
             DownloadStage.DOWNLOADING -> "下载 ${state.label}"
@@ -259,6 +293,9 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
     internal val likes = (app as TwApp).likeStore.let { store ->
         VideoLikes(viewModelScope, store::load, { record, liked ->
             store.save(record, liked)
+            val data = record.video.sharedData()
+            val id = record.video.sharedId()
+            if (data != null && id != null) sync.changed(SyncKind.LIKE, id, deleted = !liked, data = data)
             recommendations.signal(record.video, if (liked) 5 else -5)
             if (!liked) offerLikeUndo(record)
         }, ::showToast)
@@ -429,6 +466,9 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 previous = current
             }
+        }
+        viewModelScope.launch {
+            snapshotFlow { sync.revision }.collect { if (it > 0) { likes.refresh(); refreshHistoryState() } }
         }
         refreshHistoryState()
         home.ensureLoaded()
@@ -626,6 +666,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         val oldRelation = previous?.let { AuthorRelation.fromKey(it.relation) } ?: AuthorRelation.NONE
         editHistory({ historyDb.setAuthorRelation(clean, relation, note) }) {
             val lower = historyDb.normalizeHandle(clean)
+            sync.changed(SyncKind.AUTHOR, lower, deleted = relation == AuthorRelation.NONE, data = authorData(clean, relation))
             localItems = localItems.map {
                 if (historyDb.normalizeHandle(it.tweetAccount) == lower) it.copy(authorRelation = relation) else it
             }
@@ -701,14 +742,23 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         clearSelection()
     }
 
+    /** Set to open "My NAS" from any screen; the navigation host clears it. */
+    internal var openNasSetup by mutableStateOf(false)
+
     internal fun showNasDownloads(id: String? = null) {
         nasDownloadFocus = id
         nasDownloadTab = true
         openDownloads = true
     }
 
-    internal fun prefersNas(entry: VideoEntry) = nasDownloads.preferred &&
-        com.tw.downloader.data.download.canDownloadOnNas(entry)
+    internal fun canUseNas(entry: VideoEntry) = nasDownloads.accepts(entry)
+    internal fun prefersNas(entry: VideoEntry) = nasDownloads.preferred && nasDownloads.accepts(entry)
+
+    /** Short label for the download button while the NAS is the default destination. */
+    internal fun nasLabel(entry: VideoEntry): String = when (nasDownloads.tasks.firstOrNull { it.id == entry.id }?.status) {
+        "pending", "running" -> "NAS 下载中"
+        else -> if (nasMedia.has(entry.id)) "NAS 已有" else "到 NAS"
+    }
 
     private fun nasDownloadNotice(task: NasDownloadTask) {
         if (notice?.label == "撤销") return
@@ -723,8 +773,15 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // Only watch tasks submitted from this app session while the app is visible.
-    internal suspend fun watchNasDownloadCompletions(refresh: Boolean) {
+    /**
+     * Runs while the app is visible. Polls only while this session has tasks in progress; [refresh] is false
+     * while the task page is open, because that page already does it.
+     */
+    internal suspend fun watchNasDownloadCompletions(refresh: Boolean) = coroutineScope {
+        launch { nasDownloads.refreshCapabilities() }
+        launch { sync.keepFresh() }
+        launch { markExisting() }
+        launch { snapshotFlow { sync.received }.collect { if (it > 0) announceInbox(it) } }
         while (true) {
             snapshotFlow { watchedNasDownloads.isNotEmpty() }.first { it }
             val version = nasDownloads.connectionVersion
@@ -732,26 +789,45 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
             if (watchedNasDownloads.isEmpty()) continue
             if (refresh) nasDownloads.refresh()
             if (version == nasDownloads.connectionVersion) {
-                val terminal = nasDownloads.tasks.filter {
-                    watchedNasDownloads[it.id] == version && (it.status == "success" || it.status == "failed")
-                }
+                val terminal = nasDownloads.tasks.filter { watchedNasDownloads[it.id] == version && !it.active }
                 watchedNasDownloads = watchedNasDownloads - terminal.map { it.id }.toSet()
-                terminal.firstOrNull()?.let(::nasDownloadNotice)
+                terminal.filter { it.status == "success" }.forEach { nasMedia.saved(it.id, it.mediaKey) }
+                if (terminal.size > 1) {
+                    val failed = terminal.count { it.status == "failed" }
+                    offerNasTasks("${terminal.size - failed} 个视频已保存到 NAS" + if (failed > 0) "，$failed 个失败" else "")
+                } else terminal.firstOrNull { it.status != "canceled" }?.let(::nasDownloadNotice)
             }
-            delay(if (nasDownloads.error.isEmpty()) 3_000L else 12_000L)
+            delay(if (nasDownloads.error.isEmpty()) 1_500L else 12_000L)
         }
     }
 
+    private fun offerNasTasks(message: String) {
+        if (notice?.label != "撤销") notice = ActionNotice(message, "查看任务") { showNasDownloads() }
+    }
+
+    private fun announceInbox(count: Int) {
+        sync.clearReceived()
+        showToast("收到 $count 个网页发来的视频，在「我 → 稍后再看」")
+    }
+
+    /** Looks up what is on screen or about to be, so covers can say so and playback can prefer the copy. */
+    private suspend fun markExisting() {
+        snapshotFlow { Triple(nasDownloads.connectionVersion, nasDownloads.capabilities, (discoveryList + home.items).map { it.id }) }
+            .collectLatest { (_, _, ids) ->
+                delay(400)
+                nasMedia.lookUp(ids)
+            }
+    }
+
     internal fun downloadOnNas(entry: VideoEntry) {
-        if (nasDownloads.address.isBlank()) { showNasDownloads(); return }
+        if (!nasDownloads.connected) { openNasSetup = true; return }
         viewModelScope.launch {
             try {
                 val version = nasDownloads.connectionVersion
                 val task = nasDownloads.submit(entry) ?: return@launch
                 if (version != nasDownloads.connectionVersion) return@launch
-                if (task.status == "pending" || task.status == "running") {
-                    watchedNasDownloads = watchedNasDownloads + (task.id to version)
-                }
+                if (task.active) watchedNasDownloads = watchedNasDownloads + (task.id to version)
+                if (task.status == "success") nasMedia.saved(task.id, task.mediaKey)
                 nasDownloadNotice(task)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -761,6 +837,46 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    var pushingToNas by mutableStateOf(false)
+        private set
+
+    /** Likes, history, watch later and selections. Local files and NAS files in the list are skipped. */
+    internal fun pushToNas(videos: List<VideoEntry>) {
+        if (!nasDownloads.connected) { openNasSetup = true; return }
+        if (pushingToNas) return showToast("正在推送上一批视频，请稍候")
+        pushingToNas = true
+        viewModelScope.launch {
+            try {
+                val version = nasDownloads.connectionVersion
+                val result = nasDownloads.push(videos)
+                if (version == nasDownloads.connectionVersion) {
+                    watchedNasDownloads = watchedNasDownloads + result.queued.associateWith { version }
+                }
+                if (result.queued.isNotEmpty()) offerNasTasks(result.summary) else showToast(result.summary)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(nasDownloads.userMessage(e))
+            } finally {
+                pushingToNas = false
+            }
+        }
+    }
+
+    internal fun pushSelectedToNas() {
+        pushToNas(visibleItems.filter { it.id in selectedIds }.map { it.toVideoEntry() })
+        clearSelection()
+    }
+
+    // ── Watch later ──
+
+    internal val laterVideos: List<VideoEntry> get() = library.state[LATER]?.videos.orEmpty().asReversed()
+    internal fun inLater(entry: VideoEntry) = library.state[LATER]?.contains(entry) == true
+    internal fun toggleLater(entry: VideoEntry) {
+        val saved = inLater(entry)
+        library.toggle(LATER, entry)
+        showToast(if (saved) "已从稍后再看移除" else "已加入稍后再看")
+    }
     internal fun downloadToPhone(entry: VideoEntry) {
         if (isDownloaded(entry.id, entry.urlCd)) {
             val record = completedDownloads.firstOrNull { it.id == entry.id ||
@@ -987,7 +1103,10 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         val previous = prefetchJob
         previous?.cancel()
         if (clearingCache || playbackHistory.incognito) return
-        val targets = videos.filterNot { it.isLocal || (!it.isNas && isDownloaded(it.id, it.urlCd)) }
+        // Without a proxy the original addresses do not answer; the NAS relays only what is actually opened.
+        if (nasFactory == null && nasMedia.relaying()) return
+        // Files on the NAS are opened with a signed link and are fast enough without a head start.
+        val targets = videos.filterNot { it.isLocal || it.provider == XTOK_NAS_SOURCE || (!it.isNas && isDownloaded(it.id, it.urlCd)) }
         if (targets.isEmpty()) return
         val app = getApplication<Application>()
         val client = repo.getPlaybackClient()

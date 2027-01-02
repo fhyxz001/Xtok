@@ -106,6 +106,28 @@ internal class PlaybackHistory(
         persist()
     }
 
+    // ── Sync with other devices ──
+
+    fun watchedAt(video: VideoEntry): Long = seen[video.id]?.watchedAt ?: 0L
+
+    /** The caller already checked that this is newer than what was watched here. Local files keep their places. */
+    fun applySynced(record: Record, time: Long, finished: Boolean) {
+        if (!persistent || incognito) return
+        val rest = records.filterNot { it.video.likeKey == record.video.likeKey }
+        val older = rest.indexOfFirst { watchedAt(it.video) in 1L until time }
+        val index = if (older < 0) rest.size else older
+        records = (rest.take(index) + record + rest.drop(index)).take(50)
+        val previous = seen[record.video.id]
+        seen = seen + (record.video.id to Seen(maxOf(time, previous?.watchedAt ?: 0L),
+            if (finished) time else previous?.finishedAt ?: 0L))
+        persist()
+    }
+
+    fun removeSynced(videoId: String) {
+        records = records.filterNot { it.video.id == videoId && !it.video.isLocal && !it.video.isNas }
+        persist()
+    }
+
     fun clear() {
         cleared = true
         records = emptyList()

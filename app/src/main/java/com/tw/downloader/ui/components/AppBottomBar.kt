@@ -1,7 +1,12 @@
 package com.tw.downloader.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -13,9 +18,15 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -36,8 +47,10 @@ enum class MainTab(val route: String, val label: String) {
 @Composable
 fun AppBottomBar(currentRoute: String, downloadProgress: Int?, failures: Int, onSelect: (MainTab) -> Unit) {
     val immersive = currentRoute == MainTab.HOME.route
-    val background = if (immersive) VideoBarBg else BottomBarBg
-    val ink = if (immersive) PureWhite else TextPrimary
+    val view = LocalView.current
+    // Entering the video page darkens the bar together with the page instead of flashing.
+    val background by animateColorAsState(if (immersive) VideoBarBg else BottomBarBg, tween(200), label = "导航背景")
+    val ink by animateColorAsState(if (immersive) PureWhite else TextPrimary, tween(200), label = "导航文字")
     val percent = downloadProgress?.coerceIn(0, 100)
     Box(Modifier.fillMaxWidth().background(background).navigationBarsPadding()
         .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
@@ -51,12 +64,31 @@ fun AppBottomBar(currentRoute: String, downloadProgress: Int?, failures: Int, on
                         if (failures > 0) "$failures 个失败任务" else null)
                     if (feedback.isNotEmpty()) stateDescription = feedback.joinToString("，")
                 } else Modifier
-                val color by animateColorAsState(if (selected) ink else ink.copy(.62f), label = "navigation")
+                val strength by animateFloatAsState(if (selected) 1f else .62f, tween(180), label = "导航选中")
+                val color = ink.copy(alpha = strength)
+                val touch = remember { MutableInteractionSource() }
+                val press by touch.pressScale()
+                val hop = remember { Animatable(1f) }
+                var settled by remember { mutableStateOf(selected) }
+                LaunchedEffect(selected) {
+                    // Hop only when the choice changes here, not each time the bar comes back.
+                    if (selected && !settled) {
+                        hop.snapTo(.78f)
+                        hop.animateTo(1f, spring(dampingRatio = .42f, stiffness = 620f))
+                    }
+                    settled = selected
+                }
                 Box(
-                    Modifier.weight(1f).fillMaxHeight().selectable(selected, role = Role.Tab) { onSelect(tab) }.then(status),
+                    Modifier.weight(1f).fillMaxHeight().selectable(selected, touch, null, role = Role.Tab) {
+                        view.haptic(if (selected) Haptic.TAP else Haptic.TICK)
+                        onSelect(tab)
+                    }.then(status),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Column(Modifier.graphicsLayer {
+                        scaleX = press * hop.value
+                        scaleY = scaleX
+                    }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         BadgedBox(badge = {
                             if (isDownload && failures > 0) Badge(
                                 modifier = Modifier.clearAndSetSemantics { },
@@ -86,7 +118,7 @@ fun AppBottomBar(currentRoute: String, downloadProgress: Int?, failures: Int, on
                         progress = { percent / 100f },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp)
                             .size(34.dp, 2.dp).clearAndSetSemantics { },
-                        color = if (background == VideoBarBg) Cyan else Heart,
+                        color = if (immersive) Cyan else Heart,
                         trackColor = ink.copy(alpha = .24f), gapSize = 0.dp, drawStopIndicator = {},
                     )
                 }

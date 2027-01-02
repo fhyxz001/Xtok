@@ -10,12 +10,18 @@ import androidx.lifecycle.viewModelScope
 import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.nas.NasConnection
 import com.tw.downloader.data.nas.NasEntry
+import com.tw.downloader.data.nas.NasProfile
 import com.tw.downloader.data.nas.NasProtocol
 import com.tw.downloader.data.nas.NasSession
 import com.tw.downloader.data.nas.NasSessions
 import com.tw.downloader.data.nas.NasSmbPool
 import com.tw.downloader.data.nas.NasStore
 import com.tw.downloader.data.nas.NasThumbnails
+import com.tw.downloader.data.nas.adoptConnections
+import com.tw.downloader.data.nas.connectionFailure
+import com.tw.downloader.data.nas.moveLinked
+import com.tw.downloader.data.nas.nasServiceAddress
+import com.tw.downloader.data.nas.rebase
 import com.tw.downloader.data.nas.video
 import com.tw.downloader.data.nas.offlineFile
 import com.tw.downloader.data.nas.cacheKey
@@ -26,18 +32,23 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
-import java.net.ConnectException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 
 class NasViewModel(app: Application) : AndroidViewModel(app) {
 
     internal val media = NasLibrary(app as com.tw.downloader.TwApp, viewModelScope)
     private val store = NasStore(app)
-    private val history = (app as com.tw.downloader.TwApp).playbackStore.history
+    private val tw = app as com.tw.downloader.TwApp
+    private val history = tw.playbackStore.history
+    internal val setup by lazy { NasSetup(tw, viewModelScope, this) }
+    private val saves = Mutex()
+    /** The address and account that the linked connections share. */
+    internal var profile by mutableStateOf(NasProfile())
+        private set
     private val recentFolders = mutableMapOf<String, List<String>>()
     var pins by mutableStateOf(emptySet<String>())
         private set
@@ -143,7 +154,9 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
         configError = false
         viewModelScope.launch {
             try {
-                connections = withContext(Dispatchers.IO) { store.loadConnections() }
+                val saved = withContext(Dispatchers.IO) { store.loadConnections() to store.loadProfile() }
+                connections = saved.first
+                profile = saved.second ?: adopt(saved.first)
                 selectedConnectionId = store.loadSelectedId().takeIf { id -> connections.any { it.id == id } }
                     ?: connections.firstOrNull()?.id.orEmpty()
                 restoreFolders()
@@ -156,6 +169,69 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
                 readingConfig = false
             }
         }
+    }
+
+    /** First start with this version: group what is already there. The connections themselves are not rewritten. */
+    private suspend fun adopt(connections: List<NasConnection>): NasProfile {
+        val service = nasServiceAddress(tw.nasDownloads.address)?.host.orEmpty()
+        val grouped = adoptConnections(connections, service)
+        if (grouped.host.isEmpty()) return grouped
+        // Not being able to save this is no reason to hide the connections; it is worked out again next time.
+        try { withContext(Dispatchers.IO) { store.saveConnections(connections, emptySet(), grouped) } }
+        catch (e: CancellationException) { throw e } catch (_: Exception) { }
+        return grouped
+    }
+
+    private suspend fun commit(next: List<NasConnection>, changed: Set<String>, shared: NasProfile) {
+        check(!readingConfig && !configError)
+        withContext(Dispatchers.IO) { store.saveConnections(next, changed, shared) }
+        connections = next
+        profile = shared
+    }
+
+    internal suspend fun editProfile(change: (NasProfile) -> NasProfile) = saves.withLock {
+        commit(connections, emptySet(), change(profile))
+    }
+
+    /** Saves a connection that was just tested from the shared address. */
+    internal suspend fun adopt(connection: NasConnection, shared: Boolean) = saves.withLock {
+        val exists = connections.any { it.id == connection.id }
+        val next = if (exists) connections.map { if (it.id == connection.id) connection else it } else connections + connection
+        commit(next, setOf(connection.id), profile.copy(linked = profile.linked + connection.id,
+            shared = if (shared) profile.shared + connection.id else profile.shared - connection.id))
+        if (selectedConnectionId.isEmpty()) selectFirst(connection.id) else if (selectedConnectionId == connection.id) reopen()
+    }
+
+    /**
+     * The user confirmed that the NAS has a new address. Host and passwords are saved together, and because the
+     * identity of each connection stays the same, history, offline copies, indexes and the archive target remain.
+     */
+    internal suspend fun moveTo(host: String) = saves.withLock {
+        val moved = connections.filter { it.id in profile.linked }.map { it.id }.toSet()
+        commit(connections.moveLinked(profile, host), moved, profile.copy(host = host))
+        viewModelScope.launch(Dispatchers.IO) { moved.forEach(NasSmbPool::close) }
+        if (selectedConnectionId in moved) reopen()
+    }
+
+    private fun selectFirst(id: String) {
+        selectedConnectionId = id
+        store.saveSelectedId(id)
+        restoreFolders()
+        reopen()
+    }
+
+    private fun reopen() {
+        entries = emptyList()
+        resetSession()
+        if (loadedOnce) loadCurrent()
+    }
+
+    /** A saved NAS video points at the address of its day. Play it from where its connection is now. */
+    internal fun current(video: VideoEntry): VideoEntry {
+        if (!video.isNas) return video
+        val conn = sources[video.nasSourceKey] ?: return video
+        val src = conn.rebase(video.src)
+        return if (src == video.src) video else video.copy(src = src)
     }
 
     fun ensureLoaded() {
@@ -228,7 +304,7 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
             } catch (failure: Exception) {
                 ensureActive()
                 entries = emptyList()
-                error = friendlyError(failure)
+                error = connectionFailure(failure, conn.protocol)
             } finally {
                 if (isActive) loading = false
             }
@@ -237,19 +313,28 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resetSaveError() { saveError = "" }
 
+    /** A connection edited by hand keeps following the shared address and account only while it still matches them. */
+    private fun NasProfile.after(id: String, edited: NasConnection?): NasProfile {
+        val follows = edited != null && host.isNotEmpty() && edited.host.equals(host, ignoreCase = true)
+        val same = edited != null && follows && edited.username == username && edited.password == password
+        return copy(linked = if (follows) linked + id else linked - id, shared = if (same) shared + id else shared - id)
+    }
+
     fun updateConnection(id: String, replacement: NasConnection?, onSaved: () -> Unit) {
         if (saving || readingConfig || configError) return
-        val existed = connections.any { it.id == id }
-        val next = when {
-            replacement == null -> connections.filterNot { it.id == id }
-            existed -> connections.map { if (it.id == id) replacement else it }
-            else -> connections + replacement
-        }
         saving = true
         saveError = ""
         viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) { store.saveConnections(next, setOf(id)) }
+            val old = try {
+                saves.withLock {
+                    val previous = connections.find { it.id == id }
+                    commit(when {
+                        replacement == null -> connections.filterNot { it.id == id }
+                        previous != null -> connections.map { if (it.id == id) replacement else it }
+                        else -> connections + replacement
+                    }, setOf(id), profile.after(id, replacement))
+                    previous
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -258,18 +343,17 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 saving = false
             }
-            val old = connections.find { it.id == id }
             if (old != null && old.sourceKey() != replacement?.sourceKey()) {
                 store.forgetFolders(old.sourceKey())
                 recentFolders.remove(old.sourceKey())
                 if (media.archive.target?.source == old.sourceKey()) media.archive.configure(null)
             }
-            connections = next
+            (replacement ?: old)?.let { setup.invalidate(it.protocol) }
             if (replacement?.protocol != NasProtocol.SMB) {
                 viewModelScope.launch(Dispatchers.IO) { NasSmbPool.close(id) }
             }
-            if (!existed || selectedConnectionId == id) {
-                selectedConnectionId = replacement?.id ?: next.firstOrNull()?.id.orEmpty()
+            if (old == null || selectedConnectionId == id) {
+                selectedConnectionId = replacement?.id ?: connections.firstOrNull()?.id.orEmpty()
                 store.saveSelectedId(selectedConnectionId)
                 restoreFolders()
                 entries = emptyList()
@@ -280,7 +364,6 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
             onSaved()
         }
     }
-
     fun ensureThumb(entry: NasEntry) {
         if (entry.isDirectory) return
         val conn = connection ?: return
@@ -325,17 +408,6 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
         thumbFailed.clear()
         thumbPaths = emptyMap()
         durationsMs = emptyMap()
-    }
-
-    private fun friendlyError(e: Exception): String {
-        val message = e.message.orEmpty()
-        return when {
-            message.contains("认证") || message.contains("LOGON_FAILURE") -> "认证失败，请检查用户名和密码"
-            e is SocketTimeoutException || message.contains("timeout", ignoreCase = true) -> "连接超时，请检查主机和端口"
-            e is UnknownHostException -> "找不到主机，请检查 NAS 地址"
-            e is ConnectException -> "无法连接，请检查 NAS 地址和端口"
-            else -> "读取失败，请重试"
-        }
     }
 
     override fun onCleared() {

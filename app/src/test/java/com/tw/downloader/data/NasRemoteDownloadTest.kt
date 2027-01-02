@@ -1,8 +1,8 @@
 package com.tw.downloader.data
 
 import com.tw.downloader.data.download.canDownloadOnNas
-import com.tw.downloader.data.download.nasServiceAddress
 import com.tw.downloader.data.model.VideoEntry
+import com.tw.downloader.data.nas.nasServiceAddress
 import org.junit.Assert.*
 import org.junit.Test
 

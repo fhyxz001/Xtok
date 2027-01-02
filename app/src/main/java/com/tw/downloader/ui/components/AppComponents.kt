@@ -160,11 +160,49 @@ fun EmptyPanel(icon: ImageVector, title: String, detail: String, actionLabel: St
     }
 }
 
+private class SheetExit(val open: Boolean, val closed: () -> Unit)
+private val LocalSheetExit = compositionLocalOf<SheetExit?> { null }
+
+/**
+ * Shows [content] while [value] is set, and keeps it just long enough to slide away afterwards. Without this,
+ * a sheet that closes because of a choice made inside it vanishes in a single frame.
+ * Everything in [content] has to be built on [AppSheet].
+ */
+@Composable
+internal fun <T : Any> SheetHost(value: T?, content: @Composable (T) -> Unit) {
+    var last by remember { mutableStateOf(value) }
+    SideEffect { if (value != null) last = value }
+    val open = value != null
+    val exit = remember(open) { SheetExit(open) { last = null } }
+    val current = value ?: last ?: return
+    CompositionLocalProvider(LocalSheetExit provides exit) { content(current) }
+}
+
+/** Follows the finger when pulled down, and leaves the same way when its [SheetHost] closes it. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+internal fun AppSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val exit = LocalSheetExit.current
+    var leaving by remember { mutableStateOf(false) }
+    LaunchedEffect(exit) {
+        if (exit == null) return@LaunchedEffect
+        if (!exit.open) {
+            leaving = true
+            // A drag may interrupt the animation. The choice has been made, so the sheet still has to go.
+            try { state.hide() } finally { exit.closed() }
+        } else if (leaving) {
+            // Opened again before it was gone.
+            leaving = false
+            state.show()
+        }
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = BackgroundElevated, sheetState = state, content = content)
+}
+
+@Composable
 fun ActionSheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = BackgroundElevated,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppSheet(onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             Text(title, color = TextPrimary, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 12.dp),

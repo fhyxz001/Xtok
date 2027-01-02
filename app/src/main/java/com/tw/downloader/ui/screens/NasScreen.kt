@@ -114,7 +114,7 @@ internal fun NasScreen(
                 ToolButton(AppIcons.Search, hint) { searching = true }
                 ToolButton(AppIcons.Settings, "编辑连接") { onEditConnection(connection) }
             }
-            ToolButton(AppIcons.Add, "添加连接", Accent, action = onAddConnection)
+            ToolButton(Icons.Rounded.Dns, "我的 NAS", Accent, action = onAddConnection)
         }
         val inactive = media.inactiveCount(vm.connections)
         var clearInactive by remember { mutableStateOf(false) }
@@ -126,7 +126,7 @@ internal fun NasScreen(
                 dismissButton = { TextButton({ clearInactive = false }) { Text("取消") } })
         }
         if (connection == null) {
-            EmptyPanel(Icons.Rounded.Dns, "连接你的 NAS", "添加 WebDAV、OpenList 或 SMB 共享目录，直接播放网络中的视频。", "添加连接", onAddConnection)
+            EmptyPanel(Icons.Rounded.Dns, "连接你的 NAS", "填一次 NAS 的 IP 和账号，就能直接播放里面的视频。", "开始连接", onAddConnection)
             return@TabPage
         }
         if (vm.connections.size > 1 && !searching) {

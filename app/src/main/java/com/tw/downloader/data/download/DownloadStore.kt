@@ -50,6 +50,10 @@ internal class DownloadStore(
                 check(StatFs(parts.path).availableBytes > remaining.coerceAtLeast(0L)) { "剩余存储空间不足" }
             },
         ) { report(it.copy(percent = it.percent.coerceAtMost(99))) }
+        if (temp.isTextPage()) {
+            discard(task)
+            error("来源返回的是网页而不是视频，请稍后重试")
+        }
         if (task.folder.isEmpty()) {
             val destination = context.getExternalFilesDir(null) ?: parts
             check(StatFs(destination.path).availableBytes >= temp.length()) { "保存目录空间不足" }
@@ -65,39 +69,6 @@ internal class DownloadStore(
         }
         withContext(Dispatchers.Main.immediate + kotlinx.coroutines.NonCancellable) {
             onPublished(task, published)
-        }
-    }
-
-    suspend fun saveUpdate(url: String, version: String, report: suspend (DownloadProgress) -> Unit): String {
-        val name = "Xtok-${FormatUtils.sanitizeFileName(version)}.apk"
-        download(url, report, suffix = ".apk") { temp ->
-            val apk = context.packageManager.getPackageArchiveInfo(temp.absolutePath, 0)
-            check(apk?.packageName == context.packageName) { "更新包损坏或与当前应用不匹配" }
-            val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                MediaStore.Downloads.EXTERNAL_CONTENT_URI
-            } else {
-                MediaStore.Files.getContentUri("external")
-            }
-            publish(temp, name, "application/vnd.android.package-archive", Environment.DIRECTORY_DOWNLOADS, collection)
-        }
-        return name
-    }
-
-    private suspend fun download(
-        url: String,
-        report: suspend (DownloadProgress) -> Unit,
-        suffix: String = ".part",
-        commit: suspend (File) -> Unit,
-    ) = withContext(Dispatchers.IO) {
-        val dir = context.getExternalFilesDir(null) ?: context.filesDir
-        val temp = File.createTempFile("transfer-", suffix, dir)
-        try {
-            MultiThreadDownloader.downloadToFile(repo.getDownloadClient(), url, temp) {
-                report(if (it.percent == 100) it.copy(percent = 99) else it)
-            }
-            commit(temp)
-        } finally {
-            temp.delete()
         }
     }
 
@@ -168,4 +139,13 @@ internal class DownloadStore(
             throw failure
         }
     }
+}
+
+/** A sign-in, verification or error page can arrive with HTTP 200. Saving it as a video would mark it as downloaded. */
+internal fun File.isTextPage(): Boolean {
+    val head = ByteArray(64)
+    val count = inputStream().use { it.read(head) }
+    if (count <= 0) return false
+    val text = String(head, 0, count, Charsets.ISO_8859_1).removePrefix("\u00EF\u00BB\u00BF").trimStart()
+    return text.startsWith("<") || text.startsWith("{")
 }

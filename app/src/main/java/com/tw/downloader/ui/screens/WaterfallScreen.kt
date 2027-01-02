@@ -49,6 +49,7 @@ fun WaterfallScreen(vm: WaterfallViewModel, onSearch: () -> Unit,
 private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
                         onNavigateToPlayer: (List<MediaItem>, Int) -> Unit) {
     val grid = rememberLazyGridState()
+    val swipe = rememberTabSwipe()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val searching = vm.searchQuery.isNotBlank()
@@ -90,11 +91,13 @@ private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
     fun refresh() { if (!selecting && !vm.loading) vm.loadData() }
     BackHandler(enabled = selecting || searching) { if (selecting) vm.clearSelection() else closeSearch() }
 
-    if (filtering) FilterSheet(filters, range, onDismiss = { filtering = false }) {
-        vm.applyFilters(it)
-        filtering = false
+    SheetHost(filtering.takeIf { it }) {
+        FilterSheet(filters, range, onDismiss = { filtering = false }) { next ->
+            vm.applyFilters(next)
+            filtering = false
+        }
     }
-    menuId?.let { id ->
+    SheetHost(menuId) { id ->
         vm.items.find { it.id == id }?.let { item -> FeedMenu(vm, item) { menuId = null } }
     }
 
@@ -102,6 +105,7 @@ private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
         TabPage {
             when {
                 selecting -> PageHeader("选择视频") {
+                    TextButton(onClick = vm::pushSelectedToNas, enabled = vm.selectedIds.isNotEmpty()) { Text("推送到 NAS") }
                     TextButton(onClick = vm::selectUndownloadedVisible) { Text("选中未下载") }
                 }
                 else -> Row(
@@ -121,7 +125,7 @@ private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
                     TextButton(onClick = ::closeSearch) { Text("清除") }
                 }
             } else if (!selecting) {
-                SectionTabs(FeedRange.entries.map { it.label }, range.ordinal) { index ->
+                SectionTabs(FeedRange.entries.map { it.label }, range.ordinal, swipe) { index ->
                     val next = FeedRange.entries[index]
                     if (range == next) {
                         if (grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 0) {
@@ -136,7 +140,10 @@ private fun PrimaryFeed(vm: WaterfallViewModel, onSearch: () -> Unit,
                 }
             }
             PullToRefreshBox(isRefreshing = vm.loading && vm.items.isNotEmpty(), onRefresh = ::refresh,
-                modifier = Modifier.weight(1f).fillMaxWidth()) {
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .swipeTabs(swipe, range.ordinal, FeedRange.entries.size, enabled = !selecting && !searching) {
+                        vm.changeRange(FeedRange.entries[it])
+                    }) {
                 when {
                     vm.loading && vm.items.isEmpty() -> GridLoading()
                     vm.loadError.isNotEmpty() && vm.items.isEmpty() -> EmptyPanel(Icons.Rounded.CloudOff,
@@ -210,14 +217,15 @@ internal fun FeedMenu(vm: WaterfallViewModel, item: MediaItem, idol: Boolean = f
     ActionSheet(item.title.ifBlank { item.id }, dismiss) {
         val download = vm.downloadState(item.id, item.urlCd)
         val entry = item.toVideoEntry()
-        val onNas = com.tw.downloader.data.download.canDownloadOnNas(entry)
+        val onNas = vm.canUseNas(entry)
         ActionRow(download.stage.icon, download.stage.action) {
             vm.downloadToPhone(entry); dismiss()
         }
-        if (onNas) ActionRow(Icons.Rounded.CloudDownload, "下载到 NAS") {
+        if (onNas) ActionRow(Icons.Rounded.CloudDownload, "下载到 NAS", detail = if (vm.nasMedia.has(item.id)) "NAS 已有" else "") {
             vm.downloadOnNas(entry)
             dismiss()
         }
+        ActionRow(Icons.Rounded.WatchLater, if (vm.inLater(entry)) "从稍后再看移除" else "稍后再看") { vm.toggleLater(entry); dismiss() }
         if (!idol) ActionRow(AppIcons.Select, "批量选择") { vm.toggleSelect(item.id); dismiss() }
         if (item.tweetAccount.isNotBlank()) {
             if (!idol) ActionRow(Icons.Rounded.PersonSearch, "只看 @${item.tweetAccount}") {
@@ -232,7 +240,7 @@ internal fun FeedMenu(vm: WaterfallViewModel, item: MediaItem, idol: Boolean = f
             }
         }
         if (idol) ActionRow(Icons.Rounded.Flag, "举报或申请移除") {
-            openExternalUrl(context, DiscoverySource.TWI_IDOL.terms); dismiss()
+            openExternalUrl(context, vm.discovery.source.terms.ifBlank { DiscoverySource.TWI_IDOL.terms }); dismiss()
         }
         if (FormatUtils.safeHttpUrl(item.tweetUrl) != null) ActionRow(Icons.AutoMirrored.Rounded.OpenInNew, "打开原帖") {
             openExternalUrl(context, item.tweetUrl); dismiss()

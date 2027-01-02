@@ -72,7 +72,7 @@ internal fun StorageRows(vm: WaterfallViewModel) {
     if (backup) ActionSheet("数据备份与恢复", { backup = false }) {
         Text("明文文件包含喜欢、历史合集数据、书签、搜索记录、最近播放进度、主题和播放器设置，可能含视频链接及文件名。无痕时不导出搜索和播放记录。请妥善保管，仅导入可信备份。",
             Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-        Text("不包含视频文件、NAS 连接、密码、代理、应用锁或推荐偏好。仅恢复能匹配本机已有连接的 NAS 条目。",
+        Text("不包含视频文件、NAS 连接、密码、代理或推荐偏好。仅恢复能匹配本机已有连接的 NAS 条目。",
             Modifier.padding(20.dp), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
         ActionRow(Icons.Rounded.UploadFile, "导出备份") { backup = false; export.launch("Xtok-backup.json") }
         ActionRow(Icons.Rounded.Restore, "选择备份恢复") { backup = false; restore.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }
@@ -87,6 +87,7 @@ internal fun StorageRows(vm: WaterfallViewModel) {
                     app.library.merge(if (history.incognito) data.library.copy(recent = emptyList()) else data.library)
                     app.likeStore.merge(data.likes)
                     vm.likes.refresh()
+                    vm.sync.resend()
                     history.mergeRecents(data.recents)
                     vm.updatePlayerPrefs(data.player)
                     settings.choose(data.theme)

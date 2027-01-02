@@ -24,6 +24,8 @@ data class NasConnection(
     @Transient val password: String = "",
     val rememberPassword: Boolean = true,
     val passwordRequired: Boolean = false,
+    /** The address this connection was first saved with. Empty until the same NAS moves to a new IP. */
+    val identityHost: String = "",
 ) {
     val needsPassword: Boolean get() = passwordRequired && password.isEmpty()
     internal val supportsUpload: Boolean get() = protocol == NasProtocol.WEBDAV || protocol == NasProtocol.SMB
@@ -31,12 +33,14 @@ data class NasConnection(
 }
 
 /** A blank password may reuse an existing secret only for the same endpoint and account. */
-internal fun NasConnection.withEditedPassword(existing: NasConnection?, clear: Boolean): NasConnection? {
+internal fun NasConnection.withEditedPassword(existing: NasConnection?, clear: Boolean, sameDevice: Boolean = false): NasConnection? {
     val next = when {
         password.isNotEmpty() -> password
         clear || existing == null -> ""
         existing.needsPassword -> return null
-        existing.password.isNotEmpty() && existing.sourceKey() != sourceKey() -> return null
+        // [sameDevice]: the user explicitly said this is the same NAS at a new address.
+        sameDevice && existing.sourceKey() == sourceKey() -> existing.password
+        existing.password.isNotEmpty() && existing.secretBinding() != secretBinding() -> return null
         else -> existing.password
     }
     return copy(password = next, passwordRequired = next.isNotEmpty())
@@ -56,7 +60,25 @@ data class NasEntry(
     val sign: String = "",
 )
 
-private fun NasConnection.identity() = listOf(id, protocol, host, port, useTls, basePath, username)
+// History, offline copies, indexes, bookmarks and the archive target are all keyed by this.
+private fun NasConnection.identity() = listOf(id, protocol, identityHost.ifEmpty { host }, port, useTls, basePath, username)
+
+/** The same NAS at a new address. Only call this after the user confirmed that it is the same device. */
+internal fun NasConnection.movedTo(next: String): NasConnection {
+    val original = identityHost.ifEmpty { host }
+    return copy(host = next, identityHost = if (original == next) "" else original)
+}
+
+/** What a stored password is sealed to: the account, and the address it will really be sent to. */
+internal fun NasConnection.secretBinding(): String =
+    if (identityHost.isEmpty() || identityHost == host) sourceKey() else sourceKey() + "\u0000" + host
+
+/** Saved videos remember the address of their day. Replace only scheme, host and port, never the path. */
+internal fun NasConnection.rebase(src: String): String {
+    if (protocol == NasProtocol.SMB || !src.startsWith("http")) return src
+    val path = src.substringAfter("://", "").substringAfter('/', "")
+    return NasUrls.openListOrigin(this) + "/" + path
+}
 
 /** A saved video can only be replayed with the original server and account, not a reused connection ID. */
 internal fun NasConnection.sourceKey(): String =

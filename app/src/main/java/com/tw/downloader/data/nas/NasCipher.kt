@@ -11,7 +11,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** The cipher chooses a fresh IV. Endpoint and account binding prevents swapping two saved credentials. */
 internal class NasCipher(private val key: () -> SecretKey = ::deviceKey) {
-    fun encrypt(connection: NasConnection): String = encryptSecret(connection.sourceKey(), connection.password)
+    fun encrypt(connection: NasConnection): String = encryptSecret(connection.secretBinding(), connection.password)
 
     fun encryptSecret(binding: String, secret: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -26,7 +26,7 @@ internal class NasCipher(private val key: () -> SecretKey = ::deviceKey) {
         }
     }
 
-    fun decrypt(connection: NasConnection, encoded: String): String = decryptSecret(connection.sourceKey(), encoded)
+    fun decrypt(connection: NasConnection, encoded: String): String = decryptSecret(connection.secretBinding(), encoded)
 
     fun decryptSecret(binding: String, encoded: String): String {
         val bytes = Base64.getDecoder().decode(encoded)

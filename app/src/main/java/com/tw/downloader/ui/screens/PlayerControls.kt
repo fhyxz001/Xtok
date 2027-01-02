@@ -1,5 +1,12 @@
 package com.tw.downloader.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -17,17 +24,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.media3.common.Player
 import com.tw.downloader.data.model.*
+import com.tw.downloader.data.player.SeekBarState
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
 import com.tw.downloader.viewmodel.WaterfallViewModel
-import kotlinx.coroutines.delay
 
 internal enum class PlayerPanel { QUEUE, SPEED, MORE, OPTIONS, DELETE, MARKS, CAST }
 
@@ -43,56 +50,63 @@ internal fun VideoHeader(content: @Composable RowScope.() -> Unit) {
         verticalAlignment = Alignment.CenterVertically, content = content)
 }
 
+/** Lands on the frame from a little larger and leaves by growing, like a stamp being lifted. */
 @Composable
-internal fun BoxScope.PausedGlyph() {
-    Box(Modifier.align(Alignment.Center).size(68.dp), contentAlignment = Alignment.Center) {
-        Icon(AppIcons.Play, null, tint = PlayerBg.copy(.2f), modifier = Modifier.offset(y = 2.dp).size(68.dp))
-        Icon(AppIcons.Play, "播放", tint = PureWhite.copy(.72f), modifier = Modifier.size(66.dp))
+internal fun BoxScope.PausedGlyph(visible: Boolean) {
+    AnimatedVisibility(visible, Modifier.align(Alignment.Center),
+        enter = fadeIn(tween(110)) + scaleIn(spring(dampingRatio = .62f, stiffness = 720f), initialScale = 1.7f),
+        exit = fadeOut(tween(130)) + scaleOut(tween(150), targetScale = 1.25f)) {
+        Box(Modifier.size(74.dp), contentAlignment = Alignment.Center) {
+            Icon(AppIcons.Play, null, tint = PlayerBg.copy(.2f), modifier = Modifier.offset(y = 2.dp).size(70.dp))
+            Icon(AppIcons.Play, "播放", tint = PureWhite.copy(.72f), modifier = Modifier.size(68.dp))
+        }
     }
 }
 
+/** What stays in place while pages move: the header, and in landscape the whole bottom bar. */
 @Composable
 internal fun PlayerControls(
-    player: Player, entry: VideoEntry, page: Int, count: Int, vm: WaterfallViewModel,
-    landscape: Boolean, playing: Boolean, onBack: () -> Unit, onRotate: () -> Unit,
+    seek: SeekBarState, entry: VideoEntry, page: Int, count: Int, vm: WaterfallViewModel,
+    landscape: Boolean, playing: Boolean, loading: Boolean, opacity: () -> Float, onBack: () -> Unit, onRotate: () -> Unit,
     onPanel: (PlayerPanel) -> Unit, onPlay: () -> Unit, onLike: () -> Unit,
-    onLock: () -> Unit, homeHeader: (@Composable () -> Unit)? = null,
+    onLock: () -> Unit, onSeek: (Long) -> Unit, onRefused: () -> Unit, homeHeader: (@Composable () -> Unit)? = null,
 ) {
     val liked = vm.likes.isLiked(entry)
     val remote = !entry.isLocal && !entry.isNas && entry.provider != com.tw.downloader.data.download.XTOK_NAS_SOURCE
     val transfer = if (remote) vm.downloadProgress(entry.id) else null
     val muted = vm.playerPrefs.muted
     Box(Modifier.fillMaxSize()) {
-        if (homeHeader != null && !landscape) homeHeader() else VideoHeader {
-            ToolButton(AppIcons.Back, "返回", PureWhite, action = onBack)
-            if (!landscape) {
-                Text("${page + 1} / $count", color = PureWhite, style = MaterialTheme.typography.titleSmall)
-            } else {
-                Box(Modifier.weight(1f)) {
-                    Row(Modifier.clip(CircleShape).clickable { onPanel(PlayerPanel.QUEUE) }.heightIn(min = 48.dp)
-                        .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(AppIcons.Playlist, "播放列表", tint = PureWhite, modifier = Modifier.size(21.dp))
-                        Text("  ${page + 1} / $count", style = MaterialTheme.typography.titleSmall, color = PureWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.graphicsLayer { alpha = opacity() }) {
+            if (homeHeader != null && !landscape) homeHeader() else VideoHeader {
+                ToolButton(AppIcons.Back, "返回", PureWhite, action = onBack)
+                if (!landscape) {
+                    Text("${page + 1} / $count", color = PureWhite, style = MaterialTheme.typography.titleSmall)
+                } else {
+                    Box(Modifier.weight(1f)) {
+                        Row(Modifier.clip(CircleShape).clickable { onPanel(PlayerPanel.QUEUE) }.heightIn(min = 48.dp)
+                            .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(AppIcons.Playlist, "播放列表", tint = PureWhite, modifier = Modifier.size(21.dp))
+                            Text("  ${page + 1} / $count", style = MaterialTheme.typography.titleSmall, color = PureWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
+                    TextButton(onClick = { onPanel(PlayerPanel.SPEED) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                        Text(vm.playerPrefs.playbackRate.rateLabel(), color = PureWhite)
+                    }
+                    ToolButton(if (muted) AppIcons.Muted else AppIcons.Sound,
+                        if (muted) "取消静音" else "静音", PureWhite, action = vm::togglePlayerMuted)
+                    ToolButton(Icons.Rounded.Lock, "锁定播放操作", PureWhite, action = onLock)
+                    ToolButton(AppIcons.More, "更多操作", PureWhite) { onPanel(PlayerPanel.MORE) }
                 }
-                TextButton(onClick = { onPanel(PlayerPanel.SPEED) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    Text(vm.playerPrefs.playbackRate.rateLabel(), color = PureWhite)
-                }
-                ToolButton(if (muted) AppIcons.Muted else AppIcons.Sound,
-                    if (muted) "取消静音" else "静音", PureWhite, action = vm::togglePlayerMuted)
-                ToolButton(Icons.Rounded.Lock, "锁定播放操作", PureWhite, action = onLock)
-                ToolButton(AppIcons.More, "更多操作", PureWhite) { onPanel(PlayerPanel.MORE) }
             }
         }
-        if (!landscape) {
-            ShortVideoControls(player, entry, vm, onPanel, onLike)
-            return@Box
-        }
+        if (!landscape) return@Box
+        ScrubTime(seek, Modifier.align(Alignment.Center))
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(.6f), Color.Black.copy(.85f))))
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
             .padding(top = 38.dp, bottom = 4.dp)) {
-            Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp), verticalAlignment = Alignment.Bottom) {
+            Row(Modifier.fillMaxWidth().graphicsLayer { alpha = opacity() }.padding(start = 18.dp, end = 8.dp),
+                verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(entry.title.ifBlank { "视频 ${entry.id}" }, color = PureWhite, style = MaterialTheme.typography.titleMedium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -112,53 +126,30 @@ internal fun PlayerControls(
                     } else ToolButton(state.stage.icon, state.stage.action, PureWhite) { vm.downloadToPhone(entry) }
                 }
             }
-            key(entry.src) { Timeline(player, entry, playing, landscape, onPlay, onRotate) }
+            Timeline(seek, playing, loading, onPlay, onRotate, onSeek, onRefused)
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Timeline(player: Player, entry: VideoEntry, playing: Boolean, landscape: Boolean, onPlay: () -> Unit, onRotate: () -> Unit) {
-    var position by remember { mutableLongStateOf(0L) }
-    var duration by remember { mutableLongStateOf((entry.durationSec ?: 0L) * 1000) }
-    var scrub by remember { mutableStateOf<Float?>(null) }
-    var seekable by remember { mutableStateOf(false) }
-    LaunchedEffect(player) {
-        while (true) {
-            position = player.currentPosition.coerceAtLeast(0L)
-            if (player.duration > 0) duration = player.duration
-            seekable = player.isCurrentMediaItemSeekable
-            delay(240)
-        }
-    }
-    val fraction = scrub ?: (position.toFloat() / duration.coerceAtLeast(1L)).coerceIn(0f, 1f)
+private fun Timeline(seek: SeekBarState, playing: Boolean, loading: Boolean, onPlay: () -> Unit, onRotate: () -> Unit,
+                     onSeek: (Long) -> Unit, onRefused: () -> Unit) {
+    val seconds by remember(seek) { derivedStateOf { seek.shownMs / 1000L } }
+    val digits = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         ToolButton(if (playing) AppIcons.Pause else AppIcons.Play, if (playing) "暂停" else "播放", PureWhite, action = onPlay)
-        Text(FormatUtils.fmtDurationMs((duration * fraction).toLong()), style = MaterialTheme.typography.labelMedium,
-            color = if (scrub != null) Cyan else PureWhite)
-        Slider(value = fraction, enabled = duration > 0 && seekable,
-            onValueChange = { scrub = it }, onValueChangeFinished = {
-                scrub?.let { position = (it * duration).toLong(); player.seekTo(position) }
-                scrub = null
-            }, modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-            thumb = { Box(Modifier.size(if (scrub == null) 10.dp else 16.dp).background(PureWhite, CircleShape)) },
-            track = {
-                Box(Modifier.fillMaxWidth().height(if (scrub == null) 3.dp else 5.dp).background(PureWhite.copy(.36f), CircleShape)) {
-                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(PureWhite.copy(.88f), CircleShape))
-                }
-            })
-        Text(FormatUtils.fmtDurationMs(duration), style = MaterialTheme.typography.labelMedium, color = PureWhite)
-        ToolButton(if (landscape) AppIcons.ExitFullscreen else AppIcons.Fullscreen, if (landscape) "退出横屏" else "横屏观看", PureWhite, action = onRotate)
+        Text(FormatUtils.fmtDurationMs(seconds * 1000L), style = digits, color = if (seek.scrubbing) Cyan else PureWhite)
+        // Landscape always shows the handle, there is no caption that it could distract from.
+        SeekBar(seek, paused = true, loading = loading, onSeek = onSeek, onRefused = onRefused, modifier = Modifier.weight(1f))
+        Text(FormatUtils.fmtDurationMs(seek.durationMs), style = digits, color = PureWhite)
+        ToolButton(AppIcons.ExitFullscreen, "退出横屏", PureWhite, action = onRotate)
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun QueueSheet(videos: List<VideoEntry>, page: Int, close: () -> Unit, choose: (Int) -> Unit) {
     val state = rememberLazyListState(initialFirstVisibleItemIndex = (page - 1).coerceAtLeast(0))
-    ModalBottomSheet(onDismissRequest = close, containerColor = BackgroundElevated,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppSheet(close) {
         Text("播放列表 · ${videos.size}", style = MaterialTheme.typography.titleMedium, color = TextPrimary,
             modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp))
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .58f).dp), state = state) {
@@ -199,9 +190,12 @@ internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode
     val clip = if (entry.isLocal || entry.isNas) null else vm.discovery.findClip(entry.id, entry.src)
     ActionSheet(entry.title.ifBlank { entry.id }, onClose) {
         if (!entry.isLocal && !entry.isNas && entry.provider != com.tw.downloader.data.download.XTOK_NAS_SOURCE) {
-            if (com.tw.downloader.data.download.canDownloadOnNas(entry)) {
-                ActionRow(Icons.Rounded.CloudDownload, "下载到 NAS") { vm.downloadOnNas(entry); onClose() }
+            if (vm.canUseNas(entry)) {
+                ActionRow(Icons.Rounded.CloudDownload, "下载到 NAS", detail = if (vm.nasMedia.has(entry.id)) "NAS 已有" else "") {
+                    vm.downloadOnNas(entry); onClose()
+                }
             }
+            ActionRow(Icons.Rounded.WatchLater, if (vm.inLater(entry)) "从稍后再看移除" else "稍后再看") { vm.toggleLater(entry); onClose() }
             val phone = vm.downloadState(entry.id, entry.urlCd)
             ActionRow(phone.stage.icon, phone.stage.action) { vm.downloadToPhone(entry); onClose() }
         }

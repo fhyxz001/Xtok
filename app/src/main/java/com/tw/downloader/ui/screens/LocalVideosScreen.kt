@@ -42,6 +42,7 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val grid = rememberLazyGridState()
+    val swipe = rememberTabSwipe()
     val items = vm.visibleLocalItems
     val totalSize = remember(items) { FormatUtils.fmtFileSize(items.sumOf { it.sizeBytes.coerceAtLeast(0L) }) }
     val summary = "${items.size} 个" + if (totalSize.isBlank()) "" else " · $totalSize"
@@ -49,7 +50,7 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
     val selectedItems = if (selecting) items.filter { it.uri in vm.localSelectedUris } else emptyList()
     var searching by rememberSaveable { mutableStateOf(vm.localSearchQuery.isNotBlank()) }
     var folders by remember { mutableStateOf(false) }
-    if (folders) FolderSheet(vm, downloadSettings = false) { folders = false }
+    SheetHost(folders.takeIf { it }) { FolderSheet(vm, downloadSettings = false) { folders = false } }
     var sorting by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf<LocalMediaItem?>(null) }
     var replaceId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -104,14 +105,16 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
             confirmButton = { TextButton(onClick = { vm.deleteLocalItems(deletion); deletion = emptyList() }) { Text("删除", color = Error) } },
             dismissButton = { TextButton(onClick = { deletion = emptyList() }) { Text("取消") } })
     }
-    if (sorting) ActionSheet("排序方式", { sorting = false }) {
-        LocalSort.entries.forEach { order ->
-            val selected = vm.localSort == order
-            ActionRow(if (selected) Icons.Rounded.Check else AppIcons.Sort, order.label,
-                if (selected) ActionInk else TextPrimary) { vm.updateLocalSort(order); sorting = false }
+    SheetHost(sorting.takeIf { it }) {
+        ActionSheet("排序方式", { sorting = false }) {
+            LocalSort.entries.forEach { order ->
+                val selected = vm.localSort == order
+                ActionRow(if (selected) Icons.Rounded.Check else AppIcons.Sort, order.label,
+                    if (selected) ActionInk else TextPrimary) { vm.updateLocalSort(order); sorting = false }
+            }
         }
     }
-    menu?.let { item ->
+    SheetHost(menu) { item ->
         ActionSheet(item.displayName, { menu = null }) {
             ActionRow(Icons.Rounded.Image, "更换封面") {
                 menu = null
@@ -162,7 +165,7 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
                         TextButton(onClick = onDuplicates, colors = colors) { Text("查找重复") }
                     }
                 }
-                SectionTabs(LocalFilter.entries.map { it.label }, vm.localFilter.ordinal) { vm.filterLocal(LocalFilter.entries[it]) }
+                SectionTabs(LocalFilter.entries.map { it.label }, vm.localFilter.ordinal, swipe) { vm.filterLocal(LocalFilter.entries[it]) }
                 if (vm.unavailableFolders.isNotEmpty()) TextButton(onClick = { folders = true }) { Text("有文件夹无法访问，请重新授权", color = Error) }
             }
             if (!hasAccess && !selecting && items.isNotEmpty()) {
@@ -171,7 +174,10 @@ fun LocalVideosScreen(vm: WaterfallViewModel,
                     TextButton(onClick = ::accessVideos) { Text(if (denied) "打开设置" else "授权") }
                 }
             }
-            PullToRefreshBox(vm.localLoading && items.isNotEmpty(), onRefresh = { if (!selecting) vm.loadLocalVideos() }, modifier = Modifier.weight(1f)) {
+            PullToRefreshBox(vm.localLoading && items.isNotEmpty(), onRefresh = { if (!selecting) vm.loadLocalVideos() },
+                modifier = Modifier.weight(1f).swipeTabs(swipe, vm.localFilter.ordinal, LocalFilter.entries.size, enabled = !selecting) {
+                    vm.filterLocal(LocalFilter.entries[it])
+                }) {
                 when {
                     vm.localLoading && items.isEmpty() -> GridLoading()
                     items.isEmpty() && vm.localError.isBlank() && (vm.localSearchQuery.isNotBlank() ||

@@ -27,7 +27,9 @@ internal class LikeStore(context: Context) : SQLiteOpenHelper(
         readableDatabase.rawQuery("SELECT video, liked_at FROM likes", null).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
-                    add(LikeRecord(json.decodeFromString<VideoEntry>(cursor.getString(0)), cursor.getLong(1)))
+                    // One unreadable row must not hide every other like, or block new ones. It stays in the database.
+                    val video = runCatching { json.decodeFromString<VideoEntry>(cursor.getString(0)) }.getOrNull() ?: continue
+                    add(LikeRecord(video, cursor.getLong(1)))
                 }
             }
         }

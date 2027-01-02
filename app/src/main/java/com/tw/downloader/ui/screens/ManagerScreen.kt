@@ -34,7 +34,7 @@ import com.tw.downloader.utils.FormatUtils
 import com.tw.downloader.viewmodel.WaterfallViewModel
 
 private enum class LibraryTab(val label: String) {
-    LIKES("喜欢"), RECENT("最近播放"), AUTHORS("关注作者")
+    LIKES("喜欢"), RECENT("最近播放"), LATER("稍后再看"), AUTHORS("关注作者")
 }
 
 @Composable
@@ -42,6 +42,7 @@ fun ManagerScreen(vm: WaterfallViewModel, onAuthor: (String) -> Unit,
                   onSettings: () -> Unit, onPlay: (VideoEntry, List<VideoEntry>) -> Unit) {
     var selected by rememberSaveable { mutableStateOf(LibraryTab.LIKES) }
     val pages = rememberSaveableStateHolder()
+    val swipe = rememberTabSwipe()
     var confirmClear by remember { mutableStateOf(false) }
     if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false }, title = { Text("清空最近播放？") },
         text = { Text("同时清除续播进度和已看去重记录，不影响喜欢和下载的视频。") },
@@ -52,10 +53,12 @@ fun ManagerScreen(vm: WaterfallViewModel, onAuthor: (String) -> Unit,
         PageHeader("我的") {
             ToolButton(AppIcons.Settings, "打开设置", action = onSettings)
         }
-        SectionTabs(LibraryTab.entries.map { it.label }, selected.ordinal) { selected = LibraryTab.entries[it] }
+        SectionTabs(LibraryTab.entries.map { it.label }, selected.ordinal, swipe) { selected = LibraryTab.entries[it] }
         HorizontalDivider(color = Border)
         pages.SaveableStateProvider(selected.name) {
-            Column(Modifier.fillMaxWidth().weight(1f)) {
+            Column(Modifier.fillMaxWidth().weight(1f).swipeTabs(swipe, selected.ordinal, LibraryTab.entries.size) {
+                selected = LibraryTab.entries[it]
+            }) {
                 ProfileTab(selected, vm, { confirmClear = true }, onPlay, onAuthor)
             }
         }
@@ -66,13 +69,15 @@ fun ManagerScreen(vm: WaterfallViewModel, onAuthor: (String) -> Unit,
 private fun ProfileTab(tab: LibraryTab, vm: WaterfallViewModel, clear: () -> Unit,
                        onPlay: (VideoEntry, List<VideoEntry>) -> Unit, onAuthor: (String) -> Unit) {
     when (tab) {
-        LibraryTab.LIKES, LibraryTab.RECENT -> {
+        LibraryTab.LIKES, LibraryTab.RECENT, LibraryTab.LATER -> {
             val recent = tab == LibraryTab.RECENT
-            val videos = if (recent) vm.playbackHistory.records.map { it.video } else vm.likes.records.map { it.video }
+            val later = tab == LibraryTab.LATER
+            val videos = if (later) vm.laterVideos else if (recent) vm.playbackHistory.records.map { it.video } else vm.likes.records.map { it.video }
             val hasLocal = videos.any { it.isLocal }
             LaunchedEffect(hasLocal) { if (hasLocal) vm.loadLocalVideos() }
             if (videos.isEmpty()) {
-                if (recent) EmptyPanel(AppIcons.History, "还没有播放记录", if (vm.playbackHistory.incognito) "无痕模式下不记录播放历史。" else "实际播放满 2 秒的视频会显示在这里。")
+                if (later) EmptyPanel(Icons.Rounded.WatchLater, "还没有稍后再看的视频", "在视频菜单里点「稍后再看」，或从 NAS 网页后台「发到手机」，都会出现在这里。")
+                else if (recent) EmptyPanel(AppIcons.History, "还没有播放记录", if (vm.playbackHistory.incognito) "无痕模式下不记录播放历史。" else "实际播放满 2 秒的视频会显示在这里。")
                 else EmptyPanel(AppIcons.LikeOutline, "还没有喜欢的视频", "轻点封面上的爱心，或在播放时双击画面。")
             } else key(tab) {
                 if (recent) Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
@@ -81,23 +86,25 @@ private fun ProfileTab(tab: LibraryTab, vm: WaterfallViewModel, clear: () -> Uni
                         vm.playbackHistory.persistent -> "最近 50 条 · 保存在此设备"
                         else -> "仅本次使用，最多保留 50 条"
                     }, color = TextTertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    PushToNas(vm, videos)
                     TextButton(onClick = clear) { Text("清空") }
                 }
                 if (!recent) {
                     var confirmDownload by remember { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${videos.size} 个喜欢", color = TextTertiary, style = MaterialTheme.typography.bodySmall,
+                        Text(if (later) "${videos.size} 个待看" else "${videos.size} 个喜欢", color = TextTertiary, style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f))
+                        PushToNas(vm, videos)
                         TextButton(onClick = { confirmDownload = true }) {
                             Icon(AppIcons.Download, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("批量下载到手机")
+                            Text("到手机")
                         }
                     }
                     if (confirmDownload) AlertDialog(
                         onDismissRequest = { confirmDownload = false },
-                        title = { Text("下载喜欢的视频？") },
-                        text = { Text("将喜欢的在线视频下载到手机，跳过已经下载、已排队、没有有效链接以及仅存于本地或 NAS 的视频。暂停或失败的任务将重新排队。") },
+                        title = { Text("下载到手机？") },
+                        text = { Text("将列表中的在线视频下载到手机，跳过已经下载、已排队、没有有效链接以及仅存于本地或 NAS 的视频。暂停或失败的任务将重新排队。") },
                         confirmButton = { TextButton(onClick = { confirmDownload = false; vm.downloadVideos(videos) }) { Text("开始下载") } },
                         dismissButton = { TextButton(onClick = { confirmDownload = false }) { Text("取消") } },
                     )
@@ -109,7 +116,7 @@ private fun ProfileTab(tab: LibraryTab, vm: WaterfallViewModel, clear: () -> Uni
                         val record = vm.playbackHistory.find(video)
                         Box(Modifier.animateItem().fillMaxWidth().aspectRatio(.75f).clickable(
                             onClickLabel = "播放 ${video.title.ifBlank { video.id }}") { onPlay(video, videos) }) {
-                            VideoPoster(video.poster, Modifier.matchParentSize())
+                            PlaybackPoster(video.poster, video.posterTitle(), Modifier.matchParentSize(), discoveryKey = video.likeKey)
                             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(56.dp)
                                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(.72f)))))
                             LikeButton(vm.likes.isLiked(video), { vm.likes.toggle(video) }, Modifier.align(Alignment.TopEnd))
@@ -135,6 +142,30 @@ private fun ProfileTab(tab: LibraryTab, vm: WaterfallViewModel, clear: () -> Uni
         }
         LibraryTab.AUTHORS -> Authors(vm, onAuthor)
     }
+}
+
+/** Pushes the whole list. The confirmation says what will be skipped, because these lists mix sources. */
+@Composable
+private fun PushToNas(vm: WaterfallViewModel, videos: List<VideoEntry>) {
+    val supported = remember(videos, vm.nasDownloads.capabilities) { videos.filter(vm::canUseNas) }
+    if (supported.isEmpty()) return
+    var confirm by remember { mutableStateOf(false) }
+    TextButton(onClick = { confirm = true }, enabled = !vm.pushingToNas) {
+        Icon(Icons.Rounded.CloudDownload, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(if (vm.pushingToNas) "推送中…" else "到 NAS")
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("推送 ${supported.size} 个视频到 NAS？") },
+        text = {
+            val skipped = videos.size - supported.size
+            Text("由 NAS 直接下载，不占手机流量和空间。NAS 已有的不会重复下载。" +
+                if (skipped > 0) "另有 $skipped 个本地、NAS 文件或不支持的视频会跳过。" else "")
+        },
+        confirmButton = { TextButton(onClick = { confirm = false; vm.pushToNas(supported) }) { Text("开始推送") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
+    )
 }
 
 @Composable

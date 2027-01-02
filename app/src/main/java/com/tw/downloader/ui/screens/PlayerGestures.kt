@@ -4,19 +4,23 @@ import android.app.Activity
 import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.media3.common.Player
 import com.tw.downloader.data.model.PlayerPrefs
-import com.tw.downloader.utils.FormatUtils
+import com.tw.downloader.data.player.SeekBarState
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -32,6 +36,15 @@ internal fun dragAction(xFraction: Float, dx: Float, dy: Float, prefs: PlayerPre
 
 internal fun seekPosition(start: Long, duration: Long, fraction: Float, sensitivity: Float): Long =
     (start + (fraction * sensitivity * duration.coerceAtMost(120_000)).toLong()).coerceIn(0, duration.coerceAtLeast(0))
+
+/**
+ * One page per swipe. A spring carries on at the speed of the finger, and its coarse threshold ends it
+ * early: the next video only starts once the page has come to rest.
+ */
+@Composable
+internal fun pageFling(pager: PagerState) = PagerDefaults.flingBehavior(
+    state = pager, pagerSnapDistance = PagerSnapDistance.atMost(1),
+    snapAnimationSpec = spring(Spring.DampingRatioNoBouncy, 1_100f, 2f), snapPositionalThreshold = .18f)
 
 @Stable
 internal class VideoTransform {
@@ -51,11 +64,41 @@ internal class VideoTransform {
     }
 }
 
-/** Decide once after touch slop. Never consume a middle vertical swipe or a tap intended for the pager. */
+/**
+ * Tells a streak of likes from pausing. After a double tap, every further tap in quick succession adds
+ * another heart right away, and none of them may pause the video.
+ */
+internal class TapStreak(private val now: () -> Long, private val windowMs: Long = 450L) {
+    private var lastAt: Long? = null
+    private var counted = false
+
+    /** A finger went down. True when it continues a streak and deserves a heart now. */
+    fun press(): Boolean {
+        val last = lastAt
+        counted = last != null && now() - last <= windowMs
+        if (counted) lastAt = now()
+        return counted
+    }
+
+    /** True when this double tap starts a streak, false when [press] already answered its second tap. */
+    fun doubleTap(): Boolean {
+        if (counted) return false
+        lastAt = now()
+        return true
+    }
+
+    /** True for a tap on its own, which plays or pauses. */
+    fun tap(): Boolean = !counted
+}
+
+/**
+ * Decide once after touch slop. Never consume a vertical page swipe or a tap.
+ * With [pageOnly] every vertical swipe turns the page; otherwise the edges set brightness and volume.
+ */
 internal fun Modifier.playerGestures(
-    active: Boolean, activity: Activity?, player: Player, prefs: PlayerPrefs, transform: VideoTransform,
-    boosting: () -> Boolean,
-): Modifier = pointerInput(active, player, prefs, transform) {
+    active: Boolean, activity: Activity?, seek: SeekBarState, prefs: PlayerPrefs, transform: VideoTransform,
+    pageOnly: Boolean, boosting: () -> Boolean, onSeek: (Long) -> Unit,
+): Modifier = pointerInput(active, seek, prefs, transform, pageOnly) {
     if (!active) return@pointerInput
     val audio = activity?.getSystemService(AudioManager::class.java)
     val stream = AudioManager.STREAM_MUSIC
@@ -64,7 +107,6 @@ internal fun Modifier.playerGestures(
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         var action: DragAction? = null
         var startPosition = 0L
-        var target: Long? = null
         var initial = 0f
         var minVolume = 0
         var maxVolume = 0
@@ -74,21 +116,25 @@ internal fun Modifier.playerGestures(
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 val fingers = event.changes.count { it.pressed }
                 if (fingers == 0) {
-                    if (event.changes.none { it.isConsumed }) target?.let { player.seekTo(it) }
+                    if (action == DragAction.SEEK && event.changes.none { it.isConsumed }) seek.release()?.let(onSeek)
                     break
                 }
                 if (boosting() || action == DragAction.PAGE) break
                 if (fingers >= 2) {
+                    if (action == DragAction.SEEK) seek.cancel()?.let(onSeek)
                     action = DragAction.ZOOM
-                    target = null
                 }
-                val delta = event.changes.first().position - down.position
+                // A second finger may be listed first, and its position has nothing to do with this drag.
+                val delta = (event.changes.firstOrNull { it.id == down.id } ?: event.changes.first()).position - down.position
                 if (action == null) {
                     if (delta.getDistance() < viewConfiguration.touchSlop) continue
-                    action = dragAction(down.position.x / size.width, delta.x, delta.y, prefs)
+                    action = dragAction(down.position.x / size.width, delta.x, delta.y, prefs, pageOnly)
                     when (action) {
                         DragAction.IGNORE -> Unit // Consume the drag so it cannot trigger a tap on release.
-                        DragAction.SEEK -> startPosition = player.currentPosition
+                        DragAction.SEEK -> {
+                            startPosition = seek.shownMs
+                            if (!seek.begin()) transform.hint = seek.refusal()
+                        }
                         DragAction.BRIGHTNESS -> {
                             if (window == null) break
                             initial = window.attributes.screenBrightness.takeIf { it >= 0 } ?:
@@ -111,17 +157,11 @@ internal fun Modifier.playerGestures(
                         val center = event.calculateCentroid(useCurrent = false)
                         if (center != Offset.Unspecified) transform.pinch(event.calculateZoom(), event.calculatePan(), center, size.width, size.height)
                     }
-                    DragAction.SEEK -> {
-                        val duration = player.duration
-                        if (duration <= 0 || !player.isCurrentMediaItemSeekable) {
-                            transform.hint = "当前视频暂不支持拖动"
-                            continue
-                        }
+                    // The progress bar follows along and shows the time, exactly as if it were dragged itself.
+                    DragAction.SEEK -> if (seek.scrubbing) {
+                        val duration = seek.durationMs
                         val next = seekPosition(startPosition, duration, delta.x / size.width, prefs.sensitivity)
-                        target = next
-                        val diff = (next - startPosition) / 1000
-                        transform.hint = "${if (diff >= 0) "快进" else "快退"} ${abs(diff)} 秒\n" +
-                            "${FormatUtils.fmtDurationMs(next)} / ${FormatUtils.fmtDurationMs(duration)}"
+                        seek.dragTo(next.toFloat() / duration.coerceAtLeast(1L))
                     }
                     DragAction.BRIGHTNESS -> {
                         val light = level.coerceAtLeast(.02f)
@@ -144,8 +184,12 @@ internal fun Modifier.playerGestures(
                     else -> Unit
                 }
             }
+            // Lifted after something else took the gesture over: go back to where the drag began.
+            if (action == DragAction.SEEK) seek.cancel()?.let(onSeek)
         } finally {
             transform.hint = ""
+            // Only still dragging when this page went away. The player may already hold another video.
+            if (action == DragAction.SEEK) seek.cancel()
         }
     }
 }

@@ -3,7 +3,9 @@ package com.tw.downloader.data.repository
 import android.content.Context
 import com.tw.downloader.data.local.HistoryDbHelper
 import com.tw.downloader.data.model.*
+import com.tw.downloader.data.nas.LanDirectSelector
 import com.tw.downloader.data.network.readResponse
+import com.tw.downloader.data.network.upgradeToTls
 import com.tw.downloader.utils.FormatUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +25,6 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.URI
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 import kotlin.math.roundToLong
@@ -71,6 +72,7 @@ class MediaRepository(context: Context) {
         isolateTransport: Boolean,
     ): OkHttpClient {
         val builder = OkHttpClient.Builder()
+            .addInterceptor(upgradeToTls)
             .connectTimeout(timeoutSec, TimeUnit.SECONDS)
             .readTimeout(timeoutSec, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -85,13 +87,12 @@ class MediaRepository(context: Context) {
         return builder.build()
     }
 
+    // A selector, not a fixed proxy: the same player also streams NAS copies from the LAN.
     private fun applyProxy(builder: OkHttpClient.Builder, proxyConfig: ProxyConfig) {
-        if (proxyConfig.enabled && proxyConfig.selectedId.isNotEmpty()) {
-            val scheme = proxyConfig.schemes.find { it.id == proxyConfig.selectedId }
-            if (scheme != null) {
-                builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(scheme.host, scheme.port)))
-            }
-        }
+        val scheme = if (proxyConfig.enabled) proxyConfig.schemes.find { it.id == proxyConfig.selectedId } else null
+        builder.proxySelector(LanDirectSelector(scheme?.let {
+            Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(it.host, it.port))
+        }))
     }
 
     fun buildClientForScheme(scheme: ProxyScheme?, timeoutSec: Long = PROBE_TIMEOUT_SEC): OkHttpClient {
@@ -453,14 +454,12 @@ class MediaRepository(context: Context) {
         val rawUrl = listOf("mp4", "url", "video_url", "src", "source")
             .firstNotNullOfOrNull { key ->
                 obj.strOrNull(key)?.takeIf { FormatUtils.safeHttpUrl(it) != null }
-            } ?: return null
+            }?.let(::secureMediaUrl) ?: return null
 
         val urlCd = obj.strOrNull("url_cd").orEmpty()
-        val rawId = obj.strOrNull("id").orEmpty().takeIf { it != "0" }.orEmpty()
-        val id = rawId.ifEmpty { urlCd.ifEmpty { generateVideoId(rawUrl) } }
-        if (id.isEmpty()) return null
+        val id = pektinoVideoId(obj.strOrNull("id").orEmpty(), urlCd, rawUrl)
 
-        val thumb = obj.strOrNull("thumbnail")?.let { FormatUtils.safeHttpUrl(it) }.orEmpty()
+        val thumb = obj.strOrNull("thumbnail")?.let { FormatUtils.safeHttpUrl(it) }?.let(::secureMediaUrl).orEmpty()
         val links = extractSourceLinks(
             obj.strOrNull("tweet_url"),
             obj.strOrNull("tweet_account") ?: obj.strOrNull("author"),
@@ -492,7 +491,7 @@ class MediaRepository(context: Context) {
             tweetAccount = links.tweetAccount,
             authorUrl = links.authorUrl,
             urlCd = urlCd,
-            provider = "pektino",
+            provider = PEKTINO,
         )
     }
 
@@ -530,21 +529,6 @@ class MediaRepository(context: Context) {
     private fun normalizeDuration(raw: Long?): Long? {
         if (raw == null || raw <= 0L) return null
         return if (raw > 10_000L) maxOf(1L, (raw / 1000.0).roundToLong()) else raw
-    }
-
-    private fun generateVideoId(url: String): String {
-        try {
-            val path = URI(url).path.orEmpty().trim('/')
-            for (part in path.split('/')) {
-                if (part.length >= 15 && part.all { it.isDigit() }) return part
-            }
-            val file = path.substringAfterLast('/')
-            val stem = file.substringBeforeLast('.')
-            if (stem.isNotEmpty()) return stem
-        } catch (_: Exception) {
-        }
-        val digest = MessageDigest.getInstance("MD5").digest(url.toByteArray())
-        return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
     private fun extractFlightPayload(html: String): String? {

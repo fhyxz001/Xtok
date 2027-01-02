@@ -30,7 +30,7 @@ import com.tw.downloader.viewmodel.WaterfallViewModel
 private enum class SettingsPanel { RESUME, THEME, UPDATE_ROUTE }
 
 @Composable
-fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Unit, onPreferences: () -> Unit) {
+fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Unit, onPreferences: () -> Unit, onNas: () -> Unit) {
     val personal = (LocalContext.current.applicationContext as TwApp).personal
     val history = vm.playbackHistory
     var panel by rememberSaveable { mutableStateOf<SettingsPanel?>(null) }
@@ -41,6 +41,16 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
     Column(Modifier.fillMaxSize().background(Background).safeDrawingPadding()) {
         SubpageHeader("设置", onBack)
         LazyColumn(contentPadding = gridPadding, verticalArrangement = gridGap) {
+            item {
+                SettingsGroup("NAS") {
+                    val nas = vm.nasDownloads
+                    ActionRow(Icons.Rounded.Dns, "我的 NAS", detail = when {
+                        nas.rejected -> "需要重新配对"
+                        nas.connected -> nas.name.ifBlank { "已连接" }
+                        else -> "填一个 IP 即可"
+                    }, onClick = onNas)
+                }
+            }
             item {
                 SettingsGroup("播放") {
                     ActionRow(Icons.Rounded.PlayCircleOutline, "再次打开视频时", detail = vm.playerPrefs.resumePolicy.label) { panel = SettingsPanel.RESUME }
@@ -55,6 +65,12 @@ fun SettingsScreen(vm: WaterfallViewModel, onBack: () -> Unit, onProxy: () -> Un
                         "仅 Wi-Fi 和本地时，长按封面可预览") { on ->
                         personal.preview(if (on) PreviewPolicy.WIFI else PreviewPolicy.OFF)
                     }
+                }
+            }
+            item {
+                SettingsGroup("隐私") {
+                    SettingSwitch(Icons.Rounded.VisibilityOff, "无痕模式", history.incognito,
+                        "不记录播放历史和搜索，暂停同步与偏好学习") { vm.setIncognito(it) }
                 }
             }
             item {

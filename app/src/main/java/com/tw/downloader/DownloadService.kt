@@ -27,7 +27,9 @@ internal class DownloadCenter(app: TwApp) {
         if (task.learn) app.recommendations.signal(task.item.toVideoEntry(), 10)
     }
     val queue = DownloadQueue(scope, { journal.read().orEmpty() }, journal::write, store::saveVideo, store::discard) {
-        ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java))
+        // Android refuses to start it from the background. Queued tasks are saved and continue when the app opens.
+        try { ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java)) }
+        catch (_: IllegalStateException) { }
     }
     var wifiOnly by mutableStateOf(prefs.getBoolean("wifi", false))
         private set
@@ -67,12 +69,20 @@ class DownloadService : Service() {
         if (!active) return
         val caps = network.getNetworkCapabilities(network.activeNetwork)
         val online = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            (!center.wifiOnly || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+            (!center.wifiOnly || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
         queue.serviceState(true, online)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(TwApp.NOTIFICATION_DOWNLOAD_BATCH, notification("准备下载…"))
+        try {
+            startForeground(TwApp.NOTIFICATION_DOWNLOAD_BATCH, notification("准备下载…"))
+        } catch (_: IllegalStateException) {
+            // A sticky restart while the app is in the background may not go to the foreground. Crashing here
+            // would only repeat, so wait for the next time the app opens.
+            stopSelf()
+            return START_NOT_STICKY
+        }
         notifications.cancel(RESULT)
         monitor?.cancel()
         val command = when (intent?.action) {

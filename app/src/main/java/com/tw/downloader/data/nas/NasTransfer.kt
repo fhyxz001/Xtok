@@ -31,8 +31,11 @@ internal class NasTransfer(private val conn: NasConnection, client: OkHttpClient
     init { require(!conn.needsPassword) }
     private val http by lazy {
         (client?.newBuilder() ?: OkHttpClient.Builder()).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+            .proxySelector(LanDirectSelector())
             .readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build()
     }
+    // Cleaning up after a cancelled or broken upload must not keep the user waiting.
+    private val cleanup by lazy { http.newBuilder().callTimeout(10, TimeUnit.SECONDS).build() }
     private fun request(path: String) = Request.Builder().url(NasUrls.webdavFileUrl(conn, path)).apply {
         if (conn.username.isNotEmpty() || conn.password.isNotEmpty()) header("Authorization", Credentials.basic(conn.username, conn.password))
     }
@@ -99,8 +102,9 @@ internal class NasTransfer(private val conn: NasConnection, client: OkHttpClient
         when (conn.protocol) {
             NasProtocol.WEBDAV -> {
                 val put = request(staging).header("If-None-Match", "*").put(temp.asRequestBody()).build()
-                http.newCall(put).readResponse { check(it.code == 201 || it.code == 204) }
                 try {
+                    // Also inside the guard: many servers keep the partial file of an interrupted PUT.
+                    http.newCall(put).readResponse { check(it.code == 201 || it.code == 204) }
                     verify()
                     val move = request(staging).method("MOVE", null).header("Overwrite", "F")
                         .header("Destination", NasUrls.webdavFileUrl(conn, destination)).build()
@@ -108,7 +112,7 @@ internal class NasTransfer(private val conn: NasConnection, client: OkHttpClient
                 } catch (e: Exception) {
                     // Only our own newly created, random staging resource, never the destination.
                     withContext(NonCancellable) {
-                        runCatching { http.newCall(request(staging).delete().build()).readResponse { } }
+                        runCatching { cleanup.newCall(request(staging).delete().build()).readResponse { } }
                     }
                     throw e
                 }

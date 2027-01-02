@@ -2,11 +2,13 @@ package com.tw.downloader.data.nas
 
 import android.content.Context
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.FileNotFoundException
 
 @Serializable
 internal data class ArchiveTarget(val source: String, val directory: String)
@@ -42,6 +44,19 @@ internal class NasArchive(private val context: Context) {
         prefs.edit().putStringSet("outbox", files).apply()
     }
 
+    /**
+     * A phone copy that the user removed can never be archived. Any other problem is worth another try,
+     * including a custom folder: its memory card may only be out for a moment.
+     */
+    private fun deleted(uri: Uri): Boolean = try {
+        if (uri.authority == MediaStore.AUTHORITY) context.contentResolver.openFileDescriptor(uri, "r")?.close()
+        false
+    } catch (_: FileNotFoundException) {
+        true
+    } catch (_: Exception) {
+        false
+    }
+
     fun enqueue(uri: Uri) {
         if (target == null) return
         save(pending + uri.toString())
@@ -62,6 +77,10 @@ internal class NasArchive(private val context: Context) {
                 while (isActive) {
                     val uri = pending.firstOrNull { it !in attempted } ?: break
                     attempted += uri
+                    if (withContext(Dispatchers.IO) { deleted(Uri.parse(uri)) }) {
+                        save(pending - uri)
+                        continue
+                    }
                     try {
                         withContext(Dispatchers.IO) { transfer.upload(context, Uri.parse(uri), destination.directory) }
                         ensureActive()

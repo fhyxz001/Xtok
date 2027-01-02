@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.tw.downloader.data.nas.parsePairLink
 import com.tw.downloader.ui.navigation.Routes
 import com.tw.downloader.ui.navigation.TwNavGraph
 import com.tw.downloader.ui.navigation.usesVideoCanvas
@@ -123,12 +124,22 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == DownloadService.OPEN) openDownloads = true
+        openPairLink(intent)
+    }
+
+    /** Only hands the link over. The address is shown and has to be confirmed before anything is sent to it. */
+    private fun openPairLink(intent: Intent) {
+        if (intent.action != Intent.ACTION_VIEW || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val link = parsePairLink(intent.dataString)
+        if (link != null) (application as TwApp).pairLink = link
+        else Toast.makeText(this, "这个配对链接无效，请在网页后台重新生成二维码", Toast.LENGTH_LONG).show()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         gated = false
         openDownloads = savedInstanceState == null && intent.action == DownloadService.OPEN
+        if (savedInstanceState == null) openPairLink(intent)
         enableEdgeToEdge()
         setContent {
             TwTheme(settings.theme) {

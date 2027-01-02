@@ -86,7 +86,11 @@ internal data class Library(
 }
 
 /** One writer for all screens, including edits made while the initial snapshot is loading. */
-internal class LibraryStore(context: Context, private val feedback: (VideoEntry, Boolean) -> Unit = { _, _ -> }) {
+internal class LibraryStore(
+    context: Context,
+    private val onLater: (VideoEntry, Boolean) -> Unit = { _, _ -> },
+    private val feedback: (VideoEntry, Boolean) -> Unit = { _, _ -> },
+) {
     private val file = SnapshotFile(context.noBackupFilesDir.resolve("library.json"), Library.serializer())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val lock = Mutex()
@@ -96,14 +100,21 @@ internal class LibraryStore(context: Context, private val feedback: (VideoEntry,
         private set
     var error by mutableStateOf("")
     init { update { it } }
+
+    private suspend fun load() {
+        if (loaded) return
+        state = file.read() ?: Library()
+        loaded = true
+    }
+
+    /** The saved library, even when it is asked for right after the app started. */
+    suspend fun current(): Library = lock.withLock { load(); state }
+
     fun update(note: Boolean = true, change: (Library) -> Library) {
         scope.launch {
             lock.withLock {
                 try {
-                    if (!loaded) {
-                        state = file.read() ?: Library()
-                        loaded = true
-                    }
+                    load()
                     val changeSet = change(state)
                     val next = if (changeSet.unavailable.isEmpty() || changeSet.albums == state.albums) changeSet else {
                         val saved = changeSet.albums.flatMap { it.videos }.mapTo(hashSetOf()) { it.likeKey }
@@ -113,6 +124,7 @@ internal class LibraryStore(context: Context, private val feedback: (VideoEntry,
                         file.write(next)
                         val previous = state
                         state = next
+                        reportLater(previous, next)
                         if (note && previous.albums != next.albums) {
                             val before = previous.albums.flatMap { it.videos }.associateBy { it.likeKey }
                             val after = next.albums.flatMap { it.videos }.associateBy { it.likeKey }
@@ -130,11 +142,30 @@ internal class LibraryStore(context: Context, private val feedback: (VideoEntry,
             }
         }
     }
+    private fun reportLater(previous: Library, next: Library) {
+        val before = previous[LATER]?.videos.orEmpty().associateBy { it.likeKey }
+        val after = next[LATER]?.videos.orEmpty().associateBy { it.likeKey }
+        (after.keys - before.keys).forEach { onLater(after.getValue(it), true) }
+        (before.keys - after.keys).forEach { onLater(before.getValue(it), false) }
+    }
+
     suspend fun merge(imported: Library) = lock.withLock {
         check(loaded)
+        val previous = state
         val next = state.mergeBackup(imported)
         file.write(next)
         state = next
+        reportLater(previous, next)
+    }
+
+    /** Changes from another device: no learning signal, and nothing is sent back. */
+    suspend fun applySynced(change: (Library) -> Library) = lock.withLock {
+        load()
+        val next = change(state)
+        if (next != state) {
+            file.write(next)
+            state = next
+        }
     }
 
     fun toggle(id: String, video: VideoEntry) = update { library ->

@@ -188,8 +188,8 @@ internal fun Modifier.playerGestures(
             if (action == DragAction.SEEK) seek.cancel()?.let(onSeek)
         } finally {
             transform.hint = ""
-            // Only still dragging when this page went away. The player may already hold another video.
-            if (action == DragAction.SEEK) seek.cancel()
+            // Only still dragging when the gesture was cut off, by a turned screen or a closing page.
+            if (action == DragAction.SEEK) seek.abort()
         }
     }
 }

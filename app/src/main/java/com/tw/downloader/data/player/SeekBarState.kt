@@ -19,8 +19,17 @@ internal data class SeekSample(
     val buffering: Boolean = false,
 )
 
-/** Which preview frames a drag may request without spending the user's data. */
-internal enum class ScrubFrames { NONE, BUFFERED, ANY }
+/** Which preview frames a drag may request. [CACHED] stays inside what this load has already fetched and stored. */
+internal enum class ScrubFrames { NONE, CACHED, ANY }
+
+internal enum class BarTouch { UNDECIDED, DRAG, LEAVE }
+
+/** What a finger that went down on the bar is doing. A swipe along the other axis is neither a drag nor a tap. */
+internal fun barTouch(dx: Float, dy: Float, slop: Float): BarTouch = when {
+    abs(dx) <= slop && abs(dy) <= slop -> BarTouch.UNDECIDED
+    abs(dx) >= abs(dy) -> BarTouch.DRAG
+    else -> BarTouch.LEAVE
+}
 
 /**
  * All the rules of a progress bar, free of player, gesture and view code.
@@ -31,8 +40,11 @@ internal class SeekBarState(durationHintMs: Long = 0L, private val now: () -> Lo
     var durationMs by mutableLongStateOf(durationHintMs.coerceAtLeast(0L))
         private set
     private var positionMs by mutableLongStateOf(0L)
-    /** Furthest point loaded so far. Seeking back must not shrink it: that part is already in the cache. */
-    private var reachMs by mutableLongStateOf(0L)
+    /** How far the playhead can run without waiting, for display. */
+    private var bufferedMs by mutableLongStateOf(0L)
+    // One stretch without gaps that this load has fetched. Resuming at minute 50 does not load the first 50.
+    private var loadedFrom = NEVER
+    private var loadedTo = NEVER
     private var ready by mutableStateOf(false)
     private var seekable by mutableStateOf(false)
 
@@ -63,7 +75,7 @@ internal class SeekBarState(durationHintMs: Long = 0L, private val now: () -> Lo
             else -> (shownMs.toDouble() / durationMs).toFloat().coerceIn(0f, 1f)
         }
     val bufferedFraction: Float
-        get() = if (durationMs <= 0L) 0f else (reachMs.toDouble() / durationMs).toFloat().coerceIn(0f, 1f)
+        get() = if (durationMs <= 0L) 0f else (bufferedMs.toDouble() / durationMs).toFloat().coerceIn(0f, 1f)
 
     /** A reading per visible step: short clips move every frame, an hour-long one hardly at all. */
     val sampleIntervalMs: Long
@@ -72,19 +84,35 @@ internal class SeekBarState(durationHintMs: Long = 0L, private val now: () -> Lo
     // Dropping on the very last frame ends the clip at once, which restarts a loop or turns the page.
     private val lastStopMs: Long get() = (durationMs - minOf(400L, durationMs / 20L)).coerceAtLeast(0L)
 
+    /** A retry or another source starts over: nothing of it is loaded, and a drop has to wait until it is ready. */
+    fun reopen() {
+        ready = false
+        bufferedMs = 0L
+        loadedFrom = NEVER
+        loadedTo = NEVER
+    }
+
+    private fun noteLoaded(from: Long, to: Long) {
+        if (to <= from) return
+        val joins = loadedFrom != NEVER && from <= loadedTo && to >= loadedFrom
+        loadedFrom = if (joins) minOf(loadedFrom, from) else from
+        loadedTo = if (joins) maxOf(loadedTo, to) else to
+    }
+
     /**
      * Takes one reading, or null while the player still holds another item.
-     * Returns a position to seek to when an earlier drop can finally be applied.
+     * Returns a position to seek to when an earlier drop, or the way back from an aborted drag, can be applied.
      */
     fun sync(sample: SeekSample?): Long? {
         if (sample == null) {
-            // A retry or another source starts over. Until it is ready a drop has to wait again.
-            ready = false
+            reopen()
             return null
         }
         if (sample.durationMs > 0L) durationMs = sample.durationMs
         positionMs = sample.positionMs.coerceAtLeast(0L)
-        reachMs = maxOf(reachMs, sample.bufferedMs)
+        // Right after a jump back the player still reports the old far end, as if everything up to it were loaded.
+        if (!sample.buffering) noteLoaded(positionMs, sample.bufferedMs)
+        bufferedMs = if (positionMs in loadedFrom..loadedTo) loadedTo else positionMs
         ready = sample.ready
         seekable = sample.seekable
         if (blocked) scrubbing = false
@@ -134,6 +162,26 @@ internal class SeekBarState(durationHintMs: Long = 0L, private val now: () -> Lo
         return if (previewMs == NEVER) null else aim(originMs)
     }
 
+    /**
+     * The gesture itself was taken away: the screen turned, or the page is closing. There is no safe player to
+     * call at this point, so the way back is left for the next [sync], which only ever answers the same media.
+     */
+    fun abort() {
+        if (!scrubbing) return
+        scrubbing = false
+        if (previewMs == NEVER) return
+        target = originMs.coerceIn(0L, lastStopMs)
+        targetAt = now()
+        waiting = true
+    }
+
+    /** Where playback really is. Preview frames move the player, and must not end up in the history. */
+    fun restingMs(playerMs: Long): Long = when {
+        scrubbing && previewMs != NEVER -> originMs
+        waiting -> target ?: playerMs
+        else -> playerMs
+    }
+
     /** A tap on the bar, or a step from an accessibility service. */
     fun jumpTo(at: Float): Long? = if (begin(at)) release() else null
 
@@ -152,7 +200,7 @@ internal class SeekBarState(durationHintMs: Long = 0L, private val now: () -> Lo
     fun nextPreview(idle: Boolean, frames: ScrubFrames): Long? {
         if (!scrubbing || !ready || !seekable || !idle || frames == ScrubFrames.NONE) return null
         val wanted = shownMs.coerceAtMost(lastStopMs)
-        if (frames == ScrubFrames.BUFFERED && wanted > reachMs) return null
+        if (frames == ScrubFrames.CACHED && wanted !in loadedFrom..loadedTo) return null
         val last = if (previewMs == NEVER) originMs else previewMs
         if (abs(wanted - last) < PREVIEW_STEP_MS) return null
         if (previewAt != NEVER && now() - previewAt < PREVIEW_GAP_MS) return null

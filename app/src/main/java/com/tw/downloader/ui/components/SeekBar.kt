@@ -15,7 +15,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -41,6 +41,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -55,7 +56,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tw.downloader.data.player.BarTouch
 import com.tw.downloader.data.player.SeekBarState
+import com.tw.downloader.data.player.barTouch
 import com.tw.downloader.ui.theme.PureWhite
 import com.tw.downloader.utils.FormatUtils
 import kotlinx.coroutines.Job
@@ -133,23 +136,42 @@ internal fun SeekBar(
                 pressed = state.enabled
                 val from = state.fraction
                 try {
-                    val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
-                    when {
-                        drag == null -> {
-                            // Either lifted in place, or a parent took over for a vertical swipe.
-                            val up = currentEvent.changes.firstOrNull { it.id == down.id }
-                            if (up != null && !up.pressed && !up.isConsumed && state.enabled) {
-                                up.consume()
-                                view.haptic(Haptic.TICK)
-                                state.jumpTo(at(up.position.x))?.let(seek)
-                                glide(from)
-                            }
+                    // Decided here and not by a horizontal slop alone: that one reports a vertical swipe as a tap
+                    // wherever no pager is around to claim it, as in landscape.
+                    var touch = BarTouch.UNDECIDED
+                    var last = down
+                    while (touch == BarTouch.UNDECIDED) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                        if (change == null || change.isConsumed) {
+                            touch = BarTouch.LEAVE
+                            break
                         }
-                        state.begin(at(drag.position.x)) -> {
+                        last = change
+                        val moved = change.position - down.position
+                        touch = barTouch(moved.x, moved.y, viewConfiguration.touchSlop)
+                        if (!change.pressed) {
+                            if (touch != BarTouch.UNDECIDED) touch = BarTouch.LEAVE
+                            break
+                        }
+                        // A parent that claims this very movement shows it only after its own turn.
+                        if (touch == BarTouch.UNDECIDED && awaitPointerEvent(PointerEventPass.Final).changes
+                                .any { it.id == down.id && it.isConsumed }) touch = BarTouch.LEAVE
+                    }
+                    when {
+                        touch == BarTouch.LEAVE -> Unit
+                        touch == BarTouch.UNDECIDED -> if (state.enabled) {
+                            // Lifted without ever leaving the spot.
+                            last.consume()
+                            view.haptic(Haptic.TICK)
+                            state.jumpTo(at(last.position.x))?.let(seek)
+                            glide(from)
+                        }
+                        state.begin(at(last.position.x)) -> {
+                            last.consume()
                             view.haptic(Haptic.TICK)
                             glide(from)
                             var edge = false
-                            val lifted = horizontalDrag(drag.id) { change ->
+                            val lifted = horizontalDrag(down.id) { change ->
                                 val to = at(change.position.x)
                                 state.dragTo(to)
                                 change.consume()
@@ -161,14 +183,15 @@ internal fun SeekBar(
                             landing?.let(seek)
                         }
                         else -> {
+                            last.consume()
                             refuse()
-                            horizontalDrag(drag.id) { it.consume() }
+                            horizontalDrag(down.id) { it.consume() }
                         }
                     }
                 } finally {
                     pressed = false
-                    // Only still dragging when the bar itself went away. The player may already hold another video.
-                    state.cancel()
+                    // Only still dragging when the gesture was cut off, by a turned screen or a closing page.
+                    state.abort()
                 }
             }
         }

@@ -47,6 +47,8 @@ internal fun BindSeekBar(state: SeekBarState, player: ExoPlayer, load: PlaybackL
         ))?.let(player::landAt)
     }
     DisposableEffect(state, player, load) {
+        // The same video from another source: nothing of it has been loaded yet.
+        state.reopen()
         val listener = object : Player.Listener {
             // React to a ready clip or a finished seek at once, not on the next reading.
             override fun onEvents(source: Player, events: Player.Events) = sync()
@@ -63,13 +65,20 @@ internal fun BindSeekBar(state: SeekBarState, player: ExoPlayer, load: PlaybackL
     val scrubbing = state.scrubbing
     LaunchedEffect(state, player, load, scrubbing, frames) {
         if (!scrubbing || frames == ScrubFrames.NONE) return@LaunchedEffect
-        while (true) {
-            val idle = player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED
-            state.nextPreview(idle, frames)?.let { position ->
-                player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-                player.seekTo(position)
+        // The keyframe after the wanted one may lie beyond what is stored, the one before it never does.
+        val nearest = if (frames == ScrubFrames.CACHED) SeekParameters.PREVIOUS_SYNC else SeekParameters.CLOSEST_SYNC
+        try {
+            while (true) {
+                val idle = player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED
+                state.nextPreview(idle, frames)?.let { position ->
+                    player.setSeekParameters(nearest)
+                    player.seekTo(position)
+                }
+                delay(40)
             }
-            delay(40)
+        } finally {
+            // However the drag ended, later seeks such as bookmarks must be exact again.
+            player.setSeekParameters(SeekParameters.EXACT)
         }
     }
 }

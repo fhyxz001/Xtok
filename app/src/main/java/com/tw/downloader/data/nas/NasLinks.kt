@@ -9,13 +9,19 @@ import java.util.concurrent.ConcurrentHashMap
 internal val mediaKeyPattern = Regex("[A-Za-z0-9_-]{8,64}")
 private val mediaPath = Regex("/api/xtok/library/([A-Za-z0-9_-]{8,64})(/cover)?")
 
+// Reserved by RFC 2606, so a request that slips past the interceptors reaches nobody.
+private const val MEDIA_ROOT = "http://nas.invalid/api/xtok"
+private val taskPath = Regex("/api/xtok/downloads/([A-Za-z0-9_-]{1,100})/file")
+
 /**
- * Library videos are saved under a permanent address that carries the media key but no signature.
- * It survives an IP change and a six hour old history entry; the real link is looked up when it is opened.
+ * Library videos are saved under a permanent address that carries the media key, but neither the address of the
+ * NAS nor a signature. It survives an IP change; the real link is looked up when it is opened.
  */
-internal fun mediaAddress(base: HttpUrl, key: String, cover: Boolean = false): String =
-    base.newBuilder().addPathSegments("api/xtok/library").addPathSegment(key)
-        .apply { if (cover) addPathSegment("cover") }.build().toString()
+internal fun mediaAddress(key: String, cover: Boolean = false): String = "$MEDIA_ROOT/library/$key" + if (cover) "/cover" else ""
+
+/** A finished download on a server without a media library. */
+internal fun taskAddress(id: String): String = "$MEDIA_ROOT/downloads/$id/file"
+internal fun taskId(url: HttpUrl): String? = taskPath.matchEntire(url.encodedPath)?.groupValues?.get(1)
 
 internal fun mediaKey(url: HttpUrl): String? = mediaPath.matchEntire(url.encodedPath)?.groupValues?.get(1)
 internal fun isCoverAddress(url: HttpUrl): Boolean = mediaPath.matches(url.encodedPath) && url.encodedPath.endsWith("/cover")
@@ -24,6 +30,8 @@ internal fun isCoverAddress(url: HttpUrl): Boolean = mediaPath.matches(url.encod
 internal class NasLinks(
     private val api: NasApi,
     private val session: () -> NasEndpoint,
+    /** The address in use. A link that arrives after the NAS was changed belongs to the old one and is not used. */
+    private val origin: () -> HttpUrl? = { null },
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private class Link(val url: HttpUrl, val expires: Long)
@@ -41,7 +49,9 @@ internal class NasLinks(
         put(key, Link(url, expires - 5 * 60_000L))
     }
 
-    private fun Map<String, Link>.valid(key: String): HttpUrl? = get(key)?.takeIf { it.expires > now() }?.url
+    private fun Map<String, Link>.valid(key: String): HttpUrl? = get(key)?.takeIf { link ->
+        link.expires > now() && origin()?.let { link.url.sameOrigin(it) } != false
+    }?.url
 
     fun remember(base: HttpUrl, item: NasMediaItem) {
         streams.keep(item.key, base.signed(item.streamUrl))

@@ -26,6 +26,8 @@ data class NasConnection(
     val passwordRequired: Boolean = false,
     /** The address this connection was first saved with. Empty until the same NAS moves to a new IP. */
     val identityHost: String = "",
+    /** A password is stored but the keystore cannot open it right now. That is not the same as having none. */
+    @Transient val locked: Boolean = false,
 ) {
     val needsPassword: Boolean get() = passwordRequired && password.isEmpty()
     internal val supportsUpload: Boolean get() = protocol == NasProtocol.WEBDAV || protocol == NasProtocol.SMB
@@ -43,7 +45,7 @@ internal fun NasConnection.withEditedPassword(existing: NasConnection?, clear: B
         existing.password.isNotEmpty() && existing.secretBinding() != secretBinding() -> return null
         else -> existing.password
     }
-    return copy(password = next, passwordRequired = next.isNotEmpty())
+    return copy(password = next, passwordRequired = next.isNotEmpty(), locked = false)
 }
 
 /**
@@ -68,6 +70,10 @@ internal fun NasConnection.movedTo(next: String): NasConnection {
     val original = identityHost.ifEmpty { host }
     return copy(host = next, identityHost = if (original == next) "" else original)
 }
+
+/** What the user sees and confirms before an account is sent there. */
+internal fun NasConnection.origin(): String =
+    if (protocol == NasProtocol.SMB) "smb://${host.trim()}:$port" else NasUrls.openListOrigin(this)
 
 /** What a stored password is sealed to: the account, and the address it will really be sent to. */
 internal fun NasConnection.secretBinding(): String =

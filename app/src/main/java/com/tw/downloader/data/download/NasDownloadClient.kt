@@ -20,6 +20,8 @@ import com.tw.downloader.data.nas.NasDownloadTask
 import com.tw.downloader.data.nas.NasEndpoint
 import com.tw.downloader.data.nas.NasLinks
 import com.tw.downloader.data.nas.NasMediaItem
+import com.tw.downloader.data.nas.NasTaskList
+import com.tw.downloader.data.nas.ServiceMove
 import com.tw.downloader.data.nas.SyncChange
 import com.tw.downloader.data.nas.long
 import com.tw.downloader.data.nas.mediaAddress
@@ -29,12 +31,19 @@ import com.tw.downloader.data.nas.nasFailure
 import com.tw.downloader.data.nas.nasHttp
 import com.tw.downloader.data.nas.nasJson
 import com.tw.downloader.data.nas.nasServiceAddress
+import com.tw.downloader.data.nas.sameOrigin
+import com.tw.downloader.data.nas.signed
+import com.tw.downloader.data.nas.taskAddress
+import com.tw.downloader.data.nas.taskId
 import com.tw.downloader.data.nas.text
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -43,7 +52,17 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
 internal const val XTOK_NAS_SOURCE = "xtok-nas"
-private const val NAS_ID = "xtok-nas:"
+internal const val NAS_ID = "xtok-nas:"
+
+/**
+ * The one way to make an entry for a file on the NAS, whether it comes from the library, a task or another device.
+ * [VideoEntry.urlCd] carries the video ID, which is what likes, progress and sync know the video by everywhere.
+ */
+internal fun nasVideoEntry(id: String, src: String, poster: String, videoId: String, title: String, author: String): VideoEntry {
+    val handle = author.trim().trimStart('@').take(64)
+    return VideoEntry(id = id, src = src, poster = poster, title = title, tweetAccount = handle,
+        authorUrl = if (handle.isEmpty()) "" else "https://x.com/$handle", urlCd = videoId, provider = XTOK_NAS_SOURCE)
+}
 
 /** Whether any NAS could download this. What the connected one supports is [NasDownloadClient.accepts]. */
 internal fun canDownloadOnNas(entry: VideoEntry): Boolean = entry.nasVideo() != null
@@ -65,9 +84,12 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
     private val media = nasHttp().newBuilder().readTimeout(30, TimeUnit.SECONDS).build()
     private val lock = Any()
     @Volatile private var session: NasEndpoint? = null
-    internal val links = NasLinks(api, ::openSession)
+    internal val links = NasLinks(api, ::openSession, { nasServiceAddress(address) })
 
     var address by mutableStateOf(prefs.getString("address", "").orEmpty())
+        private set
+    /** Identifies one pairing, not an address: what was allowed for this NAS still holds after an IP change, and only then. */
+    var linkId by mutableStateOf(prefs.getString("link", "").orEmpty())
         private set
     var name by mutableStateOf(prefs.getString("name", "").orEmpty())
         private set
@@ -81,8 +103,8 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
         private set
     var relayAllowed by mutableStateOf(prefs.getBoolean("relay", true))
         private set
-    var tasks by mutableStateOf(emptyList<NasDownloadTask>())
-        private set
+    private var listing by mutableStateOf(NasTaskList())
+    val tasks: List<NasDownloadTask> get() = listing.tasks
     var loading by mutableStateOf(false)
         private set
     var error by mutableStateOf("")
@@ -99,9 +121,11 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
 
     val connectionVersion get() = generation
     val connected get() = address.isNotBlank()
-    val active get() = tasks.any { it.active }
-    /** Identifies one pairing, not an address: sync continues where it was after an IP change. */
-    val linkId: String get() = prefs.getString("link", "").orEmpty()
+    /** The list stops at 200 tasks while up to 300 can be active, so the total comes from the NAS. */
+    val activeCount get() = maxOf(tasks.count { it.active }, listing.counts?.active ?: 0)
+    val active get() = activeCount > 0
+    /** A task that is no longer listed: removed from another device, or pushed out of the list after it ended. */
+    fun ended(id: String) = listing.complete && tasks.none { it.id == id }
     val sources: Set<String> get() = capabilities.sources.ifEmpty { setOf(PEKTINO) }
     fun has(feature: String) = connected && feature in capabilities.features
     /** Before a NAS is connected every supported source is offered, which leads to the setup page. */
@@ -121,42 +145,51 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
         val token = try {
             cipher.decryptSecret(binding(base), checkNotNull(prefs.getString("secret", null)))
         } catch (_: Exception) {
-            throw NasApiException("无法读取保存的 NAS 密钥，请重新配对", 401)
+            // Not a refusal by the NAS, so nothing is marked as rejected and the stored key stays where it is.
+            throw NasApiException("暂时读不到保存的 NAS 密钥，请解锁手机后重试。一直不行时再重新配对")
         }
         NasEndpoint(base, token).also { session = it }
     }
 
     suspend fun endpoint(): NasEndpoint = session ?: withContext(Dispatchers.IO) { openSession() }
 
+    /** Not interrupted halfway: what is stored and what this session uses always change together. */
     private suspend fun save(next: NasEndpoint, caps: NasCapabilities, label: String, sameDevice: Boolean) {
         val title = caps.name.ifBlank { label }.take(40)
         val link = linkId.takeIf { sameDevice && it.isNotEmpty() } ?: UUID.randomUUID().toString()
-        withContext(Dispatchers.IO) {
-            val secret = cipher.encryptSecret(binding(next.base), next.token)
-            val saved = prefs.edit().putString("address", next.base.toString()).putString("secret", secret)
-                .putString("name", title).putString("link", link)
-                .putString("capabilities", nasJson.encodeToString(NasCapabilities.serializer(), caps)).commit()
-            if (!saved) throw NasApiException("保存 NAS 配置失败，请检查手机存储空间")
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            withContext(Dispatchers.IO) {
+                val secret = cipher.encryptSecret(binding(next.base), next.token)
+                val saved = prefs.edit().putString("address", next.base.toString()).putString("secret", secret)
+                    .putString("name", title).putString("link", link)
+                    .putString("capabilities", nasJson.encodeToString(NasCapabilities.serializer(), caps)).commit()
+                if (!saved) throw NasApiException("保存 NAS 配置失败，请检查手机存储空间")
+            }
+            synchronized(lock) {
+                session = next
+                address = next.base.toString()
+            }
+            linkId = link
+            name = title
+            capabilities = caps
+            links.clear()
+            listing = NasTaskList()
+            error = ""
+            rejected = false
+            generation++
         }
-        synchronized(lock) {
-            session = next
-            address = next.base.toString()
-        }
-        name = title
-        capabilities = caps
-        links.clear()
-        tasks = emptyList()
-        error = ""
-        rejected = false
-        generation++
     }
 
     private fun compatible(caps: NasCapabilities) = caps.also {
         if (it.version != 1 || it.sources.isEmpty()) throw NasApiException("NAS 服务版本不兼容，请更新容器")
     }
 
-    /** The token is shown only once, so keep it even if the follow-up request fails. */
-    suspend fun pair(base: HttpUrl, code: String) {
+    /**
+     * The token is shown only once, so keep it even if the follow-up request fails.
+     * [sameDevice]: the user confirmed that this is the NAS that was connected before.
+     */
+    suspend fun pair(base: HttpUrl, code: String, sameDevice: Boolean = false) {
         val device = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(60)
         val reply = api.pair(base, code, device)
         if (reply.token.length !in 8..512 || !reply.token.all { it.code in 33..126 }) throw NasApiException("NAS 返回的密钥无效")
@@ -164,33 +197,52 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
         val caps = try { compatible(api.capabilities(next)) } catch (e: NasApiException) { throw e } catch (_: IOException) {
             NasCapabilities(version = 1, apiLevel = 2, sources = setOf(PEKTINO, TWI_IDOL, TWI_CLIP, SFM_COMPILE))
         }
-        save(next, caps, reply.name, sameDevice = false)
+        save(next, caps, reply.name, sameDevice)
     }
 
     /** For servers without pairing, or with XTOK_API_TOKEN set. A blank key keeps the saved one for the same address. */
-    suspend fun connectWithKey(base: HttpUrl, key: String) {
-        val same = base == nasServiceAddress(address)
+    suspend fun connectWithKey(base: HttpUrl, key: String, sameDevice: Boolean = false) {
+        val same = base.sameOrigin(nasServiceAddress(address))
         val secret = key.trim().ifEmpty { if (same) endpoint().token else "" }
         if (secret.length !in 8..512 || (key.isNotBlank() && secret.length < 24) || !secret.all { it.code in 33..126 })
             throw NasApiException("请输入服务端配置的访问密钥（至少 24 位英文或数字）")
         val next = NasEndpoint(base, secret)
-        save(next, compatible(api.capabilities(next)), "", sameDevice = same)
+        // The same key at the same address is the same NAS. Any other key could be another one that took over the IP.
+        val known = same && (key.isBlank() || runCatching { endpoint().token }.getOrNull() == secret)
+        save(next, compatible(api.capabilities(next)), "", sameDevice = sameDevice || known)
     }
 
-    /** Sends the saved token to the new address. The user must have confirmed that it is the same NAS. */
-    suspend fun move(base: HttpUrl) {
-        if (base == nasServiceAddress(address)) return
+    /** A new address that already accepted the saved key. Nothing changes until [complete]. */
+    class Move internal constructor(internal val next: NasEndpoint, internal val caps: NasCapabilities)
+
+    /** Encrypted before and not any more: the key would travel in the clear, so it has to be paired again. */
+    fun downgrades(base: HttpUrl) = nasServiceAddress(address)?.isHttps == true && !base.isHttps
+
+    /** Sends the saved key to [base]. The user must have confirmed this exact address and that it is the same NAS. */
+    suspend fun prepareMove(base: HttpUrl): Move {
+        if (downgrades(base)) throw NasApiException("新地址没有加密，不能沿用原来的密钥，请重新配对", 401)
         val next = NasEndpoint(base, endpoint().token)
-        save(next, compatible(api.capabilities(next)), name, sameDevice = true)
+        return Move(next, compatible(api.capabilities(next)))
+    }
+
+    suspend fun complete(move: Move) = save(move.next, move.caps, name, sameDevice = true)
+
+    /** The app stopped between the two halves of a confirmed change. No request is made: the address was verified then. */
+    suspend fun finish(move: ServiceMove) {
+        val current = nasServiceAddress(address) ?: return
+        if (!current.sameOrigin(nasServiceAddress(move.from))) return
+        val next = nasServiceAddress(move.to)
+        if (next == null) disconnect() else save(NasEndpoint(next, endpoint().token), capabilities, name, sameDevice = true)
     }
 
     fun disconnect() {
         prefs.edit().remove("address").remove("secret").remove("name").remove("link").remove("capabilities").apply()
         synchronized(lock) { session = null; address = "" }
+        linkId = ""
         name = ""
         capabilities = NasCapabilities()
         links.clear()
-        tasks = emptyList()
+        listing = NasTaskList()
         error = ""
         rejected = false
         generation++
@@ -228,7 +280,7 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
             try {
                 val result = api.tasks(endpoint())
                 if (version == generation) {
-                    tasks = result
+                    listing = result
                     error = ""
                     rejected = false
                 }
@@ -260,7 +312,7 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
             }
             val task = api.submit(nas, video.copy(requestId = requestId))
             withContext(Dispatchers.IO) { prefs.edit().remove(key).commit() }
-            if (version == generation) tasks = listOf(task) + tasks.filterNot { it.id == task.id }
+            if (version == generation) listing = listing.copy(tasks = listOf(task) + tasks.filterNot { it.id == task.id })
             return task
         } finally {
             submitting.remove(key)
@@ -310,7 +362,12 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
         if (id in working) return
         working = working + id
         try {
-            send(endpoint())
+            try { send(endpoint()) } catch (e: NasApiException) {
+                // 409: the task moved on while the user decided, for example a cancel that came after the last byte.
+                // The NAS explains why; show that with the state it has now instead of guessing one.
+                if (e.code == 409 || e.code == 404) refresh()
+                throw e
+            }
             refresh()
         } finally {
             working = working - id
@@ -337,48 +394,47 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
     // ── Playback ──
 
     fun video(task: NasDownloadTask): VideoEntry? {
-        val base = nasServiceAddress(address) ?: return null
         if (!task.playable || !videoIdPattern.matches(task.id)) return null
-        val key = task.mediaKey?.takeIf(mediaKeyPattern::matches) ?: return VideoEntry(id = NAS_ID + task.id,
-            src = api.legacyFile(base, task.id).toString(), title = task.title, provider = XTOK_NAS_SOURCE)
-        return entry(base, key, task.title, task.author)
+        val key = task.mediaKey ?: return nasVideoEntry(NAS_ID + task.id, taskAddress(task.id), "", task.id, task.title, task.author)
+        return video(NasMediaItem(key = key, id = task.id, title = task.title, author = task.author))
     }
 
     fun video(item: NasMediaItem): VideoEntry? {
-        val base = nasServiceAddress(address) ?: return null
         if (!mediaKeyPattern.matches(item.key)) return null
-        return entry(base, item.key, item.title.ifBlank { item.id }, item.author).copy(
-            durationSec = item.duration?.takeIf { it > 0 }, tweetUrl = item.sourceUrl.takeIf { it.startsWith("https://") }.orEmpty())
+        return nasVideoEntry(NAS_ID + item.key, mediaAddress(item.key), mediaAddress(item.key, cover = true), item.id,
+            item.title.ifBlank { item.id }, item.author).copy(durationSec = item.duration?.takeIf { it > 0 },
+            tweetUrl = item.sourceUrl.takeIf { it.startsWith("https://") }.orEmpty())
     }
 
-    /** A synced item that exists only as a file on the NAS. [VideoEntry.urlCd] keeps the ID it is synced under. */
+    /** A synced item that exists only as a file on the NAS. */
     fun video(change: SyncChange): VideoEntry? = video(NasMediaItem(
         key = change.text("media_key"), id = change.key, title = change.text("title").take(500), author = change.text("author"),
-        sourceUrl = change.text("source_url"), duration = change.long("duration").takeIf { it > 0 },
-    ))?.copy(urlCd = change.key)
+        sourceUrl = change.text("source_url"), duration = change.long("duration").takeIf { it > 0 }))
 
-    private fun entry(base: HttpUrl, key: String, title: String, author: String): VideoEntry {
-        val handle = author.trim().trimStart('@').take(64)
-        return VideoEntry(id = NAS_ID + key, src = mediaAddress(base, key), poster = mediaAddress(base, key, cover = true),
-            title = title, tweetAccount = handle, authorUrl = if (handle.isEmpty()) "" else "https://x.com/$handle",
-            provider = XTOK_NAS_SOURCE)
-    }
+    /** The cover of a task, which the NAS relays from the source until it has stored the video. */
+    fun cover(task: NasDownloadTask): String = video(task)?.poster?.ifEmpty { null }
+        ?: nasServiceAddress(address)?.signed(task.coverUrl)?.toString().orEmpty()
 
-    // A dedicated client answers only for this one video, whatever address the entry was saved with.
-    // The credential is resolved on the HTTP worker, not during composition. No redirect is followed.
+    /**
+     * A dedicated client answers only for this one video, whatever address the entry was saved with. Address and key
+     * come from one session, on the HTTP worker. A client made for an earlier connection stops working instead of
+     * bringing the key of the new one to the old address. No redirect is followed.
+     */
     fun playbackClient(entry: VideoEntry): OkHttpClient? {
-        if (entry.provider != XTOK_NAS_SOURCE) return null
-        val base = nasServiceAddress(address) ?: return null
+        if (entry.provider != XTOK_NAS_SOURCE || !connected) return null
         val source = entry.src.toHttpUrlOrNull() ?: return null
         val key = mediaKey(source)
-        val id = entry.id.removePrefix(NAS_ID)
-        val file = if (videoIdPattern.matches(id)) api.legacyFile(base, id) else null
-        if (key == null && (file == null || file.encodedPath != source.encodedPath)) return null
+        val task = taskId(source)
+        if (key == null && task == null) return null
+        val version = generation
         return media.newBuilder().addInterceptor { chain ->
             val request = chain.request()
             if (request.url != source) throw IOException("Unexpected NAS media address")
-            if (key != null || file == null) links.open(chain)
-            else chain.proceed(request.newBuilder().url(file).header("Authorization", "Bearer ${openSession().token}").build())
+            val nas = openSession()
+            if (version != generation) throw IOException("The NAS connection was changed")
+            if (task == null) links.open(chain)
+            else chain.proceed(request.newBuilder().url(api.legacyFile(nas.base, task))
+                .header("Authorization", "Bearer ${nas.token}").build())
         }.build()
     }
 

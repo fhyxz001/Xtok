@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -103,7 +104,18 @@ internal data class NasDownloadTask(
 }
 
 @Serializable
-private data class TaskList(val tasks: List<NasDownloadTask> = emptyList())
+internal data class NasTaskCounts(
+    val pending: Int = 0, val running: Int = 0, val success: Int = 0, val failed: Int = 0, val canceled: Int = 0,
+) {
+    val active get() = pending + running
+}
+
+/** At most 200 tasks, the active ones first. [counts] covers all of them; older servers do not send it. */
+@Serializable
+internal data class NasTaskList(val tasks: List<NasDownloadTask> = emptyList(), val counts: NasTaskCounts? = null) {
+    /** Whether every active task is in [tasks], so that a missing one has certainly ended. */
+    val complete get() = counts?.let { all -> tasks.count { it.active } >= all.active } ?: (tasks.size < 200 || tasks.any { !it.active })
+}
 
 @Serializable
 private data class BatchRequest(val items: List<NasVideo>)
@@ -182,8 +194,14 @@ internal data class SyncChange(
 private data class SyncRequest(val cursor: Long, val changes: List<SyncChange>)
 
 @Serializable
+internal data class SyncRefusal(val kind: String = "", val key: String = "", val error: String = "")
+
+@Serializable
 internal data class SyncReply(
     val cursor: Long, val changes: List<SyncChange> = emptyList(), @SerialName("has_more") val hasMore: Boolean = false,
+    val rejected: List<SyncRefusal> = emptyList(),
+    /** The clock of the NAS in seconds, from the Date header. 0: unknown. */
+    @Transient val serverTime: Long = 0L,
 )
 
 @Serializable
@@ -305,7 +323,7 @@ internal class NasApi(private val http: OkHttpClient = nasHttp()) {
         nas.request("downloads", "batch").post(json(nasJson.encodeToString(BatchRequest.serializer(), BatchRequest(videos)))).build(),
         BatchReply.serializer(), LARGE).results
 
-    suspend fun tasks(nas: NasEndpoint): List<NasDownloadTask> = call(nas.request("downloads").build(), TaskList.serializer(), LARGE).tasks
+    suspend fun tasks(nas: NasEndpoint): NasTaskList = call(nas.request("downloads").build(), NasTaskList.serializer(), LARGE)
     suspend fun cancel(nas: NasEndpoint, id: String) = send(nas.request("downloads", id, "cancel").post(empty).build())
     suspend fun retry(nas: NasEndpoint, id: String) = send(nas.request("downloads", id, "retry").post(empty).build())
     suspend fun forget(nas: NasEndpoint, id: String) = send(nas.request("downloads", id).delete().build())
@@ -348,9 +366,15 @@ internal class NasApi(private val http: OkHttpClient = nasHttp()) {
 
     // ── Sync and status ──
 
-    suspend fun sync(nas: NasEndpoint, cursor: Long, changes: List<SyncChange>): SyncReply = call(
-        nas.request("sync").post(json(explicitJson.encodeToString(SyncRequest.serializer(), SyncRequest(cursor, changes)))).build(),
-        SyncReply.serializer(), SYNC)
+    suspend fun sync(nas: NasEndpoint, cursor: Long, changes: List<SyncChange>): SyncReply {
+        val request = nas.request("sync").post(json(explicitJson.encodeToString(SyncRequest.serializer(), SyncRequest(cursor, changes)))).build()
+        return withContext(Dispatchers.IO) {
+            http.newCall(request).readResponse { response ->
+                val clock = response.headers.getDate("Date")?.time ?: 0L
+                parse(response, SyncReply.serializer(), SYNC).copy(serverTime = clock / 1000)
+            }
+        }
+    }
 
     suspend fun status(nas: NasEndpoint): NasStatus = call(nas.request("status").build(), NasStatus.serializer())
     suspend fun runNow(nas: NasEndpoint) = send(nas.request("run-now").post(empty).build())
@@ -369,7 +393,7 @@ internal fun HttpUrl.signed(path: String?): HttpUrl? = path?.let { resolve(it) }
 
 /** What went wrong and what to do next, without leaking an address, path or credential into the message. */
 internal fun nasFailure(error: Throwable): String = when {
-    error is NasApiException -> error.message.orEmpty()
+    error is NasApiException || error is CleartextException -> error.message.orEmpty()
     error is SocketTimeoutException -> "连接超时。请确认 NAS 已开机，手机和 NAS 在同一个局域网"
     error is UnknownHostException -> "找不到这个地址，请检查是否输错"
     error is NoRouteToHostException -> "手机到不了这个地址，请连接家里的 Wi-Fi 后重试"

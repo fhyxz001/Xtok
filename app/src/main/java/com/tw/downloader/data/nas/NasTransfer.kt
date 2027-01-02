@@ -31,7 +31,7 @@ internal class NasTransfer(private val conn: NasConnection, client: OkHttpClient
     init { require(!conn.needsPassword) }
     private val http by lazy {
         (client?.newBuilder() ?: OkHttpClient.Builder()).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-            .proxySelector(LanDirectSelector())
+            .protect(conn)
             .readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build()
     }
     // Cleaning up after a cancelled or broken upload must not keep the user waiting.

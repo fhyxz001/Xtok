@@ -12,6 +12,9 @@ internal fun legacyConnections(raw: String): List<NasConnection> =
         configJson.decodeFromJsonElement<NasConnection>(element).copy(password = password, passwordRequired = password.isNotEmpty())
     }
 
+/** Present even after disconnect: never fall back to the pre-migration file after the first switch. */
+internal const val SERVICE_STORED = "service_stored"
+
 /** Configuration and individual encrypted secrets use distinct keys in a single atomic commit. */
 internal class NasStore(context: Context) {
     private val legacy = context.getSharedPreferences("tw_downloader", Context.MODE_PRIVATE)
@@ -32,9 +35,9 @@ internal class NasStore(context: Context) {
         return configJson.decodeFromString<List<NasConnection>>(raw).map { config ->
             val encrypted = prefs.getString(secret(config.id), null)
             if (!config.rememberPassword || encrypted == null) config else {
-                // A lost keystore key should not make other servers uneditable or erase their credentials.
-                val password = runCatching { cipher.decrypt(config, encrypted) }.getOrDefault("")
-                config.copy(password = password, passwordRequired = true)
+                // A keystore that cannot answer should not make other servers uneditable or erase their credentials.
+                val password = runCatching { cipher.decrypt(config, encrypted) }.getOrNull()
+                config.copy(password = password.orEmpty(), passwordRequired = true, locked = password == null)
             }
         }
     }
@@ -42,31 +45,48 @@ internal class NasStore(context: Context) {
     /** Null until the first save: the caller then adopts the existing connections. */
     fun loadProfile(): NasProfile? {
         val raw = prefs.getString(KEY_PROFILE, null) ?: return null
-        val profile = runCatching { configJson.decodeFromString<NasProfile>(raw) }.getOrNull() ?: return null
+        val profile = configJson.decodeFromString<NasProfile>(raw)
         val encrypted = prefs.getString(KEY_PROFILE_SECRET, null) ?: return profile
-        return profile.copy(password = runCatching { cipher.decryptSecret(profile.binding(), encrypted) }.getOrDefault(""))
+        val password = runCatching { cipher.decryptSecret(profile.binding(), encrypted) }.getOrNull()
+        return profile.copy(password = password.orEmpty(), locked = password == null)
     }
 
-    /** One commit, so an address change can never reach the connections without the profile or the reverse. */
-    fun saveConnections(connections: List<NasConnection>, changed: Set<String>, profile: NasProfile? = null) {
-        val editor = prefs.edit()
+    /**
+     * One commit, so an address change can never reach the connections without the profile or the reverse.
+     * [service] is already verified and sealed. No second journal or crash recovery window between files.
+     */
+    fun saveConnections(connections: List<NasConnection>, changed: Set<String>, profile: NasProfile? = null,
+                        service: Map<String, String?> = emptyMap()) {
+        val values = service.toMutableMap()
         // The list as it was before this version first touched it. It holds no passwords.
         val previous = prefs.getString(KEY_CONNECTIONS, null)
-        if (previous != null && !prefs.contains(KEY_BACKUP)) editor.putString(KEY_BACKUP, previous)
-        editor.putString(KEY_CONNECTIONS, configJson.encodeToString(connections))
+        if (previous != null && !prefs.contains(KEY_BACKUP)) values[KEY_BACKUP] = previous
+        values[KEY_CONNECTIONS] = configJson.encodeToString(connections)
         changed.forEach { id ->
             val connection = connections.firstOrNull { it.id == id }
-            if (connection != null && connection.rememberPassword && connection.password.isNotEmpty()) {
-                editor.putString(secret(id), cipher.encrypt(connection))
-            } else editor.remove(secret(id))
+            check(connection?.locked != true)
+            values[secret(id)] = connection?.takeIf { it.rememberPassword && it.password.isNotEmpty() }?.let { cipher.encrypt(it) }
         }
         if (profile != null) {
-            editor.putString(KEY_PROFILE, configJson.encodeToString(profile))
-            if (profile.passwordSaved && profile.password.isNotEmpty()) {
-                editor.putString(KEY_PROFILE_SECRET, cipher.encryptSecret(profile.binding(), profile.password))
-            } else editor.remove(KEY_PROFILE_SECRET)
+            values[KEY_PROFILE] = configJson.encodeToString(profile)
+            if (!profile.locked) {
+                values[KEY_PROFILE_SECRET] = if (profile.passwordSaved) {
+                    check(profile.password.isNotEmpty())
+                    cipher.encryptSecret(profile.binding(), profile.password)
+                } else null
+            }
         }
-        check(editor.commit())
+        // SharedPreferences updates its memory image even when commit returns false. Undo only our own keys.
+        fun write(entries: Map<String, String?>): Boolean {
+            val editor = prefs.edit()
+            entries.forEach { (key, value) -> editor.putString(key, value) }
+            return editor.commit()
+        }
+        val before = values.keys.associateWith { prefs.getString(it, null) }
+        if (!write(values)) {
+            write(before)
+            error("无法保存 NAS 配置")
+        }
     }
 
     // Store relative paths only, scoped to the server, account and base directory.

@@ -17,6 +17,10 @@ internal data class NasProfile(
     val linked: Set<String> = emptySet(),
     /** The subset that also uses the shared account. Editing one on its own removes it from here. */
     val shared: Set<String> = emptySet(),
+    /** See [NasConnection.locked]. */
+    @Transient val locked: Boolean = false,
+    /** Retain a custom port and HTTPS even when only file services are configured. */
+    val address: String = "",
 ) {
     override fun toString() = "NasProfile(linked=${linked.size})"
 }
@@ -46,8 +50,15 @@ internal fun adoptConnections(connections: List<NasConnection>, serviceHost: Str
 }
 
 /** Every linked connection follows, and keeps its history, offline copies, index, pins and archive target. */
-internal fun List<NasConnection>.moveLinked(profile: NasProfile, next: String): List<NasConnection> =
-    map { if (it.id in profile.linked && it.host != next) it.movedTo(next) else it }
+internal fun List<NasConnection>.moveLinked(profile: NasProfile, next: String): List<NasConnection> {
+    check(!profile.locked && none { it.id in profile.linked && it.locked })
+    return map { if (it.id in profile.linked && it.host != next) it.movedTo(next) else it }
+}
+
+internal fun NasConnection.usingAccount(profile: NasProfile): NasConnection {
+    check(!locked && !profile.locked)
+    return copy(username = profile.username, password = profile.password, passwordRequired = profile.password.isNotEmpty())
+}
 
 /** Ports and paths come from the NAS when it knows them, otherwise from the usual defaults. */
 internal fun defaultConnection(

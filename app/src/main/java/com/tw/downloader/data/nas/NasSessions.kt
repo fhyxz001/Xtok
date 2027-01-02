@@ -56,10 +56,12 @@ internal object OpenListAuth {
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .callTimeout(40, TimeUnit.SECONDS)
-        .proxySelector(LanDirectSelector())
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
+
+    /** One pool for all servers, with the rules of the server that is asked. */
+    private fun authHttp(conn: NasConnection) = authClient.newBuilder().protect(conn).build()
 
     // A login token belongs to the server that issued it, so a moved NAS has to sign in again.
     private fun cacheKey(conn: NasConnection): String =
@@ -83,7 +85,7 @@ internal object OpenListAuth {
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .header("User-Agent", "twAndroid/1.0")
             .build()
-        val fetched = authClient.newCall(request).execute().use { resp ->
+        val fetched = authHttp(conn).newCall(request).execute().use { resp ->
             if (resp.code == 401 || resp.code == 403) throw IOException("认证失败（${resp.code}）")
             if (!resp.isSuccessful) throw IOException("OpenList 登录失败（${resp.code}）")
             val body = resp.body?.string().orEmpty()
@@ -120,7 +122,7 @@ internal object OpenListAuth {
                 .header("User-Agent", "twAndroid/1.0")
                 .apply { if (!token.isNullOrBlank()) header("Authorization", token) }
                 .build()
-            authClient.newCall(request).execute().use { resp ->
+            authHttp(conn).newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string().orEmpty()
                 val root = runCatching {
@@ -149,7 +151,7 @@ internal object OpenListAuth {
     ): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
-        .proxySelector(LanDirectSelector())
+        .protect(conn)
         .followRedirects(followRedirects)
         .followSslRedirects(followRedirects)
         .addNetworkInterceptor { chain ->
@@ -189,6 +191,7 @@ internal object OpenListAuth {
         }
         val finalHttp = current.toHttpUrlOrNull()
         val headers = if (finalHttp != null && NasUrls.isSameOrigin(conn, finalHttp)) {
+            conn.requireSafeTransport()
             val auth = when (conn.protocol) {
                 NasProtocol.WEBDAV -> if (conn.username.isNotEmpty() || conn.password.isNotEmpty()) {
                     Credentials.basic(conn.username, conn.password)
@@ -211,7 +214,7 @@ class OpenListSession(private val conn: NasConnection) : NasSession {
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .callTimeout(60, TimeUnit.SECONDS)
-        .proxySelector(LanDirectSelector())
+        .protect(conn)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
@@ -294,7 +297,7 @@ class WebDavSession(private val conn: NasConnection) : NasSession {
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .callTimeout(60, TimeUnit.SECONDS)
-        .proxySelector(LanDirectSelector())
+        .protect(conn)
         .build()
 
     private fun authHeader(): String? {
@@ -491,7 +494,7 @@ class SmbHolder(private val conn: NasConnection) : Closeable {
         val newClient = SMBClient(openSmbConfig())
         var newConnection: Connection? = null
         try {
-            newConnection = newClient.connect(conn.host.trim(), conn.port)
+            newConnection = newClient.connect(homeHost(conn.host), conn.port)
             val rawUser = conn.username.trim()
             val auth = when {
                 rawUser.isEmpty() -> AuthenticationContext.anonymous()

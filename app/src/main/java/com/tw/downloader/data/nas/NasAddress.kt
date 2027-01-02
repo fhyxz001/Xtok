@@ -3,6 +3,7 @@ package com.tw.downloader.data.nas
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
+import java.net.InetAddress
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.SocketAddress
@@ -27,6 +28,32 @@ internal fun isLanHost(host: String): Boolean {
     val (a, b) = octets(name) ?: return false
     return a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && b in 16..31) || (a == 169 && b == 254)
 }
+
+/** Addresses that are not reachable from the internet. 100.64.0.0/10 is what home VPNs such as Tailscale hand out. */
+internal fun isHomeAddress(address: InetAddress?): Boolean {
+    if (address == null) return false
+    if (address.isSiteLocalAddress || address.isLinkLocalAddress || address.isLoopbackAddress) return true
+    val bytes = address.address
+    return if (bytes.size == 4) bytes[0].toInt() == 100 && (bytes[1].toInt() and 0xC0) == 0x40
+    else (bytes[0].toInt() and 0xFE) == 0xFC
+}
+
+private val homeSuffixes = listOf(".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa")
+
+/**
+ * Whether file services may be used here without TLS. Judged from the text alone, before anything is looked up;
+ * [HomeDns] and [cleartextGuard] check the real address again when the connection is made.
+ */
+internal fun allowsCleartext(host: String): Boolean {
+    val name = host.trim().trim('[', ']').lowercase()
+    octets(name)?.let { (a, b) -> return isLanHost(name) || (a == 100 && b in 64..127) }
+    if (':' in name) return runCatching { isHomeAddress(InetAddress.getByName(name)) }.getOrDefault(false)
+    return name.isNotEmpty() && ('.' !in name || homeSuffixes.any { name.endsWith(it) })
+}
+
+/** A credential belongs to one scheme, host and port. */
+internal fun HttpUrl.sameOrigin(other: HttpUrl?): Boolean =
+    other != null && scheme == other.scheme && host == other.host && port == other.port
 
 /** One field accepts an IP, an IP with a port, or a full address. Bare HTTP is limited to the LAN. */
 internal fun nasServiceAddress(input: String): HttpUrl? {

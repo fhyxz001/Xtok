@@ -34,7 +34,7 @@ internal fun SeekBarState.refusal(): String =
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 internal fun BindSeekBar(state: SeekBarState, player: ExoPlayer, load: PlaybackLoad?, active: Boolean,
-                         origin: PlaybackOrigin?, cached: Boolean) {
+                         origin: PlaybackOrigin?, cached: Boolean, privateMode: Boolean = false) {
     val context = LocalContext.current
     fun sync() {
         if (load == null || player.currentMediaItem?.mediaId != load.mediaId) {
@@ -69,12 +69,12 @@ internal fun BindSeekBar(state: SeekBarState, player: ExoPlayer, load: PlaybackL
         }
     }
     val scrubbing = state.scrubbing
-    LaunchedEffect(state, player, load, active, scrubbing, origin, cached) {
-        if (!active || !scrubbing) return@LaunchedEffect
+    LaunchedEffect(state, player, load, active, scrubbing, origin, cached, privateMode) {
+        if (!active || !scrubbing || privateMode) return@LaunchedEffect
         // The network may have changed since this item was opened. Check at the start of each drag.
         val unmetered = (origin == PlaybackOrigin.NAS_FILE || origin == PlaybackOrigin.NAS_COPY) &&
             context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == false
-        val frames = scrubFrames(origin, cached, unmetered)
+        val frames = scrubFrames(origin, cached, unmetered, privateMode)
         if (frames == ScrubFrames.NONE) return@LaunchedEffect
         // The keyframe after the wanted one may lie beyond what is stored, the one before it never does.
         val nearest = if (frames == ScrubFrames.CACHED) SeekParameters.PREVIOUS_SYNC else SeekParameters.CLOSEST_SYNC

@@ -2,7 +2,9 @@ package com.tw.downloader.data.repository
 
 import android.net.Uri
 import com.tw.downloader.TwApp
+import com.tw.downloader.data.download.NAS_ID
 import com.tw.downloader.data.download.XTOK_NAS_SOURCE
+import com.tw.downloader.data.download.nasVideoEntry
 import com.tw.downloader.data.model.*
 import com.tw.downloader.data.nas.*
 import com.tw.downloader.ui.theme.AppTheme
@@ -41,6 +43,16 @@ internal data class AppBackup(
         when {
             video.isNas -> video.copy(src = "", poster = "")
             video.isLocal -> video.copy(poster = "")
+            video.provider == XTOK_NAS_SOURCE -> {
+                val url = video.src.toHttpUrlOrNull()
+                val key = url?.let(::mediaKey)
+                val task = url?.let(::taskId)
+                when {
+                    key != null -> video.copy(id = NAS_ID + key, src = mediaAddress(key), poster = mediaAddress(key, cover = true))
+                    task != null -> video.copy(id = NAS_ID + task, src = taskAddress(task), poster = "")
+                    else -> video.copy(src = "", poster = "")
+                }
+            }
             else -> video.copy(poster = video.poster.takeIf { it.toHttpUrlOrNull() != null }.orEmpty())
         }
     }
@@ -73,15 +85,39 @@ internal data class AppBackup(
                 else -> {
                     val url = requireNotNull(video.src.toHttpUrlOrNull())
                     require(url.username.isEmpty() && url.password.isEmpty())
-                    val poster = video.poster.takeIf { it.isNotBlank() }?.let { requireNotNull(it.toHttpUrlOrNull()) }
                     if (video.provider == XTOK_NAS_SOURCE) {
-                        // Opened through the connected NAS by media key, never at the address in the file.
-                        if (!url.encodedPath.startsWith("/api/xtok/")) return@mapVideos null
-                    } else if (isLanHost(url.host) || poster != null && isLanHost(poster.host)) {
-                        // A shared backup must not make this phone call a router or another device at home.
-                        return@mapVideos null
+                        // Rebuild both video and cover strictly from the media key or task ID, never trusting URLs in the file.
+                        val key = mediaKey(url)
+                        val task = taskId(url)
+                        val safeTweet = video.tweetUrl.takeIf { it.toHttpUrlOrNull()?.isHttps == true }.orEmpty()
+                        val safeAuthor = video.authorUrl.takeIf { it.toHttpUrlOrNull()?.isHttps == true }.orEmpty()
+                        when {
+                            key != null -> nasVideoEntry(
+                                id = NAS_ID + key,
+                                src = mediaAddress(key),
+                                poster = mediaAddress(key, cover = true),
+                                videoId = video.urlCd.take(100),
+                                title = video.title,
+                                author = video.tweetAccount,
+                            ).copy(durationSec = video.durationSec, postedAt = video.postedAt, tweetUrl = safeTweet, authorUrl = safeAuthor)
+                            task != null -> nasVideoEntry(
+                                id = NAS_ID + task,
+                                src = taskAddress(task),
+                                poster = "",
+                                videoId = video.urlCd.ifBlank { task }.take(100),
+                                title = video.title,
+                                author = video.tweetAccount,
+                            ).copy(durationSec = video.durationSec, postedAt = video.postedAt, tweetUrl = safeTweet, authorUrl = safeAuthor)
+                            else -> return@mapVideos null
+                        }
+                    } else {
+                        val poster = video.poster.takeIf { it.isNotBlank() }?.let { requireNotNull(it.toHttpUrlOrNull()) }
+                        if (isLanHost(url.host) || poster != null && isLanHost(poster.host)) {
+                            // A shared backup must not make this phone call a router or another device at home.
+                            return@mapVideos null
+                        }
+                        video.copy(nasSourceKey = "", nasPath = "")
                     }
-                    video.copy(nasSourceKey = "", nasPath = "")
                 }
             }
         }

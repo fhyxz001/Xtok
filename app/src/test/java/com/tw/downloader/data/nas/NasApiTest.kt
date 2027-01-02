@@ -222,4 +222,17 @@ class NasApiTest {
         assertEquals("Home", found.single().name)
         assertEquals(253, steps.get())
     }
+
+    @Test fun publicHostsNeverProbeCleartextServices() = runBlocking {
+        val fake = FakeNas { 200 to "{}" }
+        var tcpCalled = false
+        val probe = NasProbe(fake.api, fake.http) { _, _, _ -> tcpCalled = true; true }
+        assertTrue(probe.webdav("nas.example.com", null) is ProbeOutcome.Missing)
+        assertTrue(probe.webdav("nas.example.com", NasServiceHint(port = 5005, tls = false)) is ProbeOutcome.Missing)
+        assertTrue(probe.openList("nas.example.com", null) is ProbeOutcome.Missing)
+        assertTrue(probe.openList("nas.example.com", NasServiceHint(port = 5244, tls = false)) is ProbeOutcome.Missing)
+        assertTrue(probe.smb("nas.example.com", null) is ProbeOutcome.Missing)
+        assertFalse(tcpCalled)
+        assertTrue(fake.requests.all { it.url.isHttps })
+    }
 }

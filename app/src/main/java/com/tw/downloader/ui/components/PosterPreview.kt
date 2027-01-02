@@ -34,7 +34,9 @@ import com.tw.downloader.TwApp
 import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.nas.*
 import com.tw.downloader.data.player.PlaybackLoad
+import com.tw.downloader.data.player.PlaybackOrigin
 import com.tw.downloader.data.player.VideoCacheManager
+import com.tw.downloader.data.player.playbackOrigin
 import com.tw.downloader.viewmodel.NasViewModel
 import com.tw.downloader.viewmodel.WaterfallViewModel
 import kotlinx.coroutines.*
@@ -81,11 +83,12 @@ private class Preview(val app: TwApp, val vm: WaterfallViewModel, val nas: NasVi
             }
             ensureActive()
             if (!current()) return@launch
-            remote = cached == null
+            val origin = playbackOrigin(cached ?: nas.current(video).src, nasEntry = video.isNas && cached == null)
+            remote = origin != PlaybackOrigin.PHONE
             if (remote && app.personal.previews == PreviewPolicy.WIFI && !wifi()) {
                 stop(); vm.showToast("动态预览仅在 Wi-Fi 下启用"); return@launch
             }
-            val source = if (remote && video.isNas) {
+            val source = if (cached == null && video.isNas) {
                 val conn = nas.connections.find { it.sourceKey() == video.nasSourceKey && !it.needsPassword }
                 if (conn == null) { stop(); vm.showToast("NAS 连接不可用"); return@launch }
                 NasPlayback.createDataSourceFactory(app, conn, true)

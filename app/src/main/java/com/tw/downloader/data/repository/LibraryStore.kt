@@ -9,6 +9,7 @@ import com.tw.downloader.data.local.SnapshotFile
 import com.tw.downloader.data.model.MediaItem
 import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.model.toVideoEntry
+import com.tw.downloader.data.model.withCurrentId
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -103,7 +104,8 @@ internal class LibraryStore(
 
     private suspend fun load() {
         if (loaded) return
-        state = file.read() ?: Library()
+        val raw = file.read() ?: Library()
+        state = raw.copy(albums = raw.albums.map { album -> album.copy(videos = album.videos.map { it.withCurrentId() }) })
         loaded = true
     }
 
@@ -205,7 +207,7 @@ internal class FeedIndex(context: Context) : SQLiteOpenHelper(
             buildList {
                 while (cursor.moveToNext()) {
                     ensureActive()
-                    runCatching { json.decodeFromString<VideoEntry>(cursor.getString(0)) }.getOrNull()?.let(::add)
+                    runCatching { json.decodeFromString<VideoEntry>(cursor.getString(0)) }.getOrNull()?.withCurrentId()?.let(::add)
                 }
             }
         }

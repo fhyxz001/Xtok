@@ -8,9 +8,12 @@ import com.tw.downloader.data.network.readResponse
 import com.tw.downloader.data.network.upgradeToTls
 import com.tw.downloader.utils.FormatUtils
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -37,7 +40,13 @@ class MediaRepository(context: Context) {
     private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true }
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val historyDb = HistoryDbHelper(appContext).also { it.migrateLegacyRecordsIfNeeded() }
+    val historyDb = HistoryDbHelper(appContext)
+    private val migrationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    init {
+        // Keep legacy JSON parsing and SQLite writes off the main thread on first access.
+        migrationScope.launch { historyDb.migrateLegacyRecordsIfNeeded() }
+    }
 
     private val sharedConnectionPool = ConnectionPool(12, 5, TimeUnit.MINUTES)
     private val sharedDispatcher = Dispatcher().apply {

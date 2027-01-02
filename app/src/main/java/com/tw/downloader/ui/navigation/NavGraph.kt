@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -486,7 +487,7 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                     }
                 }
 
-                composable(Routes.PLAYER) {
+                composable(Routes.PLAYER) { backStackEntry ->
                     val session = queue
                     if (session == null) {
                         // Process recreation cannot safely restore a network playlist from the route alone.
@@ -494,13 +495,16 @@ fun TwNavGraph(navController: NavHostController, currentRoute: String) {
                         return@composable
                     }
                     val latestSession by rememberUpdatedState(session)
-                    DisposableEffect(Unit) {
-                        onDispose {
-                            if (queue === latestSession) {
+                    // Only clear when this player entry is actually popped, not when navigating forward to NAS setup.
+                    DisposableEffect(backStackEntry) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_DESTROY && queue === latestSession) {
                                 queue = null
                                 discoveryCover = null
                             }
                         }
+                        backStackEntry.lifecycle.addObserver(observer)
+                        onDispose { backStackEntry.lifecycle.removeObserver(observer) }
                     }
                     val playerVideos = when (session) {
                         is PlaybackQueue.Discovery -> {

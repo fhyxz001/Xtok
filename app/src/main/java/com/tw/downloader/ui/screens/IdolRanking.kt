@@ -54,8 +54,8 @@ internal fun ColumnScope.IdolRanking(
                 (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= layout.totalItemsCount - 4
         }
     }
-    LaunchedEffect(nearEnd, board, items.size, session.idolLoading, session.idolNextCursor) {
-        if (nearEnd && !board.isRandom && items.isNotEmpty() && !session.idolLoading && session.idolNextCursor != null) {
+    LaunchedEffect(nearEnd, board, items.size, session.idolLoading, session.idolError, session.idolNextCursor) {
+        if (nearEnd && !board.isRandom && items.isNotEmpty() && !session.idolLoading && session.idolError.isBlank() && session.idolNextCursor != null) {
             session.loadIdols()
         }
     }

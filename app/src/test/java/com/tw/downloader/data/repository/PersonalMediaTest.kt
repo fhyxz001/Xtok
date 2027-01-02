@@ -76,4 +76,29 @@ class PersonalMediaTest {
         val unknown = safe.copy(likes = listOf(LikeRecord(item.copy(src = "https://other.invalid/path"), 0)))
         assertEquals(item, unknown.validated(listOf(conn)).likes.single().video)
     }
+
+    @Test fun backupRebuildsXtokNasVideoAndCoverFromMediaKey() {
+        val key = "0123456789abcdef01234567"
+        val forged = VideoEntry(
+            id = "forged-id",
+            src = "http://192.168.1.99:2617/api/xtok/library/$key",
+            poster = "http://evil.invalid/track.jpg",
+            urlCd = "file_$key",
+            title = "saved",
+            tweetAccount = "@alice",
+            tweetUrl = "http://insecure.invalid/post",
+            provider = "xtok-nas",
+        )
+        val safe = sample.copy(likes = listOf(LikeRecord(forged, 0))).portable()
+        val json = Json.encodeToString(safe)
+        assertFalse(json.contains("192.168.1.99"))
+        assertFalse(json.contains("evil.invalid"))
+        val restored = safe.validated(emptyList()).likes.single().video
+        assertEquals("xtok-nas:$key", restored.id)
+        assertEquals(mediaAddress(key), restored.src)
+        assertEquals(mediaAddress(key, cover = true), restored.poster)
+        assertEquals("file_$key", restored.urlCd)
+        assertEquals("alice", restored.tweetAccount)
+        assertEquals("", restored.tweetUrl)
+    }
 }

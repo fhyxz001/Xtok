@@ -352,6 +352,9 @@ internal object AppUpdater {
         }
         val currentCode = currentVersionCode(context)
 
+        if (release.apk.sizeBytes > MAX_APK_BYTES) {
+            throw IOException("安装包大小超过安全上限")
+        }
         val order = buildDownloadOrder(selection)
         val errors = mutableListOf<String>()
 
@@ -380,9 +383,10 @@ internal object AppUpdater {
                         throw IOException("返回非 APK 内容（$contentType）")
                     }
                     val body = resp.body ?: throw IOException("空响应")
-                    val expectedTotal = release.apk.sizeBytes.takeIf { it > 0L }
-                        ?: body.contentLength().takeIf { it > 0L }
-                        ?: -1L
+                    if (body.contentLength() > MAX_APK_BYTES) {
+                        throw IOException("安装包大小异常")
+                    }
+                    val maxAllowed = release.apk.sizeBytes.takeIf { it > 0L }?.coerceAtMost(MAX_APK_BYTES) ?: MAX_APK_BYTES
                     val input = body.byteStream()
                     val buffer = ByteArray(64 * 1024)
                     var downloaded = 0L
@@ -393,10 +397,13 @@ internal object AppUpdater {
                             if (read < 0) break
                             out.write(buffer, 0, read)
                             downloaded += read
-                            // A mirror must not be able to fill the phone before the size and signature checks run.
-                            if (downloaded > (release.apk.sizeBytes.takeIf { it > 0L } ?: MAX_APK_BYTES)) {
+                            // A mirror or tampered metadata must never exceed the hard APK size cap.
+                            if (downloaded > maxAllowed) {
                                 throw IOException("安装包大小异常")
                             }
+                            val expectedTotal = release.apk.sizeBytes.takeIf { it > 0L }
+                                ?: body.contentLength().takeIf { it > 0L }
+                                ?: -1L
                             if (expectedTotal > 0L) {
                                 val pct = ((downloaded * 99L) / expectedTotal).toInt().coerceIn(0, 99)
                                 if (pct != lastPercent) {

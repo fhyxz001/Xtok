@@ -108,6 +108,7 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
     var relayAllowed by mutableStateOf(prefs.getBoolean("relay", true))
         private set
     private var listing by mutableStateOf(NasTaskList())
+    private var loaded by mutableStateOf(false)
     val tasks: List<NasDownloadTask> get() = listing.tasks
     var loading by mutableStateOf(false)
         private set
@@ -129,7 +130,7 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
     val activeCount get() = maxOf(tasks.count { it.active }, listing.counts?.active ?: 0)
     val active get() = activeCount > 0
     /** A task that is no longer listed: removed from another device, or pushed out of the list after it ended. */
-    fun ended(id: String) = listing.complete && tasks.none { it.id == id }
+    fun ended(id: String) = loaded && listing.complete && tasks.none { it.id == id }
     val sources: Set<String> get() = capabilities.sources.ifEmpty { setOf(PEKTINO) }
     fun has(feature: String) = connected && feature in capabilities.features
     /** Before a NAS is connected every supported source is offered, which leads to the setup page. */
@@ -185,6 +186,7 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
             capabilities = caps
             links.clear()
             listing = NasTaskList()
+            loaded = false
             error = ""
             rejected = false
             generation++
@@ -279,6 +281,7 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
                 val result = api.tasks(endpoint())
                 if (version == generation) {
                     listing = result
+                    loaded = true
                     error = ""
                     rejected = false
                 }

@@ -173,6 +173,10 @@ class SeekBarStateTest {
         assertEquals(ScrubFrames.NONE, scrubFrames(relay, cached = true, unmetered = true))
         assertEquals(ScrubFrames.NONE, scrubFrames(online, cached = false, unmetered = true))
         assertEquals(ScrubFrames.CACHED, scrubFrames(online, cached = true, unmetered = true))
+        assertEquals(ScrubFrames.NONE, scrubFrames(phone, cached = true, unmetered = true, privateMode = true))
+        assertEquals(ScrubFrames.NONE, scrubFrames(file, cached = true, unmetered = true, privateMode = true))
+        assertEquals(ScrubFrames.NONE, scrubFrames(copy, cached = true, unmetered = true, privateMode = true))
+        assertEquals(ScrubFrames.NONE, scrubFrames(online, cached = true, unmetered = true, privateMode = true))
     }
 
     @Test fun readsOftenEnoughForShortClipsWithoutBusyLoopsForLongOnes() {

@@ -69,17 +69,28 @@ internal class NasArchive(private val context: Context) {
         active = true
         worker = scope.launch {
             val attempted = mutableSetOf<String>()
+            var activeConn: NasConnection? = null
+            var transfer: NasTransfer? = null
             try {
-                val conn = withContext(Dispatchers.IO) { NasStore(context).loadConnections().single {
-                    it.sourceKey() == destination.source && !it.needsPassword
-                } }
-                val transfer = NasTransfer(conn)
-                while (isActive) {
+                while (isActive && target == destination) {
                     val uri = pending.firstOrNull { it !in attempted } ?: break
                     attempted += uri
                     if (withContext(Dispatchers.IO) { deleted(Uri.parse(uri)) }) {
                         save(pending - uri)
                         continue
+                    }
+                    // Reload on every file so an IP change confirmed mid-batch takes effect immediately.
+                    val conn = withContext(Dispatchers.IO) {
+                        NasStore(context).loadConnections().singleOrNull {
+                            it.sourceKey() == destination.source && !it.needsPassword
+                        }
+                    } ?: run {
+                        message = "归档连接不可用，请检查保存的密码"
+                        return@launch
+                    }
+                    if (transfer == null || activeConn != conn) {
+                        activeConn = conn
+                        transfer = NasTransfer(conn)
                     }
                     try {
                         withContext(Dispatchers.IO) { transfer.upload(context, Uri.parse(uri), destination.directory) }
@@ -88,7 +99,9 @@ internal class NasArchive(private val context: Context) {
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { /* Keep this URI for explicit retry. */ }
                 }
-                message = if (pending.isEmpty()) "自动归档完成" else "归档失败：请检查同名文件、空间或连接"
+                if (target == destination) {
+                    message = if (pending.isEmpty()) "自动归档完成" else "归档失败：请检查同名文件、空间或连接"
+                }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { message = "归档连接不可用，请检查保存的密码" }
             finally { if (isActive) active = false }

@@ -21,10 +21,12 @@ internal fun playbackOrigin(address: String, nasEntry: Boolean = false): Playbac
  * Preview frames are free from the phone, and from the NAS on a network without a data cap. Anything else may
  * only show what has been stored on the way: an uncached source would fetch the same part again.
  */
-internal fun scrubFrames(origin: PlaybackOrigin?, cached: Boolean, unmetered: Boolean): ScrubFrames = when (origin) {
-    null, PlaybackOrigin.NAS_RELAY -> ScrubFrames.NONE
-    PlaybackOrigin.PHONE -> ScrubFrames.ANY
-    PlaybackOrigin.NAS_FILE, PlaybackOrigin.NAS_COPY ->
+internal fun scrubFrames(origin: PlaybackOrigin?, cached: Boolean, unmetered: Boolean, privateMode: Boolean = false): ScrubFrames = when {
+    privateMode -> ScrubFrames.NONE
+    origin == null || origin == PlaybackOrigin.NAS_RELAY -> ScrubFrames.NONE
+    origin == PlaybackOrigin.PHONE -> ScrubFrames.ANY
+    origin == PlaybackOrigin.NAS_FILE || origin == PlaybackOrigin.NAS_COPY ->
         if (unmetered) ScrubFrames.ANY else if (cached) ScrubFrames.CACHED else ScrubFrames.NONE
-    PlaybackOrigin.ONLINE -> if (cached) ScrubFrames.CACHED else ScrubFrames.NONE
+    origin == PlaybackOrigin.ONLINE -> if (cached) ScrubFrames.CACHED else ScrubFrames.NONE
+    else -> ScrubFrames.NONE
 }

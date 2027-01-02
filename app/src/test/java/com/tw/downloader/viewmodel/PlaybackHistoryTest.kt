@@ -58,4 +58,35 @@ class PlaybackHistoryTest {
         assertEquals(listOf(nas, sibling), library.sameSourceAs(nas))
         assertEquals(listOf(clip), library.sameSourceAs(clip))
     }
+
+    @Test fun syncedProgressTracksAliasesCapsSeenAndClearsOnRemove() {
+        val key = "0123456789abcdef01234567"
+        val history = PlaybackHistory()
+        repeat(5005) { i ->
+            history.applySynced(
+                PlaybackHistory.Record(clip.copy(id = "v$i", urlCd = "cd$i"), 10_000L, 60_000L),
+                time = 10_000L + i,
+                finished = true,
+            )
+        }
+        assertTrue(history.hiddenIds(com.tw.downloader.data.model.SeenFilter.WATCHED, com.tw.downloader.data.model.SeenPeriod.ALWAYS).size <= 5000)
+        val nasEntry = VideoEntry(id = "xtok-nas:$key", src = "http://nas.invalid/api/xtok/library/$key", urlCd = "file_$key", provider = "xtok-nas")
+        history.applySynced(PlaybackHistory.Record(nasEntry, 20_000L, 60_000L), time = 999_999L, finished = true)
+        assertEquals(999_999L, history.watchedAt(nasEntry))
+        assertTrue("file_$key" in history.hiddenIds(com.tw.downloader.data.model.SeenFilter.FINISHED, com.tw.downloader.data.model.SeenPeriod.ALWAYS))
+        history.removeSynced("file_$key")
+        assertNull(history.find(nasEntry))
+        assertEquals(0L, history.watchedAt(nasEntry))
+        assertFalse("file_$key" in history.hiddenIds(com.tw.downloader.data.model.SeenFilter.FINISHED, com.tw.downloader.data.model.SeenPeriod.ALWAYS))
+    }
+
+    @Test fun restoreMigratesLegacyInvalidIdsWhileKeepingLikeKey() {
+        val legacy = VideoEntry(id = "海边 clip", src = "https://www.pektino.com/files/a.mp4")
+        val history = PlaybackHistory()
+        history.restore(PlaybackHistory.Snapshot(records = listOf(PlaybackHistory.Record(legacy, 5_000L, 60_000L))))
+        val restored = history.records.single().video
+        assertEquals(legacy.likeKey, restored.likeKey)
+        assertTrue(com.tw.downloader.data.model.videoIdPattern.matches(restored.id))
+        assertEquals("海边 clip", restored.urlCd)
+    }
 }

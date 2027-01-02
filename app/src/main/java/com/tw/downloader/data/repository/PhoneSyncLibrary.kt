@@ -25,8 +25,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private val handlePattern = Regex("[a-z0-9_]{1,30}")
 
-internal fun progressData(record: PlaybackHistory.Record): JsonObject? = record.video.nasVideo()?.let { video ->
-    videoData(video, mapOf(
+internal fun progressData(record: PlaybackHistory.Record): JsonObject? = record.video.sharedData()?.let { base ->
+    JsonObject(base + mapOf(
         "position_ms" to JsonPrimitive(record.positionMs),
         "duration_ms" to JsonPrimitive(record.durationMs),
         "finished" to JsonPrimitive(record.progress >= .9f),
@@ -63,8 +63,9 @@ internal class PhoneSyncLibrary(private val app: TwApp) : SyncLibrary {
         SyncKind.LATER -> app.library.current()[LATER]?.videos.orEmpty().mapNotNull { change(kind, it, now) }
         SyncKind.PROGRESS -> app.playbackStore.history.takeIf { it.persistent }?.let { history ->
             history.records.mapNotNull { record ->
+                val id = record.video.sharedId() ?: return@mapNotNull null
                 val time = history.watchedAt(record.video) / 1000
-                progressData(record)?.takeIf { time > 0 }?.let { SyncChange(kind.code, record.video.id, time.coerceAtMost(now), data = it) }
+                progressData(record)?.takeIf { time > 0 }?.let { SyncChange(kind.code, id, time.coerceAtMost(now), data = it) }
             }
         }.orEmpty()
         SyncKind.AUTHOR -> withContext(Dispatchers.IO) { app.repo.historyDb.listAuthors() }.let { (follows, blocks) ->

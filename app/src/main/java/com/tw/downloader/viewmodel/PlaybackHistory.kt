@@ -1,5 +1,6 @@
 package com.tw.downloader.viewmodel
 
+import com.tw.downloader.data.download.XTOK_NAS_SOURCE
 import com.tw.downloader.data.model.ResumePolicy
 
 import androidx.compose.runtime.getValue
@@ -8,6 +9,7 @@ import androidx.compose.runtime.setValue
 import com.tw.downloader.data.model.SeenFilter
 import com.tw.downloader.data.model.SeenPeriod
 import com.tw.downloader.data.model.VideoEntry
+import com.tw.downloader.data.model.withCurrentId
 import kotlinx.serialization.Serializable
 
 /** The visible recents list is deliberately much smaller than the feed's timestamp-only index. */
@@ -46,7 +48,8 @@ internal class PlaybackHistory(
     fun restore(snapshot: Snapshot) {
         if (cleared || !persistent) return
         val hasChanges = records.isNotEmpty()
-        records = (records + snapshot.records).distinctBy { it.video.likeKey }.take(50)
+        records = (records + snapshot.records.map { it.copy(video = it.video.withCurrentId()) })
+            .distinctBy { it.video.likeKey }.take(50)
         seen = snapshot.seen + seen
         if (hasChanges) persist()
     }
@@ -77,20 +80,29 @@ internal class PlaybackHistory(
         }.keys
     }
 
+    private fun seenKeys(video: VideoEntry): List<String> =
+        listOf(video.id, video.urlCd).filter { it.isNotBlank() }.distinct()
+
+    private fun markSeen(video: VideoEntry, time: Long, finished: Boolean, keepNewer: Boolean = false) {
+        val keys = seenKeys(video)
+        if (keys.isEmpty()) return
+        val updated = LinkedHashMap(seen)
+        for (key in keys) {
+            val previous = updated.remove(key)
+            val watched = if (keepNewer) maxOf(time, previous?.watchedAt ?: 0L) else time
+            val done = if (finished) (if (keepNewer) maxOf(time, previous?.finishedAt ?: 0L) else time) else previous?.finishedAt ?: 0L
+            updated[key] = Seen(watched, done)
+        }
+        while (updated.size > 5000) updated.remove(updated.keys.first())
+        seen = updated
+    }
+
     fun rememberPosition(video: VideoEntry, positionMs: Long, durationMs: Long, playedMs: Long = positionMs) {
         if (incognito || playedMs < 2_000) return
         val record = Record(video, positionMs.coerceAtLeast(0), durationMs)
         records = listOf(record) + records.filterNot { it.video.likeKey == video.likeKey }.take(49)
         if (!video.isNas && (!video.isLocal || video.hasDownloadRecord)) {
-            val time = now()
-            val keys = listOf(video.id, video.urlCd).filter { it.isNotBlank() }.distinct()
-            val updated = LinkedHashMap(seen)
-            for (key in keys) {
-                val previous = updated.remove(key)
-                updated[key] = Seen(time, if (record.progress >= .9f) time else previous?.finishedAt ?: 0L)
-            }
-            while (updated.size > 5000) updated.remove(updated.keys.first())
-            seen = updated
+            markSeen(video, now(), record.progress >= .9f)
         }
         persist()
     }
@@ -108,7 +120,7 @@ internal class PlaybackHistory(
 
     // ── Sync with other devices ──
 
-    fun watchedAt(video: VideoEntry): Long = seen[video.id]?.watchedAt ?: 0L
+    fun watchedAt(video: VideoEntry): Long = seenKeys(video).maxOfOrNull { seen[it]?.watchedAt ?: 0L } ?: 0L
 
     /** The caller already checked that this is newer than what was watched here. Local files keep their places. */
     fun applySynced(record: Record, time: Long, finished: Boolean) {
@@ -117,14 +129,18 @@ internal class PlaybackHistory(
         val older = rest.indexOfFirst { watchedAt(it.video) in 1L until time }
         val index = if (older < 0) rest.size else older
         records = (rest.take(index) + record + rest.drop(index)).take(50)
-        val previous = seen[record.video.id]
-        seen = seen + (record.video.id to Seen(maxOf(time, previous?.watchedAt ?: 0L),
-            if (finished) time else previous?.finishedAt ?: 0L))
+        markSeen(record.video, time, finished, keepNewer = true)
         persist()
     }
 
     fun removeSynced(videoId: String) {
-        records = records.filterNot { it.video.id == videoId && !it.video.isLocal && !it.video.isNas }
+        val removed = records.filter {
+            !it.video.isLocal && !it.video.isNas &&
+                (it.video.id == videoId || (it.video.provider == XTOK_NAS_SOURCE && it.video.urlCd == videoId))
+        }
+        val removedKeys = removed.flatMapTo(mutableSetOf()) { seenKeys(it.video) }.apply { add(videoId) }
+        records = records - removed.toSet()
+        seen = seen - removedKeys
         persist()
     }
 

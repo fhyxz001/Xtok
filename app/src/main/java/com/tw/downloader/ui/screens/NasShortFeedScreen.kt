@@ -197,11 +197,13 @@ internal fun NasShortFeedScreen(
     var paused by remember(settledPage) { mutableStateOf(false) }
     val video = (activeItem as? NasFeedItem.Video)?.entry
     var retryToken by remember(settledPage, video) { mutableIntStateOf(0) }
+    var skipOffline by remember(settledPage, video) { mutableStateOf(false) }
     val attempt = retryToken
     var opened by remember { mutableStateOf(false) }
     val load = remember(exoPlayer, settledPage, video, attempt) {
         video?.let { PlaybackLoad(if (!opened) initialCommittedAt ?: SystemClock.elapsedRealtime() else SystemClock.elapsedRealtime()) }
     }
+    var usedOffline by remember(load) { mutableStateOf(false) }
     SideEffect { opened = true }
     val latestLoad by rememberUpdatedState(load)
     var origin by remember(load) { mutableStateOf<PlaybackOrigin?>(null) }
@@ -213,7 +215,7 @@ internal fun NasShortFeedScreen(
     val scrubbing = seek.scrubbing
     val transform = remember(settledPage, video) { VideoTransform() }
     var boosting by remember(settledPage) { mutableStateOf(false) }
-    val streak = remember { TapStreak(SystemClock::elapsedRealtime) }
+    val streak = remember(settledPage, video) { TapStreak(SystemClock::elapsedRealtime) }
     val view = LocalView.current
     val wait = rememberPlaybackWait(load, visible && !paused && routeActive && !scrubbing)
     fun current() = latestRouteActive && latestLoad === load && pagerState.settledPage == settledPage && retryToken == attempt
@@ -228,7 +230,9 @@ internal fun NasShortFeedScreen(
 
             override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
                 if (!current() || !load.matches(eventTime)) return
-                load.error = when (error.errorCode) {
+                load.error = if (usedOffline) {
+                    "离线副本无法播放，点重试改用在线播放"
+                } else when (error.errorCode) {
                     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连接失败，请检查地址与网络"
                     PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "无权访问或链接失效（${error.errorCode}）"
@@ -245,8 +249,8 @@ internal fun NasShortFeedScreen(
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                // The system paused playback. Show it, so that one tap resumes instead of pausing once more.
-                if (current() && !playWhenReady && reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) paused = true
+                // The system paused playback while visible. Show it, so that one tap resumes instead of pausing once more.
+                if (current() && visible && !playWhenReady && reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) paused = true
             }
         }
         exoPlayer.addAnalyticsListener(analytics)
@@ -257,6 +261,10 @@ internal fun NasShortFeedScreen(
         }
     }
 
+    val prepared = load?.preparedAt != null
+    val resumeOnStart by rememberUpdatedState {
+        prepared && routeActive && !paused && errorMsg.isEmpty() && !scrubbing
+    }
     DisposableEffect(lifecycle, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -267,6 +275,9 @@ internal fun NasShortFeedScreen(
                 }
                 Lifecycle.Event.ON_START -> {
                     visible = true
+                    val resume = resumeOnStart()
+                    if (resume) exoPlayer.holdFocus(!prefs.muted)
+                    exoPlayer.playWhenReady = resume
                 }
                 else -> Unit
             }
@@ -281,9 +292,11 @@ internal fun NasShortFeedScreen(
         exoPlayer.clearMediaItems()
         if (video == null || load == null) return@LaunchedEffect
         try {
-            val url = resolveNasMediaUrl(connection, video, offlineUri)
+            val offline = if (skipOffline) null else offlineUri(video)
+            val url = offline ?: resolveNasMediaUrl(connection, video, { null })
             ensureActive()
             if (!current()) return@LaunchedEffect
+            usedOffline = offline != null
             load.resolvedAt = SystemClock.elapsedRealtime()
             origin = playbackOrigin(url, nasEntry = true)
             if (!privateMode) load.source = if (url.startsWith("content:") || url.startsWith("file:") || url.startsWith('/'))
@@ -298,7 +311,6 @@ internal fun NasShortFeedScreen(
         }
     }
 
-    val prepared = load?.preparedAt != null
     val running = prepared && routeActive && visible && !paused && errorMsg.isEmpty()
     HoldAudioFocus(exoPlayer, prefs.muted, visible && routeActive && video != null, running && !scrubbing)
     LaunchedEffect(exoPlayer, load, running, scrubbing) { exoPlayer.playWhenReady = running && !scrubbing }
@@ -313,7 +325,7 @@ internal fun NasShortFeedScreen(
         view.keepScreenOn = awake
         onDispose { view.keepScreenOn = previous }
     }
-    BindSeekBar(seek, exoPlayer, load, active = visible && routeActive, origin = origin, cached = !privateMode)
+    BindSeekBar(seek, exoPlayer, load, active = visible && routeActive, origin = origin, cached = !privateMode, privateMode = privateMode)
     val land by rememberUpdatedState { position: Long -> exoPlayer.landAt(position) }
 
     Box(Modifier.fillMaxSize().background(PlayerBg)) {
@@ -344,7 +356,12 @@ internal fun NasShortFeedScreen(
                         wait = if (isSettled) wait else PlaybackWait.NONE,
                         errorMsg = if (isSettled) errorMsg else "",
                         onTogglePause = { if (isSettled) paused = !paused },
-                        onRetry = { if (isSettled) retryToken++ },
+                        onRetry = {
+                            if (isSettled) {
+                                if (usedOffline) skipOffline = true
+                                retryToken++
+                            }
+                        },
                         onDoubleTap = { point ->
                             if (likeTarget != null && likes != null) {
                                 likes.setLiked(likeTarget, true)
@@ -359,6 +376,7 @@ internal fun NasShortFeedScreen(
                     connKey = connKey,
                     imageLoader = imageLoader,
                     album = item,
+                    privateMode = privateMode,
                     offlineUri = offlineUri,
                 )
             }
@@ -422,7 +440,7 @@ private fun NasShortVideoPage(
                 .fillMaxSize()
                 .then(if (seek == null) Modifier else Modifier.playerGestures(errorMsg.isEmpty(), null, seek, prefs, transform,
                     pageOnly = true, boosting = { fast }, onSeek = onSeek))
-                .pointerInput(entry.path, errorMsg) {
+                .pointerInput(entry.path, errorMsg, streak) {
                     if (errorMsg.isNotEmpty()) return@pointerInput
                     detectTapGestures(
                         onPress = { point ->
@@ -507,6 +525,7 @@ private fun NasImageAlbumPage(
     connKey: String,
     imageLoader: ImageLoader,
     album: NasFeedItem.ImageAlbum,
+    privateMode: Boolean,
     offlineUri: suspend (NasEntry) -> String?,
 ) {
     val context = LocalContext.current
@@ -549,10 +568,16 @@ private fun NasImageAlbumPage(
             } else if (resolvedUrl.isEmpty()) {
                 Box(Modifier.fillMaxSize().skeleton().background(SurfaceVariant))
             } else {
-                val request = remember(resolvedUrl) {
+                val request = remember(resolvedUrl, tries) {
                     ImageRequest.Builder(context)
                         .data(resolvedUrl)
                         .crossfade(true)
+                        .apply {
+                            if (tries > 0) {
+                                memoryCachePolicy(CachePolicy.DISABLED)
+                                diskCachePolicy(if (privateMode) CachePolicy.DISABLED else CachePolicy.WRITE_ONLY)
+                            }
+                        }
                         .build()
                 }
                 Box(Modifier.fillMaxSize().background(SurfaceVariant), contentAlignment = Alignment.Center) {
@@ -561,6 +586,8 @@ private fun NasImageAlbumPage(
                         imageLoader = imageLoader,
                         contentDescription = entry.name,
                         contentScale = ContentScale.Fit,
+                        onSuccess = { failed = false },
+                        onError = { failed = true },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

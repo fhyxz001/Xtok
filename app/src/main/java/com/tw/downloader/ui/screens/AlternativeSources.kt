@@ -249,14 +249,15 @@ private fun ColumnScope.ClipRanking(
                 (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= layout.totalItemsCount - 5
         }
     }
-    LaunchedEffect(nearEnd, board, sort, clipRows.size, session.loading, page?.nextOffset) {
-        if (nearEnd && clipRows.isNotEmpty() && !session.loading && page?.nextOffset != null) {
+    LaunchedEffect(nearEnd, board, sort, clipRows.size, session.loading, session.error, page?.nextOffset) {
+        if (nearEnd && clipRows.isNotEmpty() && !session.loading && session.error.isBlank() && page?.nextOffset != null) {
             session.loadClips()
         }
     }
 
     var menu by remember(board, sort) { mutableStateOf<RankedClip?>(null) }
-    SheetHost(menu) { clip ->
+    SheetHost(menu) { staleClip ->
+        val clip = session.clips?.items?.firstOrNull { it.id == staleClip.id && it.clipId == staleClip.clipId } ?: staleClip
         val media = vm.withHistory(clip.toMediaItem())
         val video = media.toVideoEntry()
         ActionSheet(media.title, { menu = null }) {
@@ -423,8 +424,8 @@ private fun ColumnScope.SimpleMediaFeed(
                 (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= layout.totalItemsCount - 5
         }
     }
-    LaunchedEffect(nearEnd, selectedTab, mediaRows.size, loading, hasMore) {
-        if (nearEnd && mediaRows.isNotEmpty() && !loading && hasMore) {
+    LaunchedEffect(nearEnd, selectedTab, mediaRows.size, loading, error, hasMore) {
+        if (nearEnd && mediaRows.isNotEmpty() && !loading && error.isBlank() && hasMore) {
             onLoad(false)
         }
     }

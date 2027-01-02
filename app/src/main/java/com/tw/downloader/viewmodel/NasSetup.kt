@@ -13,6 +13,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 
@@ -38,12 +40,16 @@ internal data class MoveRequest(val from: String, val to: HttpUrl, val host: Str
 internal class NasSetup(private val app: TwApp, private val scope: CoroutineScope, private val nas: NasViewModel) {
     private val client = app.nasDownloads
     private val probe = NasProbe()
+    private val opMutex = Mutex()
+    private var opSeq = 0L
     private var work: Job? = null
     private var scan: Job? = null
 
     var target by mutableStateOf<HttpUrl?>(null)
         private set
     var steps by mutableStateOf(emptyMap<NasServiceKind, ServiceStep>())
+        private set
+    var pendingRecheck by mutableStateOf(emptySet<NasServiceKind>())
         private set
     var checking by mutableStateOf(false)
         private set
@@ -120,22 +126,31 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
     private fun inspect(url: HttpUrl, passive: Boolean = false) {
         stopSearch()
         work?.cancel()
+        val token = ++opSeq
+        pendingRecheck = emptySet()
         target = url
         message = ""
         pairError = ""
         move = null
         work = scope.launch {
-            look(url, NasServiceKind.entries)
-            settle(url, passive)
+            opMutex.withLock {
+                if (token != opSeq) return@withLock
+                inspectLocked(url, passive, token)
+            }
         }
+    }
+
+    private suspend fun inspectLocked(url: HttpUrl, passive: Boolean, token: Long) {
+        look(url, NasServiceKind.entries, token)
+        if (token == opSeq) settle(url, passive)
     }
 
     private fun known(url: HttpUrl) = url.host.equals(profile.host, ignoreCase = true)
     private fun hints(url: HttpUrl): NasServices? = client.capabilities.services.takeIf {
-        client.connected && nasServiceAddress(client.address)?.host == url.host
+        client.connected && nasServiceAddress(client.address)?.host.equals(url.host, ignoreCase = true)
     }
 
-    private suspend fun look(url: HttpUrl, kinds: List<NasServiceKind>) {
+    private suspend fun look(url: HttpUrl, kinds: List<NasServiceKind>, token: Long = opSeq) {
         checking = true
         steps = steps + kinds.associateWith { ServiceStep(StepState.CHECKING, "正在查找…") }
         val services = hints(url)
@@ -145,12 +160,13 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
                     launch {
                         // A short stagger lets the rows settle one after another instead of flickering together.
                         delay(120L * index)
-                        set(kind, when (kind) {
+                        val step = when (kind) {
                             NasServiceKind.DOWNLOAD -> download(url, probe.download(url))
-                            NasServiceKind.WEBDAV -> file(kind, probe.webdav(url.host, services?.webdav))
+                            NasServiceKind.WEBDAV -> file(kind, probe.webdav(url.host, services?.webdav, preferTls = url.isHttps))
                             NasServiceKind.SMB -> file(kind, probe.smb(url.host, services?.smb))
-                            NasServiceKind.OPENLIST -> file(kind, probe.openList(url.host, services?.openlist))
-                        })
+                            NasServiceKind.OPENLIST -> file(kind, probe.openList(url.host, services?.openlist, preferTls = url.isHttps))
+                        }
+                        if (token == opSeq) set(kind, step)
                     }
                 }
             }
@@ -184,7 +200,7 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
             return
         }
         val current = nasServiceAddress(client.address)
-        val service = current != null && current.host == profile.host && !current.sameOrigin(url)
+        val service = current != null && current.host.equals(profile.host, ignoreCase = true) && !current.sameOrigin(url)
         if (service || (!known(url) && profile.linked.isNotEmpty())) {
             val from = (if (service) current else nasServiceAddress(profile.address))?.fullAddress() ?: profile.host
             val request = MoveRequest(from, url, profile.host, service, client.connectionVersion, emptyList())
@@ -207,35 +223,41 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
     // ── Moving to another address ──
 
     fun cancelMove() {
+        work?.cancel()
+        opSeq++
         move = null
         target = null
         steps = emptyMap()
+        pendingRecheck = emptySet()
     }
 
     /** The user confirmed it is the same device, so everything follows and nothing has to be entered again. */
     fun confirmMove() {
         val request = move ?: return
         move = null
+        val token = ++opSeq
         work = scope.launch {
-            if (request.version != client.connectionVersion || target != request.to) return@launch
-            val service = if (!request.service) null else try {
-                client.prepareMove(request.to)
-            } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                message = nasFailure(e) + "。原配置未更改，请重新配对或重试"
-                val need = if (this@NasSetup[NasServiceKind.DOWNLOAD].need == StepNeed.KEY) StepNeed.KEY else StepNeed.PAIR
-                set(NasServiceKind.DOWNLOAD, ServiceStep(StepState.ACTION, "请重新连接下载服务", need, request.to.port, request.to.isHttps))
-                return@launch
+            opMutex.withLock {
+                if (token != opSeq || request.version != client.connectionVersion || target != request.to) return@withLock
+                val service = if (!request.service) null else try {
+                    client.prepareMove(request.to)
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    message = nasFailure(e) + "。原配置未更改，请重新配对或重试"
+                    val need = if (this@NasSetup[NasServiceKind.DOWNLOAD].need == StepNeed.KEY) StepNeed.KEY else StepNeed.PAIR
+                    set(NasServiceKind.DOWNLOAD, ServiceStep(StepState.ACTION, "请重新连接下载服务", need, request.to.port, request.to.isHttps))
+                    return@withLock
+                }
+                try {
+                    nas.moveTo(request, service)
+                } catch (e: CancellationException) { throw e } catch (_: Exception) {
+                    message = "无法保存新地址，请解锁手机后重试。原来的配置没有改变"
+                    return@withLock
+                }
+                if (request.service) set(NasServiceKind.DOWNLOAD, ready())
+                app.nasMedia.resume()
+                // Only linked services were shown in the confirmation dialog.
+                signInAll(passive = true, token = token)
             }
-            try {
-                nas.moveTo(request, service)
-            } catch (e: CancellationException) { throw e } catch (_: Exception) {
-                message = "无法保存新地址，请解锁手机后重试。原来的配置没有改变"
-                return@launch
-            }
-            if (request.service) set(NasServiceKind.DOWNLOAD, ready())
-            app.nasMedia.resume()
-            // Only linked services were shown in the confirmation dialog.
-            signInAll(passive = true)
         }
     }
 
@@ -243,14 +265,18 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
     fun useAsNewNas() {
         val request = move ?: return
         move = null
+        val token = ++opSeq
         work = scope.launch {
-            try {
-                nas.moveTo(request, if (request.service) client.prepareDisconnect() else null, newDevice = true)
-            } catch (e: CancellationException) { throw e } catch (_: Exception) {
-                message = "无法保存新地址，请解锁手机后重试"
-                return@launch
+            opMutex.withLock {
+                if (token != opSeq) return@withLock
+                try {
+                    nas.moveTo(request, if (request.service) client.prepareDisconnect() else null, newDevice = true)
+                } catch (e: CancellationException) { throw e } catch (_: Exception) {
+                    message = "无法保存新地址，请解锁手机后重试"
+                    return@withLock
+                }
+                signInAll(token = token)
             }
-            signInAll()
         }
     }
 
@@ -259,56 +285,71 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
     /** [link]: the user confirmed the address shown after opening a pairing link. */
     fun pair(code: String, link: PairLink? = null) {
         val url = link?.address ?: address ?: return
-        if (pairing) return
+        if (pairing || (link == null && (checking || signingIn))) return
         if (!isPairCode(code)) { pairError = "配对码是 6 位数字"; return }
-        pairing = true
-        pairError = ""
         if (link != null) {
+            stopSearch()
             work?.cancel()
+            pendingRecheck = emptySet()
             move = null
             message = ""
             target = url
             steps = mapOf(NasServiceKind.DOWNLOAD to ServiceStep(StepState.CHECKING, "正在配对…"))
         }
-        scope.launch {
-            try {
-                client.pair(url, code)
-                connected(url, rediscover = link != null)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                pairError = nasFailure(e)
-                if (link != null) set(NasServiceKind.DOWNLOAD,
-                    ServiceStep(StepState.ACTION, "输入网页后台的配对码", StepNeed.PAIR, url.port, url.isHttps))
-            } finally {
-                pairing = false
+        val token = ++opSeq
+        pairing = true
+        pairError = ""
+        work = scope.launch {
+            opMutex.withLock {
+                if (token != opSeq) return@withLock
+                try {
+                    client.pair(url, code)
+                    if (token == opSeq) connectedLocked(url, rediscover = link != null, token = token)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (token == opSeq) {
+                        pairError = nasFailure(e)
+                        if (link != null) set(NasServiceKind.DOWNLOAD,
+                            ServiceStep(StepState.ACTION, "输入网页后台的配对码", StepNeed.PAIR, url.port, url.isHttps))
+                    }
+                } finally {
+                    pairing = false
+                }
             }
         }
     }
 
     fun connectWithKey(key: String) {
         val url = address ?: return
-        if (pairing) return
+        if (pairing || checking || signingIn) return
+        val token = ++opSeq
         pairing = true
         pairError = ""
-        scope.launch {
-            try {
-                client.connectWithKey(url, key)
-                connected(url, rediscover = false)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                pairError = nasFailure(e)
-            } finally {
-                pairing = false
+        work = scope.launch {
+            opMutex.withLock {
+                if (token != opSeq) return@withLock
+                try {
+                    client.connectWithKey(url, key)
+                    if (token == opSeq) connectedLocked(url, rediscover = false, token = token)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (token == opSeq) pairError = nasFailure(e)
+                } finally {
+                    pairing = false
+                }
             }
         }
     }
 
-    private fun connected(url: HttpUrl, rediscover: Boolean) {
+    private suspend fun connectedLocked(url: HttpUrl, rediscover: Boolean, token: Long) {
         app.nasMedia.resume()
         set(NasServiceKind.DOWNLOAD, ready())
-        if (rediscover || !known(url) || profile.address != url.toString()) return inspect(url)
+        if (rediscover || !known(url) || profile.address != url.toString()) {
+            inspectLocked(url, passive = false, token = token)
+            return
+        }
         // The NAS may now name its real ports and shares. Look again at those, and at any search this interrupts.
         if (client.capabilities.services == null || !known(url)) return
         val retry = listOf(NasServiceKind.WEBDAV, NasServiceKind.SMB, NasServiceKind.OPENLIST).filter { kind ->
@@ -316,17 +357,22 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
             state == StepState.CHECKING || (state != StepState.READY && hint(kind) != null)
         }
         if (retry.isEmpty()) return
-        work?.cancel()
-        work = scope.launch { look(url, retry); signInAll() }
+        look(url, retry, token)
+        if (token == opSeq) signInAll(token = token)
     }
 
     fun disconnectService() {
-        scope.launch {
-            try {
-                client.disconnect()
-                set(NasServiceKind.DOWNLOAD, ServiceStep())
-            } catch (e: CancellationException) { throw e } catch (_: Exception) {
-                message = "无法保存断开状态，请重试"
+        work?.cancel()
+        val token = ++opSeq
+        work = scope.launch {
+            opMutex.withLock {
+                if (token != opSeq) return@withLock
+                try {
+                    client.disconnect()
+                    set(NasServiceKind.DOWNLOAD, ServiceStep())
+                } catch (e: CancellationException) { throw e } catch (_: Exception) {
+                    message = "无法保存断开状态，请重试"
+                }
             }
         }
     }
@@ -335,33 +381,83 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
 
     /** One account for every service that was found. Services with an account of their own are left alone. */
     fun signIn(username: String, password: String) {
-        if (signingIn) return
+        if (signingIn || checking || pairing) return
         if (profile.locked || target?.let { !known(it) } == true) {
             message = "请解锁手机并重新检查 NAS 地址后再登录"
             return
         }
         val name = username.trim()
         val secret = password.ifEmpty { if (name == profile.username) profile.password else "" }
+        val token = ++opSeq
         work = scope.launch {
-            try {
-                nas.editProfile { it.copy(username = name, password = secret, passwordSaved = secret.isNotEmpty()) }
-            } catch (e: CancellationException) { throw e } catch (_: Exception) {
-                message = "无法安全保存密码，请解锁手机后重试"
-                return@launch
+            opMutex.withLock {
+                if (token != opSeq) return@withLock
+                try {
+                    nas.editProfile { it.copy(username = name, password = secret, passwordSaved = secret.isNotEmpty()) }
+                } catch (e: CancellationException) { throw e } catch (_: Exception) {
+                    message = "无法安全保存密码，请解锁手机后重试"
+                    return@withLock
+                }
+                signInAll(force = true, token = token)
             }
-            signInAll(force = true)
         }
     }
 
     fun chooseShare(share: String) {
         val name = share.trim().replace('\\', '/').trim('/')
         if (name.isEmpty() || !validNasPath(name)) { message = "请输入共享文件夹的名称，例如 video"; return }
-        work = scope.launch { signIn(NasServiceKind.SMB, name) }
+        if (checking || pairing || signingIn) return
+        val token = ++opSeq
+        work = scope.launch {
+            opMutex.withLock {
+                if (token != opSeq) return@withLock
+                signIn(NasServiceKind.SMB, name, token = token)
+            }
+        }
     }
 
     /** One service with the shared account, for a row that was left alone so far. */
     fun connect(kind: NasServiceKind) {
-        scope.launch { signIn(kind, force = true) }
+        if (checking || pairing || signingIn) return
+        val token = ++opSeq
+        work = scope.launch {
+            opMutex.withLock {
+                if (token != opSeq) return@withLock
+                signIn(kind, force = true, useShared = true, token = token)
+            }
+        }
+    }
+
+    /** Re-checks only services invalidated after editing a single connection elsewhere. */
+    fun recheckPending() {
+        val kinds = pendingRecheck.toList()
+        if (kinds.isEmpty()) return
+        val url = address
+        pendingRecheck = emptySet()
+        if (url == null || checking || pairing || signingIn) return
+        val token = ++opSeq
+        work = scope.launch {
+            opMutex.withLock {
+                if (token != opSeq) return@withLock
+                look(url, kinds, token)
+                if (token != opSeq) return@withLock
+                if (kinds.any { it != NasServiceKind.DOWNLOAD } && known(url)) {
+                    signingIn = true
+                    try {
+                        coroutineScope {
+                            kinds.filter { it != NasServiceKind.DOWNLOAD }.forEach { kind ->
+                                val linked = kind.protocol?.let { nas.connections.linkedTo(profile, it) } != null
+                                if (this@NasSetup[kind].state == StepState.ACTION && linked) {
+                                    launch { signIn(kind, token = token) }
+                                }
+                            }
+                        }
+                    } finally {
+                        signingIn = false
+                    }
+                }
+            }
+        }
     }
 
     /** What the manual editor starts from: the real connection, or everything that is already known about it. */
@@ -379,13 +475,17 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
         }
     }
 
-    private suspend fun signInAll(force: Boolean = false, passive: Boolean = false) {
+    private suspend fun signInAll(force: Boolean = false, passive: Boolean = false, token: Long = opSeq) {
         signingIn = true
         try {
             coroutineScope {
                 listOf(NasServiceKind.WEBDAV, NasServiceKind.SMB, NasServiceKind.OPENLIST).forEach { kind ->
-                    val known = kind.protocol?.let { nas.connections.linkedTo(profile, it) } != null
-                    if (this@NasSetup[kind].state == StepState.ACTION && (known || !passive)) launch { signIn(kind, force = force) }
+                    val linked = kind.protocol?.let { nas.connections.linkedTo(profile, it) }
+                    val state = this@NasSetup[kind].state
+                    val isShared = linked != null && linked.id in profile.shared
+                    val shouldTry = (state == StepState.ACTION && (linked != null || !passive)) ||
+                        (force && state == StepState.READY && isShared)
+                    if (shouldTry) launch { signIn(kind, force = force, token = token) }
                 }
             }
         } finally {
@@ -393,20 +493,29 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
         }
     }
 
-    private suspend fun signIn(kind: NasServiceKind, share: String = "", force: Boolean = false) {
+    private suspend fun signIn(
+        kind: NasServiceKind,
+        share: String = "",
+        force: Boolean = false,
+        useShared: Boolean = false,
+        token: Long = opSeq,
+    ) {
+        if (token != opSeq) return
         val protocol = kind.protocol ?: return
         if (target?.let { !known(it) } == true) return
         val step = this[kind]
         val linked = nas.connections.linkedTo(profile, protocol)
-        val own = linked != null && linked.id !in profile.shared
-        if (linked?.locked == true || (!own && profile.locked)) {
+        val own = !useShared && linked != null && linked.id !in profile.shared
+        if ((own && linked?.locked == true) || (!own && profile.locked)) {
             set(kind, step.copy(state = StepState.ACTION, message = "请解锁手机后重新检查连接", need = StepNeed.ACCOUNT))
             return
         }
         val candidate = when {
             linked == null -> defaultConnection(protocol, profile, client.name, hint(kind), step.port, step.tls, System.currentTimeMillis())
-            // A lost or unsaved shared password must not replace one that still works.
-            own || (profile.password.isEmpty() && linked.password.isNotEmpty()) -> linked
+            own -> linked
+            // A lost or unsaved shared password must not replace one that still works unless explicitly switching to shared.
+            !useShared && profile.password.isEmpty() && linked.password.isNotEmpty() -> linked
+            useShared && profile.username.isEmpty() -> linked.copy(username = "", password = "", passwordRequired = false, locked = false)
             else -> linked.usingAccount(profile)
         }.let { if (share.isEmpty()) it else it.copy(basePath = share) }
         fun waiting(message: String, need: StepNeed) = set(kind, step.copy(state = StepState.ACTION, message = message, need = need))
@@ -422,7 +531,10 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
         try {
             val folders = withContext(Dispatchers.IO) { NasSessions.open(candidate).use { it.list("") } }
                 .filter { it.isDirectory }.map { it.name }
-            if (candidate != linked) nas.adopt(candidate, shared = !own)
+            if (token != opSeq) return
+            if (candidate != linked || (useShared && linked.id !in profile.shared)) {
+                nas.adopt(candidate, shared = !own)
+            }
             if (protocol == NasProtocol.WEBDAV && candidate.basePath.isEmpty()) shares = folders.take(40)
             set(kind, step.copy(state = StepState.READY, message = when (protocol) {
                 NasProtocol.SMB -> "已连接 · ${candidate.basePath}"
@@ -431,11 +543,16 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (token != opSeq) return
             val reason = connectionFailure(e, protocol)
             waiting(reason, if (protocol == NasProtocol.SMB && "共享文件夹" in reason) StepNeed.SHARE else StepNeed.ACCOUNT)
         }
     }
 
-    /** A connection was edited or deleted elsewhere: show its real state the next time this page is used. */
-    fun invalidate(protocol: NasProtocol) { steps = steps - NasServiceKind.of(protocol) }
+    /** A connection was edited or deleted elsewhere: re-check its state the next time this page is shown. */
+    fun invalidate(protocol: NasProtocol) {
+        val kind = NasServiceKind.of(protocol)
+        steps = steps - kind
+        pendingRecheck = pendingRecheck + kind
+    }
 }

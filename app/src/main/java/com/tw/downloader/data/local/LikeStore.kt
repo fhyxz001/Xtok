@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.tw.downloader.data.model.LikeRecord
 import com.tw.downloader.data.model.VideoEntry
+import com.tw.downloader.data.model.withCurrentId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -28,7 +29,7 @@ internal class LikeStore(context: Context) : SQLiteOpenHelper(
             buildList {
                 while (cursor.moveToNext()) {
                     // One unreadable row must not hide every other like, or block new ones. It stays in the database.
-                    val video = runCatching { json.decodeFromString<VideoEntry>(cursor.getString(0)) }.getOrNull() ?: continue
+                    val video = runCatching { json.decodeFromString<VideoEntry>(cursor.getString(0)) }.getOrNull()?.withCurrentId() ?: continue
                     add(LikeRecord(video, cursor.getLong(1)))
                 }
             }

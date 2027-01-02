@@ -184,7 +184,7 @@ internal fun SpeedSheet(vm: WaterfallViewModel, close: () -> Unit) {
 @Composable
 internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode, landscape: Boolean, onClose: () -> Unit,
                        onMarks: () -> Unit, onOptions: () -> Unit, onRotate: () -> Unit, usingLocal: Boolean, switchSource: (() -> Unit)?,
-                       onCapture: () -> Unit, onDelete: () -> Unit, onSkip: () -> Unit) {
+                       onCapture: () -> Unit, onDelete: () -> Unit, onSkip: () -> Unit, sourceDetail: String = "") {
     val context = LocalContext.current
     val item = if (entry.isLocal || entry.isNas) null else vm.findOnline(entry)
     val clip = if (entry.isLocal || entry.isNas) null else vm.discovery.findClip(entry.id, entry.src)
@@ -206,7 +206,7 @@ internal fun MoreSheet(entry: VideoEntry, vm: WaterfallViewModel, mode: PlayMode
         ActionRow(AppIcons.Filter, "播放设置", detail = mode.label, onClick = onOptions)
         ActionRow(AppIcons.Fullscreen, if (landscape) "退出横屏" else "横屏观看") { onClose(); onRotate() }
         if (switchSource != null) ActionRow(Icons.Rounded.SwapHoriz, "播放来源",
-            detail = if (usingLocal) "本地 · 切换在线" else "在线 · 切换本地", onClick = switchSource)
+            detail = sourceDetail.ifBlank { if (usingLocal) "本地 · 切换在线" else "在线 · 切换本地" }, onClick = switchSource)
         if (entry.tweetAccount.isNotBlank()) {
             val relation = vm.relation(entry.tweetAccount)
             val following = relation == AuthorRelation.FOLLOW

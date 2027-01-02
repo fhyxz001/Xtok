@@ -11,7 +11,6 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.request.CachePolicy
 import com.tw.downloader.data.download.NasDownloadClient
-import com.tw.downloader.data.model.nasVideo
 import com.tw.downloader.data.nas.LanDirectSelector
 import com.tw.downloader.data.nas.NasMedia
 import com.tw.downloader.data.nas.NasSync
@@ -57,9 +56,11 @@ class TwApp : Application(), ImageLoaderFactory {
     internal val downloadCenter by lazy { DownloadCenter(this) }
     internal val playbackStore: PlaybackStore by lazy {
         PlaybackStore(this, onProgress = { record ->
-            progressData(record)?.let { sync.changed(SyncKind.PROGRESS, record.video.id, data = it) }
+            val id = record.video.sharedId()
+            val data = progressData(record)
+            if (id != null && data != null) sync.changed(SyncKind.PROGRESS, id, data = data)
         }, onCleared = { records ->
-            records.forEach { record -> record.video.nasVideo()?.let { sync.changed(SyncKind.PROGRESS, it.videoId, deleted = true) } }
+            records.forEach { record -> record.video.sharedId()?.let { id -> sync.changed(SyncKind.PROGRESS, id, deleted = true) } }
         })
     }
     internal val likeStore: LikeStore by lazy { LikeStore(this) }

@@ -79,8 +79,11 @@ internal class NasProbe(
         }
     }
 
-    suspend fun webdav(host: String, hint: NasServiceHint?): ProbeOutcome {
-        val candidates = hint.usable()?.let { listOf(it.port to it.tls) } ?: listOf(5005 to false, 5006 to true)
+    suspend fun webdav(host: String, hint: NasServiceHint?, preferTls: Boolean = false): ProbeOutcome {
+        val raw = hint.usable()?.let { listOf(it.port to it.tls) }
+            ?: if (preferTls) listOf(5006 to true, 5005 to false) else listOf(5005 to false, 5006 to true)
+        val candidates = if (allowsCleartext(host)) raw else raw.filter { it.second }
+        if (candidates.isEmpty()) return ProbeOutcome.Missing("外网地址必须使用 HTTPS，已跳过明文探测")
         return first(candidates, "没有找到 WebDAV。需要时请在 NAS 上开启它") { port, tls ->
             val request = Request.Builder().url(root(host, port, tls)).header("Depth", "0").method("PROPFIND", null).build()
             client.newCall(request).readResponse { response ->
@@ -93,8 +96,11 @@ internal class NasProbe(
         }
     }
 
-    suspend fun openList(host: String, hint: NasServiceHint?): ProbeOutcome {
-        val candidates = listOf(hint.usable()?.let { it.port to it.tls } ?: (5244 to false))
+    suspend fun openList(host: String, hint: NasServiceHint?, preferTls: Boolean = false): ProbeOutcome {
+        val raw = hint.usable()?.let { listOf(it.port to it.tls) }
+            ?: if (preferTls) listOf(5244 to true, 5244 to false) else listOf(5244 to false)
+        val candidates = if (allowsCleartext(host)) raw else raw.filter { it.second }
+        if (candidates.isEmpty()) return ProbeOutcome.Missing("外网地址必须使用 HTTPS，已跳过明文探测")
         return first(candidates, "没有找到 OpenList。没有安装可以忽略") { port, tls ->
             val url = root(host, port, tls).newBuilder().addPathSegments("api/public/settings").build()
             client.newCall(Request.Builder().url(url).build()).readResponse { response ->
@@ -104,6 +110,7 @@ internal class NasProbe(
     }
 
     suspend fun smb(host: String, hint: NasServiceHint?): ProbeOutcome {
+        if (!allowsCleartext(host)) return ProbeOutcome.Missing("外网地址不支持明文 SMB，请在局域网内使用")
         val port = hint.usable()?.port ?: 445
         return if (withContext(Dispatchers.IO) { portOpen(host, port, 2_500) }) ProbeOutcome.Found(port, false)
         else ProbeOutcome.Missing("没有找到 SMB。需要时请在 NAS 上开启文件共享")

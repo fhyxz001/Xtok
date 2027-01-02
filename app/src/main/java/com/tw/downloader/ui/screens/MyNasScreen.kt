@@ -82,6 +82,12 @@ internal fun MyNasScreen(
             setup.recheck(passive = true)
         }
     }
+    LaunchedEffect(nas.readingConfig, setup.pendingRecheck) {
+        if (!nas.readingConfig && !nas.configError && setup.pendingRecheck.isNotEmpty() && setup.move == null && app.pairLink == null) {
+            setup.recheckPending()
+        }
+    }
+    LaunchedEffect(client.linkId) { vm.sync.checkLink() }
     LaunchedEffect(client.connectionVersion) {
         client.refreshCapabilities()
         client.refresh()

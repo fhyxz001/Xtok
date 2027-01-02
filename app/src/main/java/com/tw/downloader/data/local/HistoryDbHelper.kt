@@ -24,6 +24,8 @@ class HistoryDbHelper(context: Context) :
     SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
     private val lock = Any()
+    private val migrationLock = Any()
+    @Volatile private var legacyMigrationDone = false
     private val appContext = context.applicationContext
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -98,46 +100,54 @@ class HistoryDbHelper(context: Context) :
      * One-time seamless migration of legacy SharedPreferences `download_records`.
      */
     fun migrateLegacyRecordsIfNeeded() {
-        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_LEGACY_MIGRATED, false)) return
-        val raw = prefs.getString("download_records", null)
-        if (!raw.isNullOrBlank()) {
-            try {
-                val json = Json { ignoreUnknownKeys = true }
-                val legacy = json.decodeFromString<List<DownloadRecord>>(raw)
-                val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-                synchronized(lock) {
-                    val db = writableDatabase
-                    db.beginTransaction()
-                    try {
-                        for (rec in legacy) {
-                            if (rec.id.isBlank()) continue
-                            val ts = if (rec.downloadedAt > 0L) sdf.format(Date(rec.downloadedAt)) else FormatUtils.nowText()
-                            val cv = ContentValues().apply {
-                                put("id", rec.id)
-                                put("status", VideoStatus.DOWNLOADED)
-                                put("title", rec.title)
-                                put("thumbnail", if (rec.thumbnail.startsWith("http")) rec.thumbnail else "")
-                                put("url", rec.url)
-                                put("file_path", rec.filePath)
-                                put("created_at", ts)
-                                put("updated_at", ts)
-                            }
-                            db.insertWithOnConflict("videos", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-                        }
-                        db.setTransactionSuccessful()
-                    } finally {
-                        db.endTransaction()
-                    }
-                }
-            } catch (_: kotlinx.serialization.SerializationException) {
-                // Don't crash on malformed legacy JSON, and don't read it again on every start.
-            } catch (_: Exception) {
-                // Full or busy storage: the old records are still there, so try again next time.
+        if (legacyMigrationDone) return
+        synchronized(migrationLock) {
+            if (legacyMigrationDone) return
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getBoolean(KEY_LEGACY_MIGRATED, false)) {
+                legacyMigrationDone = true
                 return
             }
+            val raw = prefs.getString("download_records", null)
+            if (!raw.isNullOrBlank()) {
+                try {
+                    val json = Json { ignoreUnknownKeys = true }
+                    val legacy = json.decodeFromString<List<DownloadRecord>>(raw)
+                    val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                    synchronized(lock) {
+                        val db = writableDatabase
+                        db.beginTransaction()
+                        try {
+                            for (rec in legacy) {
+                                if (rec.id.isBlank()) continue
+                                val ts = if (rec.downloadedAt > 0L) sdf.format(Date(rec.downloadedAt)) else FormatUtils.nowText()
+                                val cv = ContentValues().apply {
+                                    put("id", rec.id)
+                                    put("status", VideoStatus.DOWNLOADED)
+                                    put("title", rec.title)
+                                    put("thumbnail", if (rec.thumbnail.startsWith("http")) rec.thumbnail else "")
+                                    put("url", rec.url)
+                                    put("file_path", rec.filePath)
+                                    put("created_at", ts)
+                                    put("updated_at", ts)
+                                }
+                                db.insertWithOnConflict("videos", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+                            }
+                            db.setTransactionSuccessful()
+                        } finally {
+                            db.endTransaction()
+                        }
+                    }
+                } catch (_: kotlinx.serialization.SerializationException) {
+                    // Don't crash on malformed legacy JSON, and don't read it again on every start.
+                } catch (_: Exception) {
+                    // Full or busy storage: the old records are still there, so try again next time.
+                    return
+                }
+            }
+            prefs.edit().putBoolean(KEY_LEGACY_MIGRATED, true).apply()
+            legacyMigrationDone = true
         }
-        prefs.edit().putBoolean(KEY_LEGACY_MIGRATED, true).apply()
     }
 
     fun normalizeHandle(raw: String?): String =
@@ -164,6 +174,7 @@ class HistoryDbHelper(context: Context) :
         val now = FormatUtils.nowText()
         val safeThumb = if (thumbnail.startsWith("http")) thumbnail else ""
         val cleanAccount = tweetAccount.trim().trimStart('@')
+        migrateLegacyRecordsIfNeeded()
 
         synchronized(lock) {
             val db = writableDatabase
@@ -230,60 +241,71 @@ class HistoryDbHelper(context: Context) :
     fun removeVideoRecord(videoId: String): Boolean {
         val vid = videoId.trim()
         if (vid.isEmpty()) return false
+        migrateLegacyRecordsIfNeeded()
         synchronized(lock) {
             return writableDatabase.delete("videos", "id = ?", arrayOf(vid)) > 0
         }
     }
 
     // An older feed can identify a video by url_cd. Never erase a newer download on unhide.
-    fun restoreIgnored(id: String, urlCd: String) = synchronized(lock) {
-        val count = writableDatabase.delete(
-            "videos",
-            "status = ? AND (id = ? OR (? <> '' AND (id = ? OR url_cd = ?)))",
-            arrayOf(VideoStatus.IGNORED, id, urlCd, urlCd, urlCd),
-        )
-        check(count > 0) { "忽略记录已变更" }
+    fun restoreIgnored(id: String, urlCd: String) {
+        migrateLegacyRecordsIfNeeded()
+        synchronized(lock) {
+            val count = writableDatabase.delete(
+                "videos",
+                "status = ? AND (id = ? OR (? <> '' AND (id = ? OR url_cd = ?)))",
+                arrayOf(VideoStatus.IGNORED, id, urlCd, urlCd, urlCd),
+            )
+            check(count > 0) { "忽略记录已变更" }
+        }
     }
 
-    internal fun snapshot(filter: String?): HistorySnapshot = synchronized(lock) {
-        val statuses = mutableMapOf<String, String>()
-        val aliases = mutableMapOf<String, String>()
-        var downloaded = 0
-        var deleted = 0
-        var ignored = 0
-        readableDatabase.rawQuery("SELECT id, url_cd, status FROM videos", null).use { cursor ->
-            while (cursor.moveToNext()) {
-                val status = cursor.getString(2)
-                statuses[cursor.getString(0)] = status
-                val alias = cursor.getString(1).orEmpty()
-                if (alias.isNotBlank() && aliases[alias] != VideoStatus.DOWNLOADED) aliases[alias] = status
-                when (status) {
-                    VideoStatus.DOWNLOADED -> downloaded++
-                    VideoStatus.DELETED -> deleted++
-                    VideoStatus.IGNORED -> ignored++
+    internal fun snapshot(filter: String?): HistorySnapshot {
+        migrateLegacyRecordsIfNeeded()
+        return synchronized(lock) {
+            val statuses = mutableMapOf<String, String>()
+            val aliases = mutableMapOf<String, String>()
+            var downloaded = 0
+            var deleted = 0
+            var ignored = 0
+            readableDatabase.rawQuery("SELECT id, url_cd, status FROM videos", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val status = cursor.getString(2)
+                    statuses[cursor.getString(0)] = status
+                    val alias = cursor.getString(1).orEmpty()
+                    if (alias.isNotBlank() && aliases[alias] != VideoStatus.DOWNLOADED) aliases[alias] = status
+                    when (status) {
+                        VideoStatus.DOWNLOADED -> downloaded++
+                        VideoStatus.DELETED -> deleted++
+                        VideoStatus.IGNORED -> ignored++
+                    }
                 }
             }
+            aliases.forEach { (key, status) -> statuses.putIfAbsent(key, status) }
+            val (follows, blocks) = listAuthors()
+            HistorySnapshot(
+                records = listHistory(filter),
+                stats = HistoryStats(downloaded, deleted, ignored, follows.size, blocks.size),
+                follows = follows, blocks = blocks, statuses = statuses,
+            )
         }
-        aliases.forEach { (key, status) -> statuses.putIfAbsent(key, status) }
-        val (follows, blocks) = listAuthors()
-        HistorySnapshot(
-            records = listHistory(filter),
-            stats = HistoryStats(downloaded, deleted, ignored, follows.size, blocks.size),
-            follows = follows, blocks = blocks, statuses = statuses,
-        )
     }
 
     // Query the full index, including downloads completed since the last UI snapshot.
-    internal fun downloadedPath(id: String, alias: String): String? = synchronized(lock) {
-        readableDatabase.rawQuery(
-            """SELECT file_path FROM videos WHERE status = ? AND file_path <> '' AND
-               (id IN (?, ?) OR url_cd IN (?, ?))
-               ORDER BY (id = ?) DESC, updated_at DESC LIMIT 1""",
-            arrayOf(VideoStatus.DOWNLOADED, id, alias.ifBlank { id }, id, alias.ifBlank { id }, id),
-        ).use { if (it.moveToFirst()) it.getString(0) else null }
+    internal fun downloadedPath(id: String, alias: String): String? {
+        migrateLegacyRecordsIfNeeded()
+        return synchronized(lock) {
+            readableDatabase.rawQuery(
+                """SELECT file_path FROM videos WHERE status = ? AND file_path <> '' AND
+                   (id IN (?, ?) OR url_cd IN (?, ?))
+                   ORDER BY (id = ?) DESC, updated_at DESC LIMIT 1""",
+                arrayOf(VideoStatus.DOWNLOADED, id, alias.ifBlank { id }, id, alias.ifBlank { id }, id),
+            ).use { if (it.moveToFirst()) it.getString(0) else null }
+        }
     }
 
     fun getAllDownloadedRecordsMap(): Map<String, HistoryRecord> {
+        migrateLegacyRecordsIfNeeded()
         val result = mutableMapOf<String, HistoryRecord>()
         synchronized(lock) {
             readableDatabase.rawQuery(
@@ -303,6 +325,7 @@ class HistoryDbHelper(context: Context) :
     }
 
     fun listHistory(status: String? = null, limit: Int = 200): List<HistoryRecord> {
+        migrateLegacyRecordsIfNeeded()
         val list = mutableListOf<HistoryRecord>()
         val hasFilter = status != null && status in VALID_STATUSES
         synchronized(lock) {
@@ -406,7 +429,7 @@ class HistoryDbHelper(context: Context) :
 
     companion object {
         private const val DB_NAME = "history.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val PREFS_NAME = "tw_downloader"
         private const val KEY_LEGACY_MIGRATED = "legacy_records_migrated_v1"
         private val videoColumns = mapOf(

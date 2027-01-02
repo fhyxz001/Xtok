@@ -110,4 +110,37 @@ class NasSyncTest {
         assertNull(video.copy(url = "https://evil.example/a.mp4").toMediaItem())
         assertNull(video.copy(source = "sourcez").toMediaItem())
     }
+
+    @Test fun acceptsSameSecondConflictCorrectionAndClampedClock() {
+        val sent = like(1_700_000_000L, deleted = false)
+        val state = SyncState().queue(listOf(sent))
+        // Identical echo at the same timestamp is ignored.
+        assertFalse(state.acceptsCorrection(sent, mapOf(sent.slot to sent), 1_700_000_000L))
+        // Same-second server conflict correction (different deleted state) is accepted.
+        val corrected = like(1_700_000_000L, deleted = true)
+        assertTrue(state.acceptsCorrection(corrected, mapOf(sent.slot to sent), 1_700_000_000L))
+        // Phone clock ran far ahead and server clamped it to server time.
+        val future = like(1_700_001_000L, deleted = false)
+        val skewedState = SyncState().queue(listOf(future))
+        val clamped = like(1_700_000_000L, deleted = true)
+        assertTrue(skewedState.acceptsCorrection(clamped, mapOf(future.slot to future), 1_700_000_000L))
+        assertEquals(1_700_000_000L, skewedState.applied(listOf(clamped)).versions[future.slot])
+    }
+
+    @Test fun progressDataSupportsXtokNasMediaKey() {
+        val key = "0123456789abcdef01234567"
+        val nasEntry = VideoEntry(
+            id = "xtok-nas:$key",
+            src = mediaAddress(key),
+            poster = mediaAddress(key, cover = true),
+            urlCd = "file_$key",
+            title = "saved",
+            provider = "xtok-nas",
+        )
+        val data = checkNotNull(progressData(PlaybackHistory.Record(nasEntry, 12_000L, 60_000L)))
+        assertEquals(JsonPrimitive(key), data["media_key"])
+        assertEquals(JsonPrimitive(12_000L), data["position_ms"])
+        assertEquals(JsonPrimitive(60_000L), data["duration_ms"])
+        assertEquals(JsonPrimitive(false), data["finished"])
+    }
 }

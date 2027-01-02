@@ -499,7 +499,7 @@ internal fun PlayerScreen(
     LaunchedEffect(load, visible, requested, panel, prepared, homePaused, error, scrubbing) {
         exoPlayer.playWhenReady = shouldPlay
     }
-    BindSeekBar(seek, exoPlayer, load, active = visible && routeActive, origin = origin, cached = cached)
+    BindSeekBar(seek, exoPlayer, load, active = visible && routeActive, origin = origin, cached = cached, privateMode = privateMode)
     val land by rememberUpdatedState { position: Long -> exoPlayer.landAt(position) }
     LaunchedEffect(entry.likeKey) { onPage(entry) }
     LaunchedEffect(exoPlayer, prefs, mode, boosting) {
@@ -590,7 +590,7 @@ internal fun PlayerScreen(
     val tap by rememberUpdatedState { if (clean) clean = false else togglePlay() }
     val playing = requested && !ended && error.isEmpty()
     val canBoost by rememberUpdatedState(playing && panel == null)
-    val streak = remember { TapStreak(SystemClock::elapsedRealtime) }
+    val streak = remember(entry.likeKey, entry.src, turn) { TapStreak(SystemClock::elapsedRealtime) }
     fun likeAt(point: Offset) {
         vm.likes.setLiked(currentVideo, true)
         view.haptic(Haptic.CONFIRM)
@@ -644,7 +644,7 @@ internal fun PlayerScreen(
                     .playerGestures(active && !inputLocked, activity, seek, prefs, transform,
                         // A single clip has no page to turn, so its edges keep brightness and volume.
                         pageOnly = !landscape && (home != null || videos.size > 1), boosting = { boosting }, onSeek = { land(it) })
-                    .pointerInput(video.src, active, inputLocked, landscape) {
+                    .pointerInput(video.src, active, inputLocked, landscape, streak) {
                         if (inputLocked || !active) return@pointerInput
                         detectTapGestures(
                             onPress = { point ->
@@ -798,6 +798,18 @@ internal fun PlayerScreen(
                 onOptions = { panel = PlayerPanel.OPTIONS },
                 onRotate = ::rotate,
                 usingLocal = playingDownload,
+                sourceDetail = when (origin) {
+                    PlaybackOrigin.PHONE -> "手机本地"
+                    PlaybackOrigin.NAS_COPY -> "NAS 副本"
+                    PlaybackOrigin.NAS_RELAY -> "NAS 中转"
+                    PlaybackOrigin.NAS_FILE -> "NAS 文件"
+                    else -> "在线原站"
+                } + " · " + when {
+                    playingDownload -> "切换在线"
+                    vm.isDownloaded(subject.id, subject.urlCd) -> "切换本地"
+                    vm.nasMedia.has(subject.id) -> "切换 NAS"
+                    else -> "切换在线"
+                },
                 switchSource = if (subject.isLocal || subject.isNas || (!playingDownload && !vm.isDownloaded(subject.id, subject.urlCd) && !vm.nasMedia.has(subject.id))) null else ({
                     request = PlaybackRequest(onlineOnly = playingDownload, positionMs = seek.restingMs(exoPlayer.currentPosition),
                         committedAt = SystemClock.elapsedRealtime())

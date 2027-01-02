@@ -790,11 +790,21 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
             if (refresh) nasDownloads.refresh()
             if (version == nasDownloads.connectionVersion) {
                 val terminal = nasDownloads.tasks.filter { watchedNasDownloads[it.id] == version && !it.active }
-                watchedNasDownloads = watchedNasDownloads - terminal.map { it.id }.toSet()
+                val gone = if (nasDownloads.error.isEmpty()) {
+                    watchedNasDownloads.keys.filter { watchedNasDownloads[it] == version && nasDownloads.ended(it) }
+                } else emptyList()
+                watchedNasDownloads = watchedNasDownloads - terminal.map { it.id }.toSet() - gone.toSet()
                 terminal.filter { it.status == "success" }.forEach { nasMedia.saved(it.id, it.mediaKey) }
                 if (terminal.size > 1) {
+                    val saved = terminal.count { it.status == "success" }
                     val failed = terminal.count { it.status == "failed" }
-                    offerNasTasks("${terminal.size - failed} 个视频已保存到 NAS" + if (failed > 0) "，$failed 个失败" else "")
+                    val canceled = terminal.count { it.status == "canceled" }
+                    val summary = listOfNotNull(
+                        if (saved > 0) "$saved 个视频已保存到 NAS" else null,
+                        if (failed > 0) "$failed 个失败" else null,
+                        if (canceled > 0) "$canceled 个已取消" else null,
+                    ).joinToString("，")
+                    if (summary.isNotEmpty()) offerNasTasks(summary)
                 } else terminal.firstOrNull { it.status != "canceled" }?.let(::nasDownloadNotice)
             }
             delay(if (nasDownloads.error.isEmpty()) 1_500L else 12_000L)

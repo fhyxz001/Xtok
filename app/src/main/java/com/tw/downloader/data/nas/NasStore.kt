@@ -15,11 +15,29 @@ internal fun legacyConnections(raw: String): List<NasConnection> =
 /** Present even after disconnect: never fall back to the pre-migration file after the first switch. */
 internal const val SERVICE_STORED = "service_stored"
 
+/** Verified, in-memory change. Only the sealed token is handed to the store. */
+internal class ServiceMove(val next: NasEndpoint?, val caps: NasCapabilities, val version: Int)
+
 /** Configuration and individual encrypted secrets use distinct keys in a single atomic commit. */
 internal class NasStore(context: Context) {
     private val legacy = context.getSharedPreferences("tw_downloader", Context.MODE_PRIVATE)
+    private val downloads = context.getSharedPreferences("xtok_remote_download", Context.MODE_PRIVATE)
     private val prefs = context.getSharedPreferences("nas_private", Context.MODE_PRIVATE)
     private val cipher = NasCipher()
+
+    fun serviceValue(key: String): String? = if (prefs.contains(SERVICE_STORED)) prefs.getString("service.$key", null)
+        else downloads.getString(key, null)
+
+    fun updateServiceInfo(name: String, capabilities: String) {
+        if (prefs.contains(SERVICE_STORED)) {
+            prefs.edit().putString("service.name", name).putString("service.capabilities", capabilities).apply()
+        } else downloads.edit().putString("name", name).putString("capabilities", capabilities).apply()
+    }
+
+    fun saveService(values: Map<String, String?>) {
+        check(SERVICE_STORED in values)
+        commit(values)
+    }
 
     fun loadConnections(): List<NasConnection> {
         val old = legacy.getString(KEY_CONNECTIONS, null)
@@ -76,6 +94,10 @@ internal class NasStore(context: Context) {
                 } else null
             }
         }
+        commit(values)
+    }
+
+    private fun commit(values: Map<String, String?>) {
         // SharedPreferences updates its memory image even when commit returns false. Undo only our own keys.
         fun write(entries: Map<String, String?>): Boolean {
             val editor = prefs.edit()
@@ -86,6 +108,10 @@ internal class NasStore(context: Context) {
         if (!write(values)) {
             write(before)
             error("无法保存 NAS 配置")
+        }
+        // The marker prevents fallback even if the app stops before cleanup. Keep preferences and pending IDs.
+        if (SERVICE_STORED in values) runCatching {
+            downloads.edit().remove("address").remove("secret").remove("link").remove("name").remove("capabilities").apply()
         }
     }
 

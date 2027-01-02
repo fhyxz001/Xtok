@@ -106,7 +106,7 @@ class WaterfallViewModel(app: Application) : AndroidViewModel(app) {
         fetchClips = { board, offset, sort -> nasFeed.clips(board, offset, sort) ?: repo.twiClip.load(board, offset, sort) },
         fetchIdols = { board, limit, cursor, seed -> nasFeed.idols(board, limit, cursor, seed) ?: repo.twiIdol.load(board, limit, cursor, seed) },
         resolveClipTweet = repo.twiClip::resolveTweet,
-        fetchSFMCompile = { board, page -> nasFeed.sfmCompile(page) ?: repo.sfmCompile.load(board, page) },
+        fetchSfmCompile = { board, page -> nasFeed.sfmCompile(page) ?: repo.sfmCompile.load(board, page) },
     )
     internal fun withHistory(item: MediaItem) = history.enrich(item)
     private suspend fun fetchPage(query: FeedQuery, page: Int): WaterfallPage {

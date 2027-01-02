@@ -222,7 +222,7 @@ class DiscoverySessionTest {
             this,
             fetchClips = { _, _, _ -> error("no clip requests") },
             fetchIdols = { _, _, _, _ -> error("no idol requests") },
-            fetchSFMCompile = { _, _ -> SfmCompilePage(listOf(MediaItem("d1", url)), null) },
+            fetchSfmCompile = { _, _ -> SfmCompilePage(listOf(MediaItem("d1", url)), null) },
         )
         session.select(DiscoverySource.SFM_COMPILE)
         advanceUntilIdle()

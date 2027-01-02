@@ -74,7 +74,9 @@ class NasApiTest {
         val services = fake.api.capabilities(nas).services
         assertEquals(5005, services?.webdav?.port)
         assertNull(services?.smb)
-        val (running, pending) = fake.api.tasks(nas)
+        val response = fake.api.tasks(nas)
+        assertEquals(1, response.counts?.pending)
+        val (running, pending) = response.tasks
         assertEquals(.25f, checkNotNull(running.fraction), .001f)
         assertTrue(running.active)
         assertEquals("", running.author)
@@ -120,6 +122,21 @@ class NasApiTest {
             fake.requests.single().bodyText())
     }
 
+    @Test fun confirmationIncludesSchemeAndPortEvenWhenDefault() {
+        assertEquals("http://192.168.1.10:2617", base.fullAddress())
+        assertEquals("https://nas.example.com:443", "https://nas.example.com/".toHttpUrl().fullAddress())
+        assertEquals("http://[::1]:80", "http://[::1]/".toHttpUrl().fullAddress())
+        assertFalse(base.sameOrigin(base.newBuilder().port(2618).build()))
+        assertFalse(base.sameOrigin(base.newBuilder().scheme("https").build()))
+    }
+
+    @Test fun missingTaskCannotBeAssumedFinishedWhenTheServerTruncatedTheList() {
+        val tasks = List(200) { NasDownloadTask(id = it.toString(), status = "running") }
+        assertFalse(NasTaskList(tasks, NasTaskCounts(running = 201)).complete)
+        assertFalse(NasTaskList(tasks).complete)
+        assertTrue(NasTaskList(tasks, NasTaskCounts(running = 200)).complete)
+    }
+
     @Test fun signedLinksMustStayOnTheConnectedNas() {
         assertEquals("http://192.168.1.10:2617/api/xtok/media/file/$key?exp=1&d=a&sig=b",
             base.signed("/api/xtok/media/file/$key?exp=1&d=a&sig=b").toString())
@@ -130,8 +147,9 @@ class NasApiTest {
     }
 
     @Test fun savedMediaAddressesCarryTheKeyAndNoSignature() {
-        val file = mediaAddress(base, key).toHttpUrl()
-        val cover = mediaAddress(base, key, cover = true).toHttpUrl()
+        val file = mediaAddress(key).toHttpUrl()
+        val cover = mediaAddress(key, cover = true).toHttpUrl()
+        assertEquals("nas.invalid", file.host)
         assertEquals(key, mediaKey(file))
         assertEquals(key, mediaKey(cover))
         assertFalse(isCoverAddress(file))
@@ -156,7 +174,7 @@ class NasApiTest {
         val player = OkHttpClient.Builder().addInterceptor { links.open(it) }.addInterceptor { chain ->
             fake.http.newCall(chain.request()).execute()
         }.build()
-        val response = player.newCall(Request.Builder().url(mediaAddress(base, key)).header("Range", "bytes=0-").build()).execute()
+        val response = player.newCall(Request.Builder().url(mediaAddress(key)).header("Range", "bytes=0-").build()).execute()
         assertEquals("video", response.use { it.body!!.string() })
         assertEquals(2, signature)
         val last = fake.requests.last()

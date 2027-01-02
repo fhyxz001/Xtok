@@ -25,7 +25,11 @@ internal data class ServiceStep(
     val port: Int = 0, val tls: Boolean = false,
 )
 
-internal data class MoveRequest(val from: String, val to: HttpUrl, val connections: Int, val service: Boolean)
+internal data class MoveRequest(val from: String, val to: HttpUrl, val host: String, val service: Boolean,
+                                val version: Int, val origins: List<String>) {
+    fun destinations(connections: List<NasConnection>, profile: NasProfile) =
+        connections.filter { it.id in profile.linked }.map { it.movedTo(to.host).origin() }
+}
 
 /**
  * Turns one address into working connections. Looking around never sends a credential; signing in starts
@@ -67,7 +71,7 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
     private fun set(kind: NasServiceKind, step: ServiceStep) { steps = steps + (kind to step) }
 
     /** The address in use, even before anything was checked in this session. */
-    val address: HttpUrl? get() = target ?: nasServiceAddress(client.address) ?: nasServiceAddress(profile.host)
+    val address: HttpUrl? get() = target ?: nasServiceAddress(client.address) ?: nasServiceAddress(profile.address) ?: nasServiceAddress(profile.host)
 
     // ── Finding the NAS ──
 
@@ -179,32 +183,25 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
             message = "这个地址上没有找到可用的服务。请检查 IP 是否正确、NAS 是否开机，手机是否连着同一个 Wi-Fi"
             return
         }
-        val service = client.connected && !connectedTo(url) && nasServiceAddress(client.address)?.host == profile.host
-        if (profile.host.isNotEmpty() && !known(url) && (profile.linked.isNotEmpty() || service)) {
-            move = MoveRequest(profile.host, url, profile.linked.size, service)
+        val current = nasServiceAddress(client.address)
+        val service = current != null && current.host == profile.host && !current.sameOrigin(url)
+        if (service || (!known(url) && profile.linked.isNotEmpty())) {
+            val from = (if (service) current else nasServiceAddress(profile.address))?.fullAddress() ?: profile.host
+            val request = MoveRequest(from, url, profile.host, service, client.connectionVersion, emptyList())
+            move = request.copy(origins = request.destinations(nas.connections, profile))
             return
         }
         // A password saved for an earlier address is dropped here: only a confirmed move may take it along.
-        if (!known(url)) try {
-            nas.editProfile { if (it.host.isEmpty()) it.copy(host = url.host) else NasProfile(host = url.host) }
+        if (!known(url) || profile.address != url.toString()) try {
+            nas.editProfile {
+                if (it.host.isEmpty() || it.host.equals(url.host, true)) it.copy(host = url.host, address = url.toString())
+                else NasProfile(host = url.host, address = url.toString())
+            }
         } catch (e: CancellationException) { throw e } catch (_: Exception) {
             message = "无法保存 NAS 地址，请解锁手机后重试"
             return
         }
-        reusePairing(url)
         signInAll(passive = passive)
-    }
-
-    /** Only the port changed: the same machine keeps its pairing. */
-    private suspend fun reusePairing(url: HttpUrl) {
-        val current = nasServiceAddress(client.address) ?: return
-        if (current == url || current.host != url.host || client.rejected || this[NasServiceKind.DOWNLOAD].need != StepNeed.PAIR) return
-        try {
-            client.move(url)
-            set(NasServiceKind.DOWNLOAD, ready())
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {
-            // The row still asks for a pairing code.
-        }
     }
 
     // ── Moving to another address ──
@@ -220,21 +217,25 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
         val request = move ?: return
         move = null
         work = scope.launch {
+            if (request.version != client.connectionVersion || target != request.to) return@launch
+            val service = if (!request.service) null else try {
+                client.prepareMove(request.to)
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                message = nasFailure(e) + "。原配置未更改，请重新配对或重试"
+                val need = if (this@NasSetup[NasServiceKind.DOWNLOAD].need == StepNeed.KEY) StepNeed.KEY else StepNeed.PAIR
+                set(NasServiceKind.DOWNLOAD, ServiceStep(StepState.ACTION, "请重新连接下载服务", need, request.to.port, request.to.isHttps))
+                return@launch
+            }
             try {
-                nas.moveTo(request.to.host)
+                nas.moveTo(request, service)
             } catch (e: CancellationException) { throw e } catch (_: Exception) {
                 message = "无法保存新地址，请解锁手机后重试。原来的配置没有改变"
                 return@launch
             }
-            if (request.service) try {
-                client.move(request.to)
-                set(NasServiceKind.DOWNLOAD, ready())
-            } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                set(NasServiceKind.DOWNLOAD, ServiceStep(StepState.ACTION, "新地址没有接受原来的配对，请重新配对", StepNeed.PAIR,
-                    request.to.port, request.to.isHttps))
-            }
+            if (request.service) set(NasServiceKind.DOWNLOAD, ready())
             app.nasMedia.resume()
-            signInAll()
+            // Only linked services were shown in the confirmation dialog.
+            signInAll(passive = true)
         }
     }
 
@@ -243,7 +244,9 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
         val request = move ?: return
         move = null
         work = scope.launch {
-            try { nas.editProfile { NasProfile(host = request.to.host) } } catch (e: CancellationException) { throw e } catch (_: Exception) {
+            try {
+                nas.moveTo(request, if (request.service) client.prepareDisconnect() else null, newDevice = true)
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {
                 message = "无法保存新地址，请解锁手机后重试"
                 return@launch
             }
@@ -305,7 +308,7 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
     private fun connected(url: HttpUrl, rediscover: Boolean) {
         app.nasMedia.resume()
         set(NasServiceKind.DOWNLOAD, ready())
-        if (rediscover) return inspect(url)
+        if (rediscover || !known(url) || profile.address != url.toString()) return inspect(url)
         // The NAS may now name its real ports and shares. Look again at those, and at any search this interrupts.
         if (client.capabilities.services == null || !known(url)) return
         val retry = listOf(NasServiceKind.WEBDAV, NasServiceKind.SMB, NasServiceKind.OPENLIST).filter { kind ->
@@ -318,8 +321,14 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
     }
 
     fun disconnectService() {
-        client.disconnect()
-        set(NasServiceKind.DOWNLOAD, ServiceStep())
+        scope.launch {
+            try {
+                client.disconnect()
+                set(NasServiceKind.DOWNLOAD, ServiceStep())
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {
+                message = "无法保存断开状态，请重试"
+            }
+        }
     }
 
     // ── File services ──
@@ -327,6 +336,10 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
     /** One account for every service that was found. Services with an account of their own are left alone. */
     fun signIn(username: String, password: String) {
         if (signingIn) return
+        if (profile.locked || target?.let { !known(it) } == true) {
+            message = "请解锁手机并重新检查 NAS 地址后再登录"
+            return
+        }
         val name = username.trim()
         val secret = password.ifEmpty { if (name == profile.username) profile.password else "" }
         work = scope.launch {
@@ -382,14 +395,19 @@ internal class NasSetup(private val app: TwApp, private val scope: CoroutineScop
 
     private suspend fun signIn(kind: NasServiceKind, share: String = "", force: Boolean = false) {
         val protocol = kind.protocol ?: return
+        if (target?.let { !known(it) } == true) return
         val step = this[kind]
         val linked = nas.connections.linkedTo(profile, protocol)
         val own = linked != null && linked.id !in profile.shared
+        if (linked?.locked == true || (!own && profile.locked)) {
+            set(kind, step.copy(state = StepState.ACTION, message = "请解锁手机后重新检查连接", need = StepNeed.ACCOUNT))
+            return
+        }
         val candidate = when {
             linked == null -> defaultConnection(protocol, profile, client.name, hint(kind), step.port, step.tls, System.currentTimeMillis())
             // A lost or unsaved shared password must not replace one that still works.
             own || (profile.password.isEmpty() && linked.password.isNotEmpty()) -> linked
-            else -> linked.copy(username = profile.username, password = profile.password, passwordRequired = profile.password.isNotEmpty())
+            else -> linked.usingAccount(profile)
         }.let { if (share.isEmpty()) it else it.copy(basePath = share) }
         fun waiting(message: String, need: StepNeed) = set(kind, step.copy(state = StepState.ACTION, message = message, need = need))
 

@@ -21,7 +21,7 @@ internal class DiscoverySession(
     private val fetchClips: suspend (ClipBoard, Int, ClipSort) -> ClipPage,
     private val fetchIdols: suspend (IdolBoard, Int, String?, String?) -> IdolPage,
     private val resolveClipTweet: suspend (String) -> SourceLinks = { SourceLinks() },
-    private val fetchSFMCompile: suspend (SfmCompileBoard, Int) -> SfmCompilePage = { _, _ -> SfmCompilePage(emptyList(), null) },
+    private val fetchSfmCompile: suspend (SfmCompileBoard, Int) -> SfmCompilePage = { _, _ -> SfmCompilePage(emptyList(), null) },
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private data class Cached<T>(val data: T, val created: Long)
@@ -266,7 +266,7 @@ internal class DiscoverySession(
         sfmError = ""
         sfmJob = scope.launch {
             try {
-                val result = fetchSFMCompile(board, page)
+                val result = fetchSfmCompile(board, page)
                 ensureActive()
                 val prior = if (resetting) emptyList() else sfmItems
                 val combined = (prior + result.items).distinctBy { it.id }

@@ -56,6 +56,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.tw.downloader.data.download.XTOK_NAS_SOURCE
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -77,9 +78,10 @@ import kotlinx.coroutines.CancellationException
 import com.tw.downloader.data.player.PlaybackLoad
 import com.tw.downloader.data.player.StartupSource
 import com.tw.downloader.data.player.PlaybackRequest
-import com.tw.downloader.data.player.ScrubFrames
+import com.tw.downloader.data.player.PlaybackOrigin
 import com.tw.downloader.data.player.SeekBarState
 import com.tw.downloader.data.player.VideoCacheManager
+import com.tw.downloader.data.player.playbackOrigin
 import com.tw.downloader.ui.components.AppEaseOut
 import com.tw.downloader.ui.components.AppIcons
 import com.tw.downloader.ui.components.Haptic
@@ -162,6 +164,7 @@ internal fun PlayerScreen(
     val seek = remember(entry.likeKey, entry.src, turn) {
         SeekBarState((entry.durationSec ?: 0L) * 1000L, SystemClock::elapsedRealtime)
     }
+    val latestSeek by rememberUpdatedState(seek)
     val scrubbing = seek.scrubbing
     var request by remember(entry.likeKey, entry.src, turn) {
         mutableStateOf(PlaybackRequest(committedAt = if (!opened) initialCommittedAt ?: SystemClock.elapsedRealtime()
@@ -207,7 +210,7 @@ internal fun PlayerScreen(
             .build()
         ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
-            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setAudioAttributes(AudioAttributes.DEFAULT, false)
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
@@ -224,8 +227,8 @@ internal fun PlayerScreen(
     val latestVideos by rememberUpdatedState(videos)
     val latestPage by rememberUpdatedState(page)
     var playingDownload by remember(load) { mutableStateOf(false) }
-    // Not the same as another address: an online video may also be streamed through the NAS.
-    var onDevice by remember(load) { mutableStateOf(false) }
+    var origin by remember(load) { mutableStateOf<PlaybackOrigin?>(null) }
+    var cached by remember(load) { mutableStateOf(false) }
     var prepared by remember(load) { mutableStateOf(false) }
     var ended by remember(load) { mutableStateOf(false) }
     var expiredUrl by remember(load) { mutableStateOf<String?>(null) }
@@ -275,10 +278,13 @@ internal fun PlayerScreen(
                     vm.stopPrefetch()
                     // A stopped activity may not recompose until the next frame after foregrounding.
                     exoPlayer.pause()
+                    exoPlayer.holdFocus(false)
                 }
                 Lifecycle.Event.ON_START -> {
                     visible = true
-                    exoPlayer.playWhenReady = resumeOnStart()
+                    val resume = resumeOnStart()
+                    if (resume) exoPlayer.holdFocus(!vm.playerPrefs.muted)
+                    exoPlayer.playWhenReady = resume
                 }
                 else -> Unit
             }
@@ -309,7 +315,7 @@ internal fun PlayerScreen(
 
             private fun handleFailure(failure: PlaybackException) {
                 if (playingDownload) {
-                    request = PlaybackRequest(onlineOnly = true, positionMs = exoPlayer.currentPosition, committedAt = SystemClock.elapsedRealtime())
+                    request = PlaybackRequest(onlineOnly = true, positionMs = seek.restingMs(exoPlayer.currentPosition), committedAt = SystemClock.elapsedRealtime())
                     vm.showToast(vm.sourceFailed(exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()))
                     return
                 }
@@ -365,7 +371,8 @@ internal fun PlayerScreen(
             // Persist this channel's exact position even for short clips not yet in watch history.
             if (timeline != null && timeline.generation == generation &&
                 exoPlayer.currentMediaItem?.localConfiguration?.tag == currentVideo.likeKey) {
-                val position = if (exoPlayer.playbackState == Player.STATE_ENDED) 0L else exoPlayer.currentPosition.coerceAtLeast(0L)
+                val position = if (exoPlayer.playbackState == Player.STATE_ENDED) 0L
+                    else latestSeek.restingMs(exoPlayer.currentPosition).coerceAtLeast(0L)
                 timeline.playback = HomeTimeline.Playback(currentVideo.id, position, latestRequested)
             }
             exoPlayer.release()
@@ -376,7 +383,9 @@ internal fun PlayerScreen(
         if (privateMode || clock.elapsedMs < 2_000 || exoPlayer.currentMediaItem?.localConfiguration?.tag != entry.likeKey) return
         if (entry.isLocal && vm.localItems.none { it.uri == entry.src }) return
         val duration = exoPlayer.duration.takeIf { it > 0 } ?: ((entry.durationSec ?: 0) * 1000)
-        val position = if (completed && duration > 0L) duration else exoPlayer.currentPosition
+        // During page disposal the old item may still be in the player, but no longer in composition.
+        val bar = if (exoPlayer.currentMediaItem?.mediaId == latestLoad.mediaId) latestSeek else seek
+        val position = if (completed && duration > 0L) duration else bar.restingMs(exoPlayer.currentPosition)
         vm.playbackHistory.rememberPosition(latestMetadata.value, position, duration, clock.elapsedMs)
     }
     DisposableEffect(clock) {
@@ -457,7 +466,7 @@ internal fun PlayerScreen(
         if (!currentAttempt()) return@LaunchedEffect
         load.resolvedAt = SystemClock.elapsedRealtime()
         playingDownload = uri != entry.src
-        onDevice = entry.isLocal || uri.startsWith("content:") || uri.startsWith("file:") || uri.startsWith('/')
+        origin = playbackOrigin(uri, nasEntry = entry.isNas)
         try {
             load.source = if (privateMode) null else when {
                 uri.startsWith("content:") || uri.startsWith("file:") || uri.startsWith('/') || entry.isLocal -> StartupSource.LOCAL
@@ -468,6 +477,7 @@ internal fun PlayerScreen(
             val upstream = playbackFactory ?: VideoCacheManager.playbackFactory(context, playbackClient,
                 privateMode || (playingDownload && uri.startsWith("http")),
                 onCacheRead = if (load.source == StartupSource.ONLINE_COLD) load::readCache else null)
+            cached = upstream is CacheDataSource.Factory
             val source = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, upstream))
                 .createMediaSource(entry.toPlayerMediaItem(uri, load.mediaId))
             exoPlayer.setMediaSource(source, resume)
@@ -484,15 +494,12 @@ internal fun PlayerScreen(
             if (canRestart) "已续播至 " + FormatUtils.fmtDurationMs(resume) else null,
         ).joinToString(" · ")
     }
+    val shouldPlay = prepared && visible && requested && panel == null && !homePaused && error.isEmpty() && !scrubbing
+    HoldAudioFocus(exoPlayer, prefs.muted, visible && routeActive, shouldPlay && !ended)
     LaunchedEffect(load, visible, requested, panel, prepared, homePaused, error, scrubbing) {
-        exoPlayer.playWhenReady = prepared && visible && requested && panel == null && !homePaused && error.isEmpty() && !scrubbing
+        exoPlayer.playWhenReady = shouldPlay
     }
-    BindSeekBar(seek, exoPlayer, load, active = visible && routeActive, frames = when {
-        onDevice || entry.isNas || hosted -> ScrubFrames.ANY
-        // Private playback is never cached, so looking back would download the same part again.
-        privateMode -> ScrubFrames.NONE
-        else -> ScrubFrames.BUFFERED
-    })
+    BindSeekBar(seek, exoPlayer, load, active = visible && routeActive, origin = origin, cached = cached)
     val land by rememberUpdatedState { position: Long -> exoPlayer.landAt(position) }
     LaunchedEffect(entry.likeKey) { onPage(entry) }
     LaunchedEffect(exoPlayer, prefs, mode, boosting) {
@@ -538,7 +545,7 @@ internal fun PlayerScreen(
     }
     fun retryPlayback() {
         val position = if (prepared && exoPlayer.currentMediaItem?.mediaId == load.mediaId)
-            exoPlayer.currentPosition.coerceAtLeast(0L) else request.positionMs
+            seek.restingMs(exoPlayer.currentPosition).coerceAtLeast(0L) else request.positionMs
         requested = true
         request = PlaybackRequest(onlineOnly = request.onlineOnly, positionMs = position, committedAt = SystemClock.elapsedRealtime())
     }
@@ -792,7 +799,7 @@ internal fun PlayerScreen(
                 onRotate = ::rotate,
                 usingLocal = playingDownload,
                 switchSource = if (subject.isLocal || subject.isNas || (!playingDownload && !vm.isDownloaded(subject.id, subject.urlCd) && !vm.nasMedia.has(subject.id))) null else ({
-                    request = PlaybackRequest(onlineOnly = playingDownload, positionMs = exoPlayer.currentPosition,
+                    request = PlaybackRequest(onlineOnly = playingDownload, positionMs = seek.restingMs(exoPlayer.currentPosition),
                         committedAt = SystemClock.elapsedRealtime())
                     panel = null
                 }),

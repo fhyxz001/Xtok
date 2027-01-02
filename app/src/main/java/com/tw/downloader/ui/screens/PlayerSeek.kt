@@ -1,16 +1,20 @@
 package com.tw.downloader.ui.screens
 
+import android.net.ConnectivityManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import com.tw.downloader.data.player.PlaybackLoad
+import com.tw.downloader.data.player.PlaybackOrigin
 import com.tw.downloader.data.player.ScrubFrames
 import com.tw.downloader.data.player.SeekBarState
 import com.tw.downloader.data.player.SeekSample
+import com.tw.downloader.data.player.scrubFrames
 import kotlinx.coroutines.delay
 
 /** Every drop is exact. Preview frames use the nearest keyframe, and that setting must not leak into it. */
@@ -29,7 +33,9 @@ internal fun SeekBarState.refusal(): String =
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-internal fun BindSeekBar(state: SeekBarState, player: ExoPlayer, load: PlaybackLoad?, active: Boolean, frames: ScrubFrames) {
+internal fun BindSeekBar(state: SeekBarState, player: ExoPlayer, load: PlaybackLoad?, active: Boolean,
+                         origin: PlaybackOrigin?, cached: Boolean) {
+    val context = LocalContext.current
     fun sync() {
         if (load == null || player.currentMediaItem?.mediaId != load.mediaId) {
             state.sync(null)
@@ -63,8 +69,13 @@ internal fun BindSeekBar(state: SeekBarState, player: ExoPlayer, load: PlaybackL
         }
     }
     val scrubbing = state.scrubbing
-    LaunchedEffect(state, player, load, scrubbing, frames) {
-        if (!scrubbing || frames == ScrubFrames.NONE) return@LaunchedEffect
+    LaunchedEffect(state, player, load, active, scrubbing, origin, cached) {
+        if (!active || !scrubbing) return@LaunchedEffect
+        // The network may have changed since this item was opened. Check at the start of each drag.
+        val unmetered = (origin == PlaybackOrigin.NAS_FILE || origin == PlaybackOrigin.NAS_COPY) &&
+            context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == false
+        val frames = scrubFrames(origin, cached, unmetered)
+        if (frames == ScrubFrames.NONE) return@LaunchedEffect
         // The keyframe after the wanted one may lie beyond what is stored, the one before it never does.
         val nearest = if (frames == ScrubFrames.CACHED) SeekParameters.PREVIOUS_SYNC else SeekParameters.CLOSEST_SYNC
         try {

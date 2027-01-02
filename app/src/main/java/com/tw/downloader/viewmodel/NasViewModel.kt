@@ -16,6 +16,7 @@ import com.tw.downloader.data.nas.NasSession
 import com.tw.downloader.data.nas.NasSessions
 import com.tw.downloader.data.nas.NasSmbPool
 import com.tw.downloader.data.nas.NasStore
+import com.tw.downloader.data.nas.ServiceMove
 import com.tw.downloader.data.nas.NasThumbnails
 import com.tw.downloader.data.nas.adoptConnections
 import com.tw.downloader.data.nas.connectionFailure
@@ -173,8 +174,8 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
 
     /** First start with this version: group what is already there. The connections themselves are not rewritten. */
     private suspend fun adopt(connections: List<NasConnection>): NasProfile {
-        val service = nasServiceAddress(tw.nasDownloads.address)?.host.orEmpty()
-        val grouped = adoptConnections(connections, service)
+        val service = nasServiceAddress(tw.nasDownloads.address)
+        val grouped = adoptConnections(connections, service?.host.orEmpty()).copy(address = service?.toString().orEmpty())
         if (grouped.host.isEmpty()) return grouped
         // Not being able to save this is no reason to hide the connections; it is worked out again next time.
         try { withContext(Dispatchers.IO) { store.saveConnections(connections, emptySet(), grouped) } }
@@ -182,9 +183,10 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
         return grouped
     }
 
-    private suspend fun commit(next: List<NasConnection>, changed: Set<String>, shared: NasProfile) {
+    private suspend fun commit(next: List<NasConnection>, changed: Set<String>, shared: NasProfile, service: ServiceMove? = null) {
         check(!readingConfig && !configError)
-        withContext(Dispatchers.IO) { store.saveConnections(next, changed, shared) }
+        if (service == null) withContext(Dispatchers.IO) { store.saveConnections(next, changed, shared) }
+        else tw.nasDownloads.complete(service) { values -> store.saveConnections(next, changed, shared, values) }
         connections = next
         profile = shared
     }
@@ -195,6 +197,7 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Saves a connection that was just tested from the shared address. */
     internal suspend fun adopt(connection: NasConnection, shared: Boolean) = saves.withLock {
+        check(connection.host.equals(profile.host, ignoreCase = true))
         val exists = connections.any { it.id == connection.id }
         val next = if (exists) connections.map { if (it.id == connection.id) connection else it } else connections + connection
         commit(next, setOf(connection.id), profile.copy(linked = profile.linked + connection.id,
@@ -206,9 +209,19 @@ class NasViewModel(app: Application) : AndroidViewModel(app) {
      * The user confirmed that the NAS has a new address. Host and passwords are saved together, and because the
      * identity of each connection stays the same, history, offline copies, indexes and the archive target remain.
      */
-    internal suspend fun moveTo(host: String) = saves.withLock {
-        val moved = connections.filter { it.id in profile.linked }.map { it.id }.toSet()
-        commit(connections.moveLinked(profile, host), moved, profile.copy(host = host))
+    internal suspend fun moveTo(request: MoveRequest, service: ServiceMove?, newDevice: Boolean = false) = saves.withLock {
+        check(request.version == tw.nasDownloads.connectionVersion && request.host == profile.host)
+        check(request.service == (service != null) && request.origins == request.destinations(connections, profile))
+        val host = request.to.host
+        val address = request.to.toString()
+        if (newDevice) {
+            check(service?.next == null)
+            commit(connections, emptySet(), NasProfile(host = host, address = address), service)
+            return@withLock
+        }
+        check(service == null || service.next?.base == request.to)
+        val moved = connections.filter { it.id in profile.linked && it.host != host }.map { it.id }.toSet()
+        commit(connections.moveLinked(profile, host), moved, profile.copy(host = host, address = address), service)
         viewModelScope.launch(Dispatchers.IO) { moved.forEach(NasSmbPool::close) }
         if (selectedConnectionId in moved) reopen()
     }

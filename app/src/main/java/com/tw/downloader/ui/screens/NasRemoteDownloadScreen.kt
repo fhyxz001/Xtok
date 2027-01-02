@@ -102,7 +102,11 @@ internal fun NasRemoteDownloadScreen(vm: WaterfallViewModel, showPhone: () -> Un
         if (client.rejected) ActionRow(Icons.Rounded.LinkOff, "这台手机的配对已失效", Error, "重新配对") { vm.openNasSetup = true }
         else if (client.error.isNotBlank()) ActionRow(Icons.Rounded.CloudOff, client.error, Error, "重试") { scope.launch { client.refresh() } }
 
-        val counts = remember(client.tasks) { NasTaskFilter.entries.map { choice -> client.tasks.count(choice::accepts) } }
+        val counts = remember(client.tasks, client.activeCount) {
+            NasTaskFilter.entries.map { choice ->
+                if (choice == NasTaskFilter.ACTIVE) client.activeCount else client.tasks.count(choice::accepts)
+            }
+        }
         FilterTabs(NasTaskFilter.entries.mapIndexed { index, choice -> if (counts[index] == 0) choice.label else "${choice.label} ${counts[index]}" },
             filter.ordinal) { filter = NasTaskFilter.entries[it] }
         val finished = client.tasks.any { !it.active }
@@ -145,7 +149,7 @@ private fun NasTaskRow(client: NasDownloadClient, task: NasDownloadTask, focused
         "failed" -> Error
         else -> TextSecondary
     }, tween(260), label = "task state")
-    val poster = remember(task.mediaKey) { client.video(task)?.poster.orEmpty() }
+    val poster = remember(client.connectionVersion, task) { client.cover(task) }
     Column(modifier.fillMaxWidth().background(fill, posterShape).animateContentSize().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(54.dp, 68.dp).clip(posterShape).clickable(enabled = task.playable, onClickLabel = "播放", onClick = onPlay),

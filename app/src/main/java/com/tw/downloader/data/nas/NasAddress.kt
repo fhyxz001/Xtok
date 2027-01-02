@@ -69,6 +69,9 @@ internal fun nasServiceAddress(input: String): HttpUrl? {
     return if (!explicit && !hasPort) parsed.newBuilder().port(XTOK_PORT).build() else parsed
 }
 
+/** Display every part of the origin before allowing an existing credential to move. */
+internal fun HttpUrl.fullAddress(): String = "$scheme://${if (':' in host) "[$host]" else host}:$port"
+
 /** What a person would type: the default scheme and port are left out. */
 internal fun HttpUrl.shortAddress(): String = when {
     isHttps -> if (port == 443) "https://$host" else "https://$host:$port"

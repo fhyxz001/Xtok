@@ -119,7 +119,7 @@ class SeekBarStateTest {
         assertNull(bar.cancel())
         assertEquals(12_000L, bar.shownMs)
         bar.begin(.5f)
-        assertEquals(30_000L, bar.nextPreview(idle = true, ScrubFrames.BUFFERED))
+        assertEquals(30_000L, bar.nextPreview(idle = true, frames = ScrubFrames.CACHED))
         bar.sync(playing(30_000, buffered = 60_000))
         assertEquals(12_000L, bar.cancel())
         assertEquals(12_000L, bar.shownMs)
@@ -132,19 +132,47 @@ class SeekBarStateTest {
         assertNull("not dragging", bar.nextPreview(true, ScrubFrames.ANY))
         bar.begin(.25f)
         assertNull(bar.nextPreview(true, ScrubFrames.NONE))
-        assertNull("previous frame still loading", bar.nextPreview(false, ScrubFrames.BUFFERED))
-        assertEquals(15_000L, bar.nextPreview(true, ScrubFrames.BUFFERED))
-        assertNull("same place", bar.nextPreview(true, ScrubFrames.BUFFERED))
+        assertNull("previous frame still loading", bar.nextPreview(false, ScrubFrames.CACHED))
+        assertEquals(15_000L, bar.nextPreview(true, ScrubFrames.CACHED))
+        assertNull("same place", bar.nextPreview(true, ScrubFrames.CACHED))
         bar.dragTo(.3f)
-        assertNull("too soon", bar.nextPreview(true, ScrubFrames.BUFFERED))
+        assertNull("too soon", bar.nextPreview(true, ScrubFrames.CACHED))
         time += 100
-        assertEquals(18_000L, bar.nextPreview(true, ScrubFrames.BUFFERED))
+        assertEquals(18_000L, bar.nextPreview(true, ScrubFrames.CACHED))
         // Seeking back shrinks the player's own buffer, not what has been loaded.
         bar.sync(playing(18_000, buffered = 18_000))
         time += 100
         bar.dragTo(.8f)
-        assertNull("would cost data", bar.nextPreview(true, ScrubFrames.BUFFERED))
+        assertNull("would cost data", bar.nextPreview(true, ScrubFrames.CACHED))
         assertEquals(48_000L, bar.nextPreview(true, ScrubFrames.ANY))
+    }
+
+    @Test fun previewAndAbortedDragNeverBecomeHistory() {
+        val bar = bar()
+        bar.sync(playing(12_000, buffered = 40_000))
+        bar.begin(.5f)
+        assertEquals(30_000L, bar.nextPreview(true, ScrubFrames.CACHED))
+        bar.sync(playing(30_000))
+        assertEquals(12_000L, bar.restingMs(30_000))
+        bar.abort()
+        assertEquals(12_000L, bar.restingMs(30_000))
+        assertEquals(12_000L, bar.sync(playing(30_000)))
+        assertEquals(12_500L, bar.restingMs(12_500))
+    }
+
+    @Test fun previewPolicyUsesResolvedAddressAndCache() {
+        val phone = playbackOrigin("content://videos/1", nasEntry = true)
+        val file = playbackOrigin("https://nas.invalid/video", nasEntry = true)
+        val copy = playbackOrigin("https://nas.invalid/api/xtok/media/1")
+        val relay = playbackOrigin("https://nas.invalid/api/xtok/relay/1")
+        val online = playbackOrigin("https://example.invalid/video")
+        assertEquals(ScrubFrames.ANY, scrubFrames(phone, cached = false, unmetered = false))
+        assertEquals(ScrubFrames.CACHED, scrubFrames(file, cached = true, unmetered = false))
+        assertEquals(ScrubFrames.NONE, scrubFrames(copy, cached = false, unmetered = false))
+        assertEquals(ScrubFrames.ANY, scrubFrames(copy, cached = false, unmetered = true))
+        assertEquals(ScrubFrames.NONE, scrubFrames(relay, cached = true, unmetered = true))
+        assertEquals(ScrubFrames.NONE, scrubFrames(online, cached = false, unmetered = true))
+        assertEquals(ScrubFrames.CACHED, scrubFrames(online, cached = true, unmetered = true))
     }
 
     @Test fun readsOftenEnoughForShortClipsWithoutBusyLoopsForLongOnes() {

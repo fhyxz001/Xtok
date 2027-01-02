@@ -72,9 +72,10 @@ import com.tw.downloader.data.nas.sourceKey
 import com.tw.downloader.data.model.PlayerPrefs
 import com.tw.downloader.data.model.VideoEntry
 import com.tw.downloader.data.player.PlaybackLoad
-import com.tw.downloader.data.player.ScrubFrames
+import com.tw.downloader.data.player.PlaybackOrigin
 import com.tw.downloader.data.player.SeekBarState
 import com.tw.downloader.data.player.StartupSource
+import com.tw.downloader.data.player.playbackOrigin
 import com.tw.downloader.ui.components.AppIcons
 import com.tw.downloader.ui.components.Haptic
 import com.tw.downloader.ui.components.HeartBurst
@@ -169,8 +170,8 @@ internal fun NasShortFeedScreen(
         val dsFactory = DefaultDataSource.Factory(context, upstream)
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
-            // Give way to calls and other players, and never continue on the speaker once headphones are unplugged.
-            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            // HoldAudioFocus enables focus handling before audible playback starts.
+            .setAudioAttributes(AudioAttributes.DEFAULT, false)
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
@@ -203,6 +204,7 @@ internal fun NasShortFeedScreen(
     }
     SideEffect { opened = true }
     val latestLoad by rememberUpdatedState(load)
+    var origin by remember(load) { mutableStateOf<PlaybackOrigin?>(null) }
     val latestRouteActive by rememberUpdatedState(routeActive)
     val errorMsg = load?.error.orEmpty()
     val seek = remember(settledPage, video) {
@@ -261,6 +263,7 @@ internal fun NasShortFeedScreen(
                 Lifecycle.Event.ON_STOP -> {
                     visible = false
                     exoPlayer.pause()
+                    exoPlayer.holdFocus(false)
                 }
                 Lifecycle.Event.ON_START -> {
                     visible = true
@@ -282,6 +285,7 @@ internal fun NasShortFeedScreen(
             ensureActive()
             if (!current()) return@LaunchedEffect
             load.resolvedAt = SystemClock.elapsedRealtime()
+            origin = playbackOrigin(url, nasEntry = true)
             if (!privateMode) load.source = if (url.startsWith("content:") || url.startsWith("file:") || url.startsWith('/'))
                 StartupSource.LOCAL else StartupSource.NAS
             exoPlayer.setMediaItem(MediaItem.Builder().setUri(url).setMediaId(load.mediaId).build())
@@ -296,6 +300,7 @@ internal fun NasShortFeedScreen(
 
     val prepared = load?.preparedAt != null
     val running = prepared && routeActive && visible && !paused && errorMsg.isEmpty()
+    HoldAudioFocus(exoPlayer, prefs.muted, visible && routeActive && video != null, running && !scrubbing)
     LaunchedEffect(exoPlayer, load, running, scrubbing) { exoPlayer.playWhenReady = running && !scrubbing }
     LaunchedEffect(exoPlayer, prefs, boosting) {
         exoPlayer.volume = if (prefs.muted) 0f else 1f
@@ -308,7 +313,7 @@ internal fun NasShortFeedScreen(
         view.keepScreenOn = awake
         onDispose { view.keepScreenOn = previous }
     }
-    BindSeekBar(seek, exoPlayer, load, active = visible && routeActive, frames = ScrubFrames.ANY)
+    BindSeekBar(seek, exoPlayer, load, active = visible && routeActive, origin = origin, cached = !privateMode)
     val land by rememberUpdatedState { position: Long -> exoPlayer.landAt(position) }
 
     Box(Modifier.fillMaxSize().background(PlayerBg)) {

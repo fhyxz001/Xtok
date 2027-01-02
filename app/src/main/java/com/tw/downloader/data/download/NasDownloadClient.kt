@@ -20,7 +20,9 @@ import com.tw.downloader.data.nas.NasDownloadTask
 import com.tw.downloader.data.nas.NasEndpoint
 import com.tw.downloader.data.nas.NasLinks
 import com.tw.downloader.data.nas.NasMediaItem
+import com.tw.downloader.data.nas.NasStore
 import com.tw.downloader.data.nas.NasTaskList
+import com.tw.downloader.data.nas.SERVICE_STORED
 import com.tw.downloader.data.nas.ServiceMove
 import com.tw.downloader.data.nas.SyncChange
 import com.tw.downloader.data.nas.long
@@ -80,20 +82,22 @@ internal data class NasPush(val queued: List<String> = emptyList(), val existing
 /** The one connection to the NAS service, shared by every screen. State is read and written on Main. */
 internal class NasDownloadClient(context: Context, internal val api: NasApi = NasApi()) {
     private val prefs = context.getSharedPreferences("xtok_remote_download", Context.MODE_PRIVATE)
+    private val store = NasStore(context)
+    private val changes = Mutex()
     private val cipher = NasCipher()
     private val media = nasHttp().newBuilder().readTimeout(30, TimeUnit.SECONDS).build()
     private val lock = Any()
     @Volatile private var session: NasEndpoint? = null
     internal val links = NasLinks(api, ::openSession, { nasServiceAddress(address) })
 
-    var address by mutableStateOf(prefs.getString("address", "").orEmpty())
+    var address by mutableStateOf(store.serviceValue("address").orEmpty())
         private set
     /** Identifies one pairing, not an address: what was allowed for this NAS still holds after an IP change, and only then. */
-    var linkId by mutableStateOf(prefs.getString("link", "").orEmpty())
+    var linkId by mutableStateOf(store.serviceValue("link").orEmpty())
         private set
-    var name by mutableStateOf(prefs.getString("name", "").orEmpty())
+    var name by mutableStateOf(store.serviceValue("name").orEmpty())
         private set
-    var capabilities by mutableStateOf(prefs.getString("capabilities", null)?.let {
+    var capabilities by mutableStateOf(store.serviceValue("capabilities")?.let {
         runCatching { nasJson.decodeFromString(NasCapabilities.serializer(), it) }.getOrNull()
     } ?: NasCapabilities())
         private set
@@ -143,7 +147,7 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
         session?.let { return it }
         val base = nasServiceAddress(address) ?: throw NasApiException("请先连接 NAS 下载服务")
         val token = try {
-            cipher.decryptSecret(binding(base), checkNotNull(prefs.getString("secret", null)))
+            cipher.decryptSecret(binding(base), checkNotNull(store.serviceValue("secret")))
         } catch (_: Exception) {
             // Not a refusal by the NAS, so nothing is marked as rejected and the stored key stays where it is.
             throw NasApiException("暂时读不到保存的 NAS 密钥，请解锁手机后重试。一直不行时再重新配对")
@@ -154,21 +158,27 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
     suspend fun endpoint(): NasEndpoint = session ?: withContext(Dispatchers.IO) { openSession() }
 
     /** Not interrupted halfway: what is stored and what this session uses always change together. */
-    private suspend fun save(next: NasEndpoint, caps: NasCapabilities, label: String, sameDevice: Boolean) {
-        val title = caps.name.ifBlank { label }.take(40)
-        val link = linkId.takeIf { sameDevice && it.isNotEmpty() } ?: UUID.randomUUID().toString()
+    private suspend fun save(move: ServiceMove, label: String, sameDevice: Boolean,
+                             persist: (Map<String, String?>) -> Unit = store::saveService) = changes.withLock {
+        if (move.version != generation) throw NasApiException("NAS 连接已变更，请重新检查地址")
+        val next = move.next
+        val caps = move.caps
+        val title = if (next == null) "" else caps.name.ifBlank { label }.take(40)
+        val link = if (next == null) "" else linkId.takeIf { sameDevice && it.isNotEmpty() } ?: UUID.randomUUID().toString()
         currentCoroutineContext().ensureActive()
         withContext(NonCancellable) {
             withContext(Dispatchers.IO) {
-                val secret = cipher.encryptSecret(binding(next.base), next.token)
-                val saved = prefs.edit().putString("address", next.base.toString()).putString("secret", secret)
-                    .putString("name", title).putString("link", link)
-                    .putString("capabilities", nasJson.encodeToString(NasCapabilities.serializer(), caps)).commit()
-                if (!saved) throw NasApiException("保存 NAS 配置失败，请检查手机存储空间")
+                persist(mapOf(
+                    SERVICE_STORED to "1",
+                    "service.address" to next?.base?.toString(),
+                    "service.secret" to next?.let { cipher.encryptSecret(binding(it.base), it.token) },
+                    "service.name" to next?.let { title }, "service.link" to next?.let { link },
+                    "service.capabilities" to next?.let { nasJson.encodeToString(NasCapabilities.serializer(), caps) },
+                ))
             }
             synchronized(lock) {
                 session = next
-                address = next.base.toString()
+                address = next?.base?.toString().orEmpty()
             }
             linkId = link
             name = title
@@ -178,6 +188,7 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
             error = ""
             rejected = false
             generation++
+            Unit
         }
     }
 
@@ -190,6 +201,7 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
      * [sameDevice]: the user confirmed that this is the NAS that was connected before.
      */
     suspend fun pair(base: HttpUrl, code: String, sameDevice: Boolean = false) {
+        val version = generation
         val device = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(60)
         val reply = api.pair(base, code, device)
         if (reply.token.length !in 8..512 || !reply.token.all { it.code in 33..126 }) throw NasApiException("NAS 返回的密钥无效")
@@ -197,11 +209,12 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
         val caps = try { compatible(api.capabilities(next)) } catch (e: NasApiException) { throw e } catch (_: IOException) {
             NasCapabilities(version = 1, apiLevel = 2, sources = setOf(PEKTINO, TWI_IDOL, TWI_CLIP, SFM_COMPILE))
         }
-        save(next, caps, reply.name, sameDevice)
+        save(ServiceMove(next, caps, version), reply.name, sameDevice)
     }
 
     /** For servers without pairing, or with XTOK_API_TOKEN set. A blank key keeps the saved one for the same address. */
     suspend fun connectWithKey(base: HttpUrl, key: String, sameDevice: Boolean = false) {
+        val version = generation
         val same = base.sameOrigin(nasServiceAddress(address))
         val secret = key.trim().ifEmpty { if (same) endpoint().token else "" }
         if (secret.length !in 8..512 || (key.isNotBlank() && secret.length < 24) || !secret.all { it.code in 33..126 })
@@ -209,44 +222,28 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
         val next = NasEndpoint(base, secret)
         // The same key at the same address is the same NAS. Any other key could be another one that took over the IP.
         val known = same && (key.isBlank() || runCatching { endpoint().token }.getOrNull() == secret)
-        save(next, compatible(api.capabilities(next)), "", sameDevice = sameDevice || known)
+        save(ServiceMove(next, compatible(api.capabilities(next)), version), "", sameDevice = sameDevice || known)
     }
-
-    /** A new address that already accepted the saved key. Nothing changes until [complete]. */
-    class Move internal constructor(internal val next: NasEndpoint, internal val caps: NasCapabilities)
 
     /** Encrypted before and not any more: the key would travel in the clear, so it has to be paired again. */
     fun downgrades(base: HttpUrl) = nasServiceAddress(address)?.isHttps == true && !base.isHttps
 
     /** Sends the saved key to [base]. The user must have confirmed this exact address and that it is the same NAS. */
-    suspend fun prepareMove(base: HttpUrl): Move {
+    suspend fun prepareMove(base: HttpUrl): ServiceMove {
+        val version = generation
         if (downgrades(base)) throw NasApiException("新地址没有加密，不能沿用原来的密钥，请重新配对", 401)
-        val next = NasEndpoint(base, endpoint().token)
-        return Move(next, compatible(api.capabilities(next)))
+        val current = endpoint()
+        if (version != generation) throw NasApiException("NAS 连接已变更，请重新检查地址")
+        val next = NasEndpoint(base, current.token)
+        return ServiceMove(next, compatible(api.capabilities(next)), version)
     }
 
-    suspend fun complete(move: Move) = save(move.next, move.caps, name, sameDevice = true)
+    /** Commit the profile, linked connections and sealed service together, not in two journaled steps. */
+    suspend fun complete(move: ServiceMove, persist: (Map<String, String?>) -> Unit) =
+        save(move, name, sameDevice = true, persist = persist)
 
-    /** The app stopped between the two halves of a confirmed change. No request is made: the address was verified then. */
-    suspend fun finish(move: ServiceMove) {
-        val current = nasServiceAddress(address) ?: return
-        if (!current.sameOrigin(nasServiceAddress(move.from))) return
-        val next = nasServiceAddress(move.to)
-        if (next == null) disconnect() else save(NasEndpoint(next, endpoint().token), capabilities, name, sameDevice = true)
-    }
-
-    fun disconnect() {
-        prefs.edit().remove("address").remove("secret").remove("name").remove("link").remove("capabilities").apply()
-        synchronized(lock) { session = null; address = "" }
-        linkId = ""
-        name = ""
-        capabilities = NasCapabilities()
-        links.clear()
-        listing = NasTaskList()
-        error = ""
-        rejected = false
-        generation++
-    }
+    fun prepareDisconnect() = ServiceMove(null, NasCapabilities(), generation)
+    suspend fun disconnect() = save(prepareDisconnect(), "", sameDevice = false)
 
     /** Learns about a server update or a changed port. Silent when the phone is simply away from home. */
     suspend fun refreshCapabilities() {
@@ -254,13 +251,14 @@ internal class NasDownloadClient(context: Context, internal val api: NasApi = Na
         val version = generation
         try {
             val caps = compatible(api.capabilities(endpoint()))
-            if (version != generation) return
-            rejected = false
-            if (caps == capabilities) return
-            capabilities = caps
-            if (caps.name.isNotBlank()) name = caps.name.take(40)
-            prefs.edit().putString("name", name)
-                .putString("capabilities", nasJson.encodeToString(NasCapabilities.serializer(), caps)).apply()
+            changes.withLock {
+                if (version != generation) return
+                rejected = false
+                if (caps == capabilities) return
+                capabilities = caps
+                if (caps.name.isNotBlank()) name = caps.name.take(40)
+                store.updateServiceInfo(name, nasJson.encodeToString(NasCapabilities.serializer(), caps))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: NasApiException) {

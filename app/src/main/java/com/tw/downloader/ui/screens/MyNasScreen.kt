@@ -48,6 +48,7 @@ import com.tw.downloader.data.nas.*
 import com.tw.downloader.ui.components.*
 import com.tw.downloader.ui.theme.*
 import com.tw.downloader.utils.FormatUtils
+import com.tw.downloader.viewmodel.MoveRequest
 import com.tw.downloader.viewmodel.NasSetup
 import com.tw.downloader.viewmodel.NasViewModel
 import com.tw.downloader.viewmodel.ServiceStep
@@ -112,7 +113,7 @@ internal fun MyNasScreen(
                 SettingsGroup("打开") {
                     if (client.has("library")) ActionRow(Icons.Rounded.VideoLibrary, "NAS 媒体库", detail = "所有已下载的视频", onClick = onLibrary)
                     if (client.connected) ActionRow(AppIcons.Download, "NAS 下载任务",
-                        detail = if (client.active) "${client.tasks.count { it.active }} 个进行中" else "", onClick = onTasks)
+                        detail = if (client.active) "${client.activeCount} 个进行中" else "", onClick = onTasks)
                     if (nas.connections.isNotEmpty()) ActionRow(Icons.Rounded.Folder, "浏览 NAS 文件",
                         detail = nas.connections.joinToString("、") { it.protocol.label }, onClick = onFiles)
                 }
@@ -344,7 +345,7 @@ private fun PairLinkDialog(link: PairLink, client: NasDownloadClient, close: () 
     AlertDialog(onDismissRequest = close, title = { Text("连接到这台 NAS？") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(link.address.shortAddress(), style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                Text(link.address.fullAddress(), style = MaterialTheme.typography.titleLarge, color = TextPrimary)
                 Text("只有这个二维码来自你自己的 NAS 网页后台时才继续。", color = TextSecondary)
                 if (client.connected) Text("会替换现在连接的「${client.name.ifBlank { "NAS" }}」。", color = TextSecondary)
             }
@@ -358,10 +359,12 @@ private fun MoveDialog(request: MoveRequest, setup: NasSetup) {
     AlertDialog(onDismissRequest = setup::cancelMove, title = { Text("NAS 换了地址？") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${request.from}  →  ${request.to.host}", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                val parts = listOfNotNull(if (request.connections > 0) "${request.connections} 个文件连接" else null, if (request.service) "下载服务" else null)
+                Text("${request.from}  →  ${request.to.fullAddress()}", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                request.origins.distinct().forEach { Text(it, color = TextSecondary) }
+                val parts = listOfNotNull(if (request.origins.isNotEmpty()) "${request.origins.size} 个文件连接" else null, if (request.service) "下载服务" else null)
                 Text("如果是同一台 NAS，${parts.joinToString("和")}会一起更新，播放历史、离线缓存、索引和书签都会保留。", color = TextSecondary)
-                Text("已保存的账号、密码和下载密钥会发送到新地址，请确认它是你自己的 NAS。", color = TextSecondary)
+                Text("确认是同一台 NAS 后才会向以上地址发送已保存的凭据。", color = TextSecondary)
+                if (request.service) Text("选择另一台会断开原下载服务，保留原文件连接。", color = TextSecondary)
             }
         },
         confirmButton = { TextButton(onClick = setup::confirmMove) { Text("同一台，更新地址") } },
